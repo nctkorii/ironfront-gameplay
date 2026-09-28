@@ -1,0 +1,739 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using IronFront.Core.Data;
+
+namespace IronFront.Core.Sim
+{
+    /// <summary>Computer-controlled nations: research, laws, budget, construction, railways, spies, diplomacy, peace and war.</summary>
+    public static class AI
+    {
+        // ------------------------------------------------------------------ entry point
+
+        public static void Turn(GameState g, string tag)
+        {
+            if (!g.Nations.TryGetValue(tag, out var n) || !n.Alive || tag == g.Player) return;
+            var a = Economy.Compute(g, tag);
+            n.Last = a;
+            Research(g, n);
+            Laws(g, n, a);
+            Budget(g, n, a);
+            Surplus(g, n, a);
+            int threat = Q.Owned(g, tag).SelectMany(p => p.Neighbors.Select(x => g.Provinces[x].Owner)).Distinct().Count(t => t != tag && Relations.Get(g, tag, t) < -30);
+            Demobilise(g, n, threat);
+            bool war = Q.IsAtWar(g, tag);
+            double spending = a.Civil + a.Army + a.Navy + a.Air + a.Interest + a.ReparationsOut + a.OilImports + a.Intel;
+            double reserve = Math.Max(spending * (war ? 1 : 4), 1_000_000);
+            if (a.Net > -a.Revenue * 0.05 || war) Production(g, n, a);
+            if (!war && n.Treasury > reserve) Construction(g, n, reserve);
+            if (!war && n.Treasury > reserve && g.Turn % 4 == Math.Abs(tag.GetHashCode()) % 4) Railways(g, n, reserve);
+            Spies(g, n);
+            Diplomacy_(g, n);
+            Military(g, n);
+        }
+
+        // ------------------------------------------------------------------ economy
+
+        static readonly Dictionary<TechCategory, double> CatWeight = new Dictionary<TechCategory, double>
+        {
+            [TechCategory.Industry] = 1.3, [TechCategory.Infantry] = 1.1, [TechCategory.Artillery] = 0.9, [TechCategory.Armor] = 0.8,
+            [TechCategory.Air] = 0.7, [TechCategory.Naval] = 0.6, [TechCategory.Doctrine] = 0.9,
+        };
+
+        static void Research(GameState g, Nation n)
+        {
+            if (n.Research != null) return;
+            var opts = Economy.AvailableTechs(n);
+            if (opts.Count == 0) return;
+            TechDef best = null;
+            double bestScore = double.NegativeInfinity;
+            foreach (var t in opts)
+            {
+                double w = CatWeight[t.Cat];
+                if (t.Cat == TechCategory.Naval && !n.Major) w *= 0.3;
+                if (t.Cat == TechCategory.Armor && g.Date.Y >= 1914) w *= 1.4;
+                if (t.Cat == TechCategory.Air && g.Date.Y >= 1914) w *= 1.3;
+                double score = w * 100 - Economy.TechCost(g, n, t.Id) + Rand.Next(g) * 10;
+                if (score > bestScore) { bestScore = score; best = t; }
+            }
+            Economy.SetResearch(g, n.Tag, best.Id);
+        }
+
+        static bool TryLaw(GameState g, Nation n, string id) => Politics.CanChangeLaw(g, n.Tag, id) == null && Politics.ChangeLaw(g, n.Tag, id);
+
+        static void Laws(GameState g, Nation n, Accounts a)
+        {
+            bool war = Q.IsAtWar(g, n.Tag);
+            string econ = n.Law(LawCategory.Economy), consc = n.Law(LawCategory.Conscription);
+            double mpShare = a.ManpowerMax > 0 ? n.Manpower / a.ManpowerMax : 1;
+            if (war)
+            {
+                if (econ == "laissez_faire" || econ == "mixed") { if (!TryLaw(g, n, "war_economy")) TryLaw(g, n, "partial_mob"); }
+                else if (econ == "partial_mob") TryLaw(g, n, "war_economy");
+                if (mpShare < 0.15 && (consc == "volunteer" || consc == "limited")) TryLaw(g, n, "extensive");
+                else if (mpShare < 0.08 && consc == "extensive") TryLaw(g, n, "service");
+            }
+            else if (n.Pp > 150)
+            {
+                if (econ == "war_economy" || econ == "total_war") TryLaw(g, n, "mixed");
+                if (n.Law(LawCategory.Trade) == "autarky" && n.Gov != Gov.Communist) TryLaw(g, n, "export_focus");
+            }
+        }
+
+        /// <summary>Money the nation can devote to its army each month without running a deficit.</summary>
+        static double ArmyBudget(Accounts a, bool war) =>
+            Math.Max(0, a.Revenue - a.Civil - a.Interest - a.ReparationsOut - a.Navy - a.Air - a.OilImports - a.Intel) * (war ? 1.8 : 0.95);
+
+        /// <summary>Keep the books roughly balanced in peacetime: demobilise and lay up ships when running deficits.</summary>
+        static void Budget(GameState g, Nation n, Accounts a)
+        {
+            if (Q.IsAtWar(g, n.Tag)) return;
+            double spending = a.Revenue - a.Net;
+            if (a.Net >= 0 || n.Treasury > spending * 6) return;
+            if (n.Law(LawCategory.Economy) != "laissez_faire" && n.Law(LawCategory.Economy) != "mixed") TryLaw(g, n, "mixed");
+            double deficit = -a.Net;
+            // austerity first: trim civil budgets
+            if (n.CivilBase > 0.25)
+            {
+                double cut = Math.Min(0.03, n.CivilBase - 0.25);
+                n.CivilBase -= cut;
+                deficit -= a.Civil * cut / Math.Max(0.01, n.CivilBase + cut);
+                if (deficit <= 0) return;
+            }
+            double F = Economy.Cpi(g) * Economy.MilitaryUpkeepFactor(g, n);
+            var units = Q.UnitsOf(g, n.Tag).Where(u => u.Transit == null).OrderBy(u => u.Str).ToList();
+            int minUnits = Math.Max(1, (int)Math.Round(BaseArmy(n) * 0.5));
+            int i = 0;
+            while (deficit > 0 && units.Count - i > minUnits)
+            {
+                var u = units[i++];
+                g.Units.Remove(u.Id);
+                n.Manpower += UnitData.Land[u.Type].Men * u.Str / 100 * 0.8;
+                deficit -= UnitData.Land[u.Type].Upkeep * F;
+            }
+            Cache.TouchUnits(g);
+            var cpi = Economy.Cpi(g);
+            while (deficit > 0 && n.Navy[(int)ShipType.CR] > 2) { n.Navy[(int)ShipType.CR]--; deficit -= UnitData.Ships[ShipType.CR].Upkeep * cpi; }
+            while (deficit > 0 && n.Navy[(int)ShipType.BB] > 2 && !n.Major) { n.Navy[(int)ShipType.BB]--; deficit -= UnitData.Ships[ShipType.BB].Upkeep * cpi; }
+            if (deficit > 0) n.Production.RemoveAll(p => p.Kind == "bb" && p.Months > 6);
+            // pay down debt when flush
+        }
+
+        static int BaseArmy(Nation n) => Setup.ArmySize(n.Tag);
+
+        /// <summary>Flush treasuries pay down debt; with no debt left, governments find new things to spend on.</summary>
+        static void Surplus(GameState g, Nation n, Accounts a)
+        {
+            if (Q.IsAtWar(g, n.Tag)) return;
+            double spending = Math.Max(1, a.Revenue - a.Net);
+            if (n.Treasury > spending * 18 && n.Debt > 0)
+            {
+                double pay = Math.Min(n.Debt, n.Treasury - spending * 12);
+                n.Debt -= pay;
+                n.Treasury -= pay;
+            }
+            // persistent surpluses become schools, pensions and public works (Wagner's law)
+            if (a.Net > a.Revenue * 0.05 && n.Treasury > spending * 6) n.CivilBase = Math.Min(0.85, n.CivilBase + (a.Net > a.Revenue * 0.2 ? 0.04 : 0.02));
+        }
+
+        /// <summary>Nations whose troops stand next to ours (the fronts that matter).</summary>
+        static HashSet<string> Neighbouring(GameState g, string tag)
+        {
+            var s = new HashSet<string>();
+            for (int i = 1; i < g.Provinces.Length; i++)
+            {
+                if (g.Provinces[i].Controller != tag) continue;
+                foreach (int ei in g.RoadsOf[i]) s.Add(g.Provinces[g.Roads[ei].Other(i)].Controller);
+            }
+            return s;
+        }
+
+        static bool Radical(Nation n) => n.Gov == Gov.Fascist || n.Gov == Gov.Communist;
+
+        /// <summary>Peacetime establishment: the 1900 army, growing slowly; dictatorships rearm.</summary>
+        static double PeaceTarget(GameState g, Nation n, int threat)
+        {
+            double years = Math.Max(0, g.Date.YearFrac - 1900);
+            double t = BaseArmy(n) * Math.Min(1.3, 1 + 0.01 * years) * (Radical(n) ? 1.8 : 1) * (1 + Math.Min(3, threat) * 0.05);
+            if (n.Tag == "GER" && g.GetFlag("versailles") > 0 && n.Gov != Gov.Fascist) t = Math.Min(t, 7); // the Reichswehr: 100,000 men
+            return Math.Max(1, t);
+        }
+
+        /// <summary>Divisions wanted: peacetime establishment, or enough to outmatch the enemy in war.</summary>
+        static double ArmyTarget(GameState g, Nation n, Accounts a, int have, int threat)
+        {
+            double peace = PeaceTarget(g, n, threat);
+            var enemies = Q.EnemiesOf(g, n.Tag);
+            if (enemies.Count == 0)
+            {
+                double F = Economy.Cpi(g) * Economy.MilitaryUpkeepFactor(g, n);
+                double affordable = ArmyBudget(a, false) / Math.Max(1, UnitData.Land[UnitType.Inf].Upkeep * F * 0.85);
+                return Math.Min(peace, Math.Max(peace * 0.6, affordable));
+            }
+            bool total = Q.WarsOf(g, n.Tag).Any(w => w.Total);
+            // enemies facing us directly count fully; those facing our allies count by how far away that front is
+            var near = Neighbouring(g, n.Tag);
+            var allies = Q.WarAllies(g, n.Tag).Select(t => (t, Neighbouring(g, t), Q.TheatreWeight(g, t, n.Tag))).ToList();
+            double Exposure(string e)
+            {
+                if (near.Contains(e)) return 1;
+                double w = 0.1;
+                foreach (var (t, nb, weight) in allies) if (nb.Contains(e)) w = Math.Max(w, weight * 0.8);
+                return w;
+            }
+            // an enemy splits its army between the fronts it actually shares with its enemies
+            int Fronts(string e) { var nb = Neighbouring(g, e); return Math.Max(1, Q.EnemiesOf(g, e).Count(x => nb.Contains(x))); }
+            double enemy = enemies.Sum(t => Q.ArmyStrength(g, t) / Fronts(t) * Exposure(t));
+            double own = Math.Max(1, Q.ArmyStrength(g, n.Tag));
+            double want = have * Math.Max(1, Math.Min(1.5, 1.3 * enemy / own));
+            // in a total war every great power mobilises its reserves, near the front or not
+            if (total && n.Major) want = Math.Max(want, Math.Min(peace * 3, have * 1.25 + 2));
+            return Math.Max(peace, Math.Min(want, peace * (total ? 5 : 2.5)));
+        }
+
+        /// <summary>After a war, send the reservists home.</summary>
+        static void Demobilise(GameState g, Nation n, int threat)
+        {
+            if (Q.IsAtWar(g, n.Tag)) return;
+            var units = Q.UnitsOf(g, n.Tag).Where(u => u.Transit == null).OrderBy(u => u.Str).ThenBy(u => u.Exp).ToList();
+            double peace = PeaceTarget(g, n, threat);
+            int excess = units.Count - (int)Math.Ceiling(peace * 1.15);
+            if (excess <= 0) return;
+            int cut = Math.Max(1, (int)Math.Ceiling(excess * 0.35));
+            foreach (var u in units.Take(cut))
+            {
+                g.Units.Remove(u.Id);
+                n.Manpower += UnitData.Land[u.Type].Men * u.Str / 100 * 0.9;
+            }
+            n.Production.RemoveAll(p => UnitData.LandById(p.Kind) != null);
+            Cache.TouchUnits(g);
+        }
+
+        static UnitType PickUnitType(GameState g, Nation n, List<Unit> units)
+        {
+            int Count(UnitType t) => units.Count(u => u.Type == t) + n.Production.Count(p => p.Kind == UnitData.Land[t].Id);
+            int total = units.Count + n.Production.Count + 1;
+            bool oilShort = n.GetFlag("oilShortage") > 0;
+            if (n.HasTech("tanks") && !oilShort && Count(UnitType.Tank) < total / 5 && n.Last.MilitaryCapacity > 40e6) return UnitType.Tank;
+            if (n.HasTech("motorization") && !oilShort && Count(UnitType.Mot) < total / 6) return UnitType.Mot;
+            if (Count(UnitType.Art) < total / 4) return UnitType.Art;
+            if (g.Date.Y < 1915 && Count(UnitType.Cav) < total / 9) return UnitType.Cav;
+            return UnitType.Inf;
+        }
+
+        static int FrontProvince(GameState g, Nation n)
+        {
+            var enemies = Q.EnemiesOf(g, n.Tag);
+            if (enemies.Count > 0)
+                for (int i = 1; i < g.Provinces.Length; i++)
+                {
+                    var p = g.Provinces[i];
+                    if (p.Controller != n.Tag) continue;
+                    if (g.RoadsOf[i].Any(ei => enemies.Contains(g.Provinces[g.Roads[ei].Other(i)].Controller))) return i;
+                }
+            return n.Capital;
+        }
+
+        static void Production(GameState g, Nation n, Accounts a)
+        {
+            bool war = Q.IsAtWar(g, n.Tag);
+            var units = Q.UnitsOf(g, n.Tag);
+            double F = Economy.Cpi(g) * Economy.MilitaryUpkeepFactor(g, n);
+            int threat = Q.Owned(g, n.Tag).SelectMany(p => p.Neighbors.Select(x => g.Provinces[x].Owner)).Distinct()
+                .Count(t => t != n.Tag && Relations.Get(g, n.Tag, t) < -30);
+            double target = ArmyTarget(g, n, a, units.Count, threat);
+            int queuedLand = n.Production.Count(p => UnitData.LandById(p.Kind) != null);
+            int guard = 0;
+            while (units.Count + queuedLand < target && guard++ < (war ? 10 : 4))
+            {
+                var type = PickUnitType(g, n, units);
+                string kind = UnitData.Land[type].Id;
+                int front = FrontProvince(g, n);
+                if (Economy.QueueBuild(g, n.Tag, kind, front)) { queuedLand++; continue; }
+                if (type != UnitType.Inf && Economy.QueueBuild(g, n.Tag, "inf", front)) { queuedLand++; continue; }
+                break;
+            }
+
+            // navy
+            var def = NationData.ByTag.TryGetValue(n.Tag, out var d) ? d : null;
+            if (n.Major && Q.Owned(g, n.Tag).Any(p => p.Coastal))
+            {
+                int bbQueued = n.Production.Count(p => p.Kind == "bb");
+                int maxOther = g.Nations.Values.Where(o => o.Alive && o.Tag != n.Tag).Select(o => o.Navy[(int)ShipType.BB]).DefaultIfEmpty(0).Max();
+                double bbTarget = (def?.Battleships ?? 0) * (1 + (g.Date.Y - 1900) * 0.02);
+                if (n.Tag == "GBR") bbTarget = Math.Max(bbTarget, maxOther * 1.6);
+                if (n.Tag == "GER" && g.GetFlag("naval_race") > 0) bbTarget = Math.Max(bbTarget, g.Nations["GBR"].Navy[(int)ShipType.BB] * 0.6);
+                double bbCost = Economy.BuildCost(g, n.Tag, "bb");
+                bool flush = n.Treasury > bbCost * 3 && a.Net > 0;
+                if (n.Navy[(int)ShipType.BB] + bbQueued < bbTarget && (flush || war) && bbQueued < 3) Economy.QueueBuild(g, n.Tag, "bb");
+                if (n.Navy[(int)ShipType.CR] < n.Navy[(int)ShipType.BB] * 1.5 && n.Treasury > Economy.BuildCost(g, n.Tag, "cr") * 4 && !n.Production.Any(p => p.Kind == "cr"))
+                    Economy.QueueBuild(g, n.Tag, "cr");
+                if (war && n.HasTech("submarines") && Q.SideNavalPower(g, Q.EnemiesOf(g, n.Tag)) > Q.NavalPower(g, n.Tag) && n.Navy[(int)ShipType.SUB] < 120)
+                    for (int k = 0; k < 3; k++) Economy.QueueBuild(g, n.Tag, "sub");
+            }
+            // air
+            if (n.HasTech("fighters"))
+            {
+                int div = units.Count;
+                if (n.Air[0] + n.Production.Count(p => p.Kind == "ftr") < div * 0.3) Economy.QueueBuild(g, n.Tag, "ftr");
+                if (n.HasTech("bombers") && n.Air[1] + n.Production.Count(p => p.Kind == "bmb") < div * 0.12) Economy.QueueBuild(g, n.Tag, "bmb");
+            }
+        }
+
+        static void Construction(GameState g, Nation n, double reserve)
+        {
+            var owned = Q.Owned(g, n.Tag).Where(p => p.Controller == n.Tag).ToList();
+            bool rich = n.Last.MilitaryCapacity > 30e6 * Economy.Cpi(g);
+            int guard = 0;
+            while (n.Treasury > reserve && guard++ < 4)
+            {
+                double r = Rand.Next(g);
+                var kind = rich ? (r < 0.6 ? ConstructionKind.Factory : ConstructionKind.Develop) : (r < 0.75 ? ConstructionKind.Develop : ConstructionKind.Factory);
+                // best value: development where many people live at low productivity; factories where development is high
+                var cands = owned.Where(p => p.Cores.Contains(n.Tag) && Economy.CanConstruct(g, n.Tag, p.Id, kind) == null)
+                    .OrderByDescending(p => (kind == ConstructionKind.Develop ? p.Pop / 1e6 * (11 - p.Dev) : p.Dev * 2 + p.Pop / 2e6) + Rand.Next(g) * 2)
+                    .ToList();
+                var pick = cands.FirstOrDefault();
+                if (pick == null) break;
+                if (Economy.ConstructionCost(g, n.Tag, pick.Id, kind) > (n.Treasury - reserve)) break;
+                if (!Economy.QueueConstruction(g, n.Tag, pick.Id, kind)) break;
+            }
+        }
+
+        /// <summary>Lay railways from the capital to the most valuable unconnected provinces, and upgrade busy roads.</summary>
+        static void Railways(GameState g, Nation n, double reserve)
+        {
+            if (n.RoadProjects.Count > 6 || n.Capital <= 0 || g.Provinces[n.Capital].Controller != n.Tag) return;
+            double budget = (n.Treasury - reserve) * 0.5;
+            if (budget <= 0) return;
+            bool HasRail(Province p) => g.RoadsOf[p.Id].Any(ei => g.Roads[ei].Rail > 0);
+            var cands = Q.Owned(g, n.Tag).Where(p => p.Controller == n.Tag && p.Id != n.Capital && p.Cores.Contains(n.Tag) && p.Dev >= 3 && !HasRail(p))
+                .OrderByDescending(p => p.Pop * p.Dev + p.Ind * 2e6).Take(3).ToList();
+            foreach (var p in cands)
+            {
+                // connect to the nearest province that already has rail (or to the capital)
+                var hub = Q.Owned(g, n.Tag).Where(q => q.Controller == n.Tag && (HasRail(q) || q.Id == n.Capital) && q.Id != p.Id)
+                    .OrderBy(q => Q.WrapDist(p, q)).FirstOrDefault();
+                if (hub == null) continue;
+                var quote = Roads.Quote(g, n.Tag, hub.Id, p.Id, 1, true);
+                if (quote.Error != null || quote.Cost > budget) continue;
+                Roads.Build(g, n.Tag, hub.Id, p.Id, 1, true);
+                budget -= quote.Cost;
+            }
+            // roads: every developed province should have a proper road to the network
+            foreach (var p in Q.Owned(g, n.Tag).Where(p => p.Controller == n.Tag && p.Dev >= 5 && p.Cores.Contains(n.Tag)).OrderByDescending(p => p.Pop).Take(4))
+            {
+                int best = g.RoadsOf[p.Id].Select(ei => (int)g.Roads[ei].Road).DefaultIfEmpty(0).Max();
+                if (best >= 2 || budget <= 0) continue;
+                int nb = g.RoadsOf[p.Id].Select(ei => g.Roads[ei].Other(p.Id)).Where(x => g.Provinces[x].Owner == n.Tag && g.Provinces[x].Controller == n.Tag)
+                    .OrderByDescending(x => g.Provinces[x].Pop).FirstOrDefault();
+                if (nb == 0) continue;
+                var quote = Roads.Quote(g, n.Tag, p.Id, nb, 2, false);
+                if (quote.Error != null || quote.Cost > budget) continue;
+                Roads.Build(g, n.Tag, p.Id, nb, 2, false);
+                budget -= quote.Cost;
+            }
+        }
+
+        /// <summary>Majors keep spy networks in their rivals; everybody spies on enemies at war.</summary>
+        static void Spies(GameState g, Nation n)
+        {
+            if (g.Turn % 2 != 0) return;
+            var enemies = Q.EnemiesOf(g, n.Tag);
+            var want = new Dictionary<string, int>();
+            foreach (var e in enemies) want[e] = g.Nations[e].Major ? 3 : 2;
+            if (n.Major)
+                foreach (var o in g.Nations.Values.Where(o => o.Alive && o.Tag != n.Tag && o.Major))
+                {
+                    double rel = Relations.Get(g, n.Tag, o.Tag);
+                    if (rel < -20 && !want.ContainsKey(o.Tag)) want[o.Tag] = rel < -50 ? 2 : 1;
+                }
+            foreach (var t in n.IntelBudget.Keys.ToList()) if (!want.ContainsKey(t)) Intel.SetBudget(g, n.Tag, t, 0);
+            foreach (var kv in want) if (Intel.BudgetLevel(g, n, kv.Key) != kv.Value) Intel.SetBudget(g, n.Tag, kv.Key, kv.Value);
+        }
+
+        // ------------------------------------------------------------------ diplomacy
+
+        static double StrengthOfSide(GameState g, IEnumerable<string> tags) =>
+            tags.Sum(t => Q.ArmyStrength(g, t) + g.Nations[t].Last.MilitaryCapacity / (350_000 * Economy.Cpi(g)) * 0.5);
+
+        static HashSet<string> DefendersOf(GameState g, string target)
+        {
+            var s = new HashSet<string> { target };
+            var f = Q.FactionOf(g, target);
+            if (f != null) foreach (var m in f.Members) s.Add(m);
+            foreach (var o in g.Nations.Values) if (o.Alive && o.Guarantees.Contains(target)) s.Add(o.Tag);
+            return s;
+        }
+
+        static HashSet<string> NeighboursOf(GameState g, string tag)
+        {
+            var s = new HashSet<string>();
+            foreach (var p in Q.Owned(g, tag))
+                foreach (int ei in g.RoadsOf[p.Id])
+                {
+                    string o = g.Provinces[g.Roads[ei].Other(p.Id)].Owner;
+                    if (o != tag) s.Add(o);
+                }
+            return s;
+        }
+
+        static void Diplomacy_(GameState g, Nation n)
+        {
+            bool war = Q.IsAtWar(g, n.Tag);
+            if (n.Pp > 90 && Rand.Next(g) < 0.3)
+            {
+                var friends = g.Nations.Values.Where(o => o.Alive && o.Tag != n.Tag && Relations.Get(g, n.Tag, o.Tag) > 10 && Relations.Get(g, n.Tag, o.Tag) < 70).ToList();
+                if (friends.Count > 0)
+                {
+                    var f = Rand.Pick(g, friends);
+                    if (Diplomacy.Check(g, n.Tag, f.Tag, DiploAction.Improve) == null) Diplomacy.Do(g, n.Tag, f.Tag, DiploAction.Improve);
+                }
+            }
+            if (war) return;
+            int y = g.Date.Y;
+            bool radical = n.Gov == Gov.Fascist || n.Gov == Gov.Communist;
+            if (y < 1901 || n.WarSupport < 40) return;
+            if (g.HistoricalAI && y < 1920 && !radical) return;
+            if (g.HistoricalAI && n.Major) return; // the great powers follow the historical script
+            if (n.JustifyTarget != null) return;
+            var targets = NeighboursOf(g, n.Tag).Where(t => g.Nations.TryGetValue(t, out var tn) && tn.Alive && t != g.Player).ToList();
+            foreach (var t in Rand.Shuffle(g, targets))
+            {
+                var tn = g.Nations[t];
+                if (Q.AtWar(g, n.Tag, t) || Q.IsAtWar(g, t)) continue;
+                if (n.Faction != null && n.Faction == tn.Faction) continue;
+                var defs = DefendersOf(g, t);
+                if (defs.Contains(n.Tag)) continue;
+                double ratio = StrengthOfSide(g, new[] { n.Tag }) / Math.Max(1, StrengthOfSide(g, defs));
+                bool historicalLock = g.HistoricalAI && (tn.Major || defs.Any(x => g.Nations[x].Major)) && !radical;
+                if (historicalLock) continue;
+                bool claims = Diplomacy.HasClaimOn(g, n.Tag, t);
+                if (Diplomacy.Check(g, n.Tag, t, DiploAction.War) != null && Diplomacy.IsJustified(g, n.Tag, t)) continue;
+                if (g.HistoricalAI && !claims && !radical && !n.Wargoals.Contains(t)) continue;
+                double appetite = n.Aggression * (n.Gov == Gov.Fascist ? 1.6 : 1) * (claims ? 1.5 : 0.6);
+                if (ratio > 2.2 && Rand.Next(g) < appetite * 0.05)
+                {
+                    if (Diplomacy.IsJustified(g, n.Tag, t)) { if (Diplomacy.Check(g, n.Tag, t, DiploAction.War) == null) Diplomacy.DeclareWar(g, n.Tag, t); }
+                    else if (Diplomacy.Check(g, n.Tag, t, DiploAction.Justify) == null) Diplomacy.Do(g, n.Tag, t, DiploAction.Justify);
+                    break;
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ peace
+
+        public static void Peace(GameState g)
+        {
+            int now = g.Now;
+            foreach (var war in g.Wars.ToList())
+            {
+                if (!g.Wars.Contains(war)) continue;
+                int months = now - war.Started;
+                double score = Diplomacy.WarScore(g, war);
+                string aLead = Diplomacy.SideLeader(g, war, 'A'), dLead = Diplomacy.SideLeader(g, war, 'D');
+                char playerSide = Q.SideOf(war, g.Player);
+                if (playerSide != '\0')
+                {
+                    bool playerIsLeader = (playerSide == 'A' ? aLead : dLead) == g.Player;
+                    if (!playerIsLeader) continue;
+                    string key = "peace_offer:" + war.Id;
+                    if (war.Total || (g.Flags.TryGetValue(key, out var last) ? last : -99) > now - 12 || months < 6) continue;
+                    double pScore = playerSide == 'A' ? score : -score;
+                    if (pScore >= 45)
+                    {
+                        string loser = playerSide == 'A' ? dLead : aLead;
+                        var terms = Diplomacy.DefaultCapitulationTerms(g, war, loser);
+                        foreach (var r in terms.Reparations) { r.Share = 0.1; r.Months = 36; }
+                        g.Flags[key] = now;
+                        g.Pending.Add(new Pending
+                        {
+                            Id = g.NextPendingId++, Kind = PendingKind.PeaceOffer, Title = "Peace Offer", WarId = war.Id, Terms = terms,
+                            Desc = $"{g.Nations[loser].Name} sues for peace in the {war.Name}. They offer to cede the territory we hold that we claim, free subject peoples, and pay reparations.",
+                            Options = { new PendingOption { Label = "Accept their surrender" }, new PendingOption { Label = "Fight on to total victory" } },
+                        });
+                    }
+                    else if (pScore <= -55 && months >= 12)
+                    {
+                        string winner = playerSide == 'A' ? dLead : aLead;
+                        var terms = Diplomacy.DefaultCapitulationTerms(g, war, g.Player);
+                        g.Flags[key] = now;
+                        g.Pending.Add(new Pending
+                        {
+                            Id = g.NextPendingId++, Kind = PendingKind.PeaceOffer, Title = "Terms Demanded", WarId = war.Id, Terms = terms,
+                            Desc = $"{g.Nations[winner].Name} demands our surrender in the {war.Name}: we must cede the territory they occupy that they claim, free subject peoples and pay reparations. Refusing means the war goes on.",
+                            Options = { new PendingOption { Label = "Accept their terms" }, new PendingOption { Label = "Never!" } },
+                        });
+                    }
+                    else if (months >= 36 && Math.Abs(pScore) < 15 && g.Nations[playerSide == 'A' ? dLead : aLead].WarExhaustion > 30)
+                    {
+                        g.Flags[key] = now;
+                        g.Pending.Add(new Pending
+                        {
+                            Id = g.NextPendingId++, Kind = PendingKind.PeaceOffer, Title = "White Peace Offered", WarId = war.Id, Terms = new PeaceTerms(),
+                            Desc = $"Exhausted by the {war.Name}, the enemy proposes a return to the status quo.",
+                            Options = { new PendingOption { Label = "Accept white peace" }, new PendingOption { Label = "Continue the war" } },
+                        });
+                    }
+                    continue;
+                }
+                if (war.Total) continue;
+                if (war.Goal != null && war.Goal.EventOnWin != null && war.Goal.Provinces.All(p => war.Attackers.Contains(g.Provinces[p].Controller))) continue;
+                if (months < 10) continue;
+                string loserLead = score > 0 ? dLead : aLead;
+                double loserWe = g.Nations.TryGetValue(loserLead, out var ln) ? ln.WarExhaustion : 0;
+                if (Math.Abs(score) >= 45 || (months >= 18 && Math.Abs(score) >= 25 && loserWe >= 15))
+                {
+                    var terms = Diplomacy.DefaultCapitulationTerms(g, war, loserLead);
+                    foreach (var r in terms.Reparations) { r.Share = 0.1; r.Months = 36; }
+                    if (Diplomacy.AiAcceptsPeace(g, war, terms, score > 0) || months > 36 || loserWe >= 25) Diplomacy.EndWar(g, war, terms, "peace");
+                }
+                else if ((months >= 24 && Math.Abs(score) < 25) || months >= 48) Diplomacy.WhitePeace(g, war);
+            }
+        }
+
+        // ------------------------------------------------------------------ military
+
+        static Dictionary<int, List<Unit>> StacksByProvince(IEnumerable<Unit> units)
+        {
+            var m = new Dictionary<int, List<Unit>>();
+            foreach (var u in units)
+            {
+                if (u.Transit != null) continue;
+                if (!m.TryGetValue(u.Prov, out var l)) m[u.Prov] = l = new List<Unit>();
+                l.Add(u);
+            }
+            return m;
+        }
+
+        static IEnumerable<int> Links(GameState g, int prov) => g.RoadsOf[prov].Select(ei => g.Roads[ei]).Where(e => !e.Ferry).Select(e => e.Other(prov));
+
+        /// <summary>Days to reach `to` from `from` along one link, or infinity if impassable.</summary>
+        static double StepDays(GameState g, Unit u, int from, int to)
+        {
+            var e = Roads.Edge(g, from, to);
+            if (e == null) return double.PositiveInfinity;
+            char mode = Roads.Mode(g, u.Owner, e, from, to);
+            return mode == '\0' ? double.PositiveInfinity : Roads.EdgeDays(g, u, e, mode, u.EdgeKm);
+        }
+
+        /// <summary>Multi-source travel time field (days) from a set of provinces, walking roads backwards.</summary>
+        static Dictionary<int, (double days, int src)> DaysField(GameState g, string tag, IEnumerable<int> sources, double maxDays)
+        {
+            var probe = new Unit { Owner = tag, Type = UnitType.Inf };
+            var dist = new Dictionary<int, (double, int)>();
+            var pq = new SortedSet<(double, int)>();
+            foreach (int s in sources) { dist[s] = (0, s); pq.Add((0, s)); }
+            while (pq.Count > 0)
+            {
+                var (d, id) = pq.Min;
+                pq.Remove(pq.Min);
+                if (d > dist[id].Item1 || d > maxDays) continue;
+                foreach (int ei in g.RoadsOf[id])
+                {
+                    var e = g.Roads[ei];
+                    int nb = e.Other(id);
+                    if (Q.CanEnter(g, tag, g.Provinces[nb]) != 'm') continue;
+                    char mode = Roads.Mode(g, tag, e, nb, id);
+                    if (mode == '\0') continue;
+                    double nd = d + Roads.EdgeDays(g, probe, e, mode);
+                    if (dist.TryGetValue(nb, out var old) && old.Item1 <= nd) continue;
+                    if (dist.ContainsKey(nb)) pq.Remove((old.Item1, nb));
+                    dist[nb] = (nd, dist[id].Item2);
+                    pq.Add((nd, nb));
+                }
+            }
+            return dist;
+        }
+
+        static void Military(GameState g, Nation n)
+        {
+            string tag = n.Tag;
+            var enemies = Q.EnemiesOf(g, tag);
+            // carry on marches already under way
+            Sim.Military.ContinuePaths(g, tag);
+            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null).ToList();
+            if (units.Count == 0) return;
+
+            if (enemies.Count > 0)
+            {
+                foreach (var u in units) if (u.EdgeKm <= 0) u.Path.Clear();
+                Attack(g, n, enemies);
+                Reinforce(g, n, enemies);
+                return;
+            }
+            PeaceDeployment(g, n);
+        }
+
+        static void Attack(GameState g, Nation n, HashSet<string> enemies)
+        {
+            string tag = n.Tag;
+            double threshold = 1.05 + (1 - n.Aggression) * 0.35;
+            var stacks = StacksByProvince(Q.UnitsOf(g, tag));
+            var targets = new Dictionary<int, List<int>>();
+            foreach (var kv in stacks)
+                foreach (int nb in Links(g, kv.Key))
+                {
+                    var q = g.Provinces[nb];
+                    bool hostileUnits = Q.HostileUnitsIn(g, tag, nb).Count > 0;
+                    if (!Q.AtWar(g, tag, q.Controller) && !hostileUnits) continue;
+                    if (!targets.TryGetValue(nb, out var l)) targets[nb] = l = new List<int>();
+                    l.Add(kv.Key);
+                }
+            foreach (int tgt in targets.Keys.OrderByDescending(t => g.Provinces[t].Vp + (Rand.Next(g) - 0.5) * 3).ToList())
+            {
+                var defenders = Q.HostileUnitsIn(g, tag, tgt);
+                var avail = new List<Unit>();
+                foreach (int f in targets[tgt])
+                {
+                    var here = Q.UnitsIn(g, f).Where(u => u.Owner == tag && u.Transit == null && u.Path.Count == 0 && u.Days >= StepDays(g, u, f, tgt)).ToList();
+                    bool exposed = Links(g, f).Any(x => x != tgt && Q.HostileUnitsIn(g, tag, x).Count > 0);
+                    if (exposed) here = here.OrderBy(u => u.Str).Skip(1).ToList();
+                    avail.AddRange(here);
+                }
+                if (avail.Count == 0) continue;
+                if (defenders.Count == 0)
+                {
+                    if (!Q.AtWar(g, tag, g.Provinces[tgt].Controller)) continue;
+                    var u = avail.OrderBy(x => x.Str).First();
+                    u.Path = new List<int> { tgt };
+                    u.EdgeKm = 0;
+                    Sim.Military.Advance(g, new List<Unit> { u });
+                    continue;
+                }
+                avail = avail.OrderByDescending(u => u.Str * UnitData.Land[u.Type].Atk).ToList();
+                int cap = Math.Min(Sim.Military.StackLimit(g, g.Provinces[tgt]), Math.Max(6, defenders.Count * 2 + 2));
+                if (avail.Count > cap) avail = avail.Take(cap).ToList();
+                var prev = Sim.Military.Preview(g, avail, tgt);
+                if (prev.Ratio >= threshold) Sim.Military.ResolveBattle(g, avail, tgt);
+            }
+        }
+
+        static void Reinforce(GameState g, Nation n, HashSet<string> enemies)
+        {
+            string tag = n.Tag;
+            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Days > 1 && u.Path.Count == 0).ToList();
+            var desired = new Dictionary<int, int>();
+            for (int i = 1; i < g.Provinces.Length; i++)
+            {
+                var p = g.Provinces[i];
+                if (!Q.Friendly(g, tag, p.Controller) || enemies.Contains(p.Controller)) continue;
+                if (p.Controller != tag && p.Owner != tag) continue;
+                double threat = 0;
+                foreach (int nb in Links(g, i))
+                    if (enemies.Contains(g.Provinces[nb].Controller)) threat += 1 + 0.7 * Q.HostileUnitsIn(g, tag, nb).Count;
+                if (threat > 0) desired[i] = Math.Max(1, Math.Min(Sim.Military.StackLimit(g, p), (int)Math.Round(1 + threat * 0.6)));
+            }
+            if (desired.Count == 0) { NavalLanding(g, n, enemies); return; }
+            Concentrate(g, tag, enemies, desired);
+
+            int Mine(int prov) => Q.UnitsIn(g, prov).Count(x => x.Owner == tag);
+            var deficit = desired.ToDictionary(kv => kv.Key, kv => kv.Value - Mine(kv.Key));
+            int capitalGuard = Math.Min(3, (int)Math.Ceiling(units.Count * 0.08));
+            var movable = new List<Unit>();
+            var kept = new Dictionary<int, int>();
+            foreach (var u in units)
+            {
+                kept.TryGetValue(u.Prov, out int k);
+                int keep = desired.TryGetValue(u.Prov, out int want) ? want : u.Prov == n.Capital ? capitalGuard : 0;
+                if (k < keep) kept[u.Prov] = k + 1;
+                else movable.Add(u);
+            }
+            if (movable.Count == 0) return;
+            // assign in up to three rounds, each time only to fronts still short of troops
+            for (int round = 0; round < 3 && movable.Count > 0; round++)
+            {
+                var open = deficit.Where(kv => kv.Value > 0).Select(kv => kv.Key).ToList();
+                if (open.Count == 0) break;
+                var field = DaysField(g, tag, open, 120);
+                var next = new List<Unit>();
+                foreach (var u in movable.OrderBy(u => field.TryGetValue(u.Prov, out var f) ? f.days : double.MaxValue))
+                {
+                    if (!field.TryGetValue(u.Prov, out var f)) continue;
+                    int front = f.src;
+                    if (deficit[front] <= 0) { next.Add(u); continue; }
+                    if (front == u.Prov) continue;
+                    var r = Sim.Military.MoveUnits(g, new List<Unit> { u }, front);
+                    if (r.Reason == null || r.Moved) deficit[front]--;
+                }
+                movable = next;
+            }
+        }
+
+        /// <summary>Mass troops opposite objectives worth a siege: war goals, capitals and fortresses.</summary>
+        static void Concentrate(GameState g, string tag, HashSet<string> enemies, Dictionary<int, int> desired)
+        {
+            var goals = new HashSet<int>();
+            foreach (var w in Q.WarsOf(g, tag)) if (w.Goal != null && Q.SideOf(w, tag) == 'A') foreach (int p in w.Goal.Provinces) goals.Add(p);
+            foreach (var e in enemies) if (g.Nations.TryGetValue(e, out var en) && en.Capital > 0) goals.Add(en.Capital);
+            foreach (int tgt in goals)
+            {
+                var q = g.Provinces[tgt];
+                if (!enemies.Contains(q.Controller) && Q.HostileUnitsIn(g, tag, tgt).Count == 0) continue;
+                int stage = Links(g, tgt).Where(x => desired.ContainsKey(x) && g.Provinces[x].Controller == tag)
+                    .OrderByDescending(x => Sim.Military.StackLimit(g, g.Provinces[x])).FirstOrDefault();
+                if (stage == 0) continue;
+                int defenders = Q.HostileUnitsIn(g, tag, tgt).Count;
+                int need = (int)Math.Ceiling(defenders * (1.6 + 0.3 * q.Fort)) + 1;
+                desired[stage] = Math.Max(desired[stage], Math.Min(Sim.Military.StackLimit(g, g.Provinces[stage]), need));
+            }
+        }
+
+        static void NavalLanding(GameState g, Nation n, HashSet<string> enemies)
+        {
+            string tag = n.Tag;
+            if (Rand.Next(g) > 0.2 || Q.NavalPower(g, tag) < Q.SideNavalPower(g, enemies) * 1.2) return;
+            var coastal = StacksByProvince(Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Path.Count == 0)).Where(kv => g.Provinces[kv.Key].Coastal).ToList();
+            if (coastal.Count == 0) return;
+            var (from, stack) = coastal.OrderByDescending(kv => kv.Value.Count).Select(kv => (kv.Key, kv.Value)).First();
+            var cands = g.Provinces.Where(p => p != null && p.Id > 0 && p.Coastal && enemies.Contains(p.Controller) && Q.HostileUnitsIn(g, tag, p.Id).Count == 0 && Sim.Military.CanTransport(g, tag, from, p.Id) == null)
+                .OrderBy(p => Q.HostileUnitsIn(g, tag, p.Id).Count - p.Vp * 0.1).ToList();
+            if (cands.Count == 0) return;
+            var send = stack.Take(Math.Min(6, Math.Max(1, stack.Count - 1))).ToList();
+            if (stack.Count > 1 || from != n.Capital) Sim.Military.OrderTransport(g, send, cands[0].Id);
+        }
+
+        /// <summary>Peacetime: every few turns, spread the army along threatened borders (by road and rail).</summary>
+        static void PeaceDeployment(GameState g, Nation n)
+        {
+            string tag = n.Tag;
+            if (g.Turn % 3 != tag[0] % 3) return;
+            var weights = new Dictionary<int, double>();
+            foreach (var p in Q.Owned(g, tag))
+            {
+                if (p.Controller != tag) continue;
+                double w = p.Id == n.Capital ? 1.5 : 0;
+                foreach (int nb in Links(g, p.Id))
+                {
+                    string o = g.Provinces[nb].Owner;
+                    if (o == tag) continue;
+                    double rel = Relations.Get(g, tag, o);
+                    bool major = g.Nations.TryGetValue(o, out var on) && on.Major;
+                    w += (rel < -20 ? 1.5 : rel < 20 ? 0.5 : 0.1) * (major ? 1.5 : 0.7);
+                }
+                if (w > 0) weights[p.Id] = w;
+            }
+            if (weights.Count == 0) return;
+            double total = weights.Values.Sum();
+            var all = Q.UnitsOf(g, tag).Where(u => u.Transit == null).ToList();
+            var want = weights.ToDictionary(kv => kv.Key, kv => (int)Math.Floor(kv.Value / total * all.Count));
+            var have = StacksByProvince(all);
+            var surplus = new List<Unit>();
+            foreach (var kv in have)
+            {
+                want.TryGetValue(kv.Key, out int w);
+                if (kv.Value.Count > w + 1) surplus.AddRange(kv.Value.Where(u => u.Path.Count == 0).Skip(w));
+            }
+            int HaveAt(int p) => have.TryGetValue(p, out var l) ? l.Count : 0;
+            foreach (var u in Rand.Shuffle(g, surplus).Take(8))
+            {
+                int target = want.Where(kv => HaveAt(kv.Key) < kv.Value).OrderBy(kv => Q.WrapDist(g.Provinces[u.Prov], g.Provinces[kv.Key])).Select(kv => kv.Key).FirstOrDefault();
+                if (target == 0) break;
+                var r = Sim.Military.MoveUnits(g, new List<Unit> { u }, target);
+                if (!r.Moved && r.Reason != null) continue;
+                if (!have.TryGetValue(target, out var l)) have[target] = l = new List<Unit>();
+                l.Add(u);
+            }
+        }
+    }
+}

@@ -1,0 +1,20 @@
+.DS_Store
+# web prototype build output
+iron-front/node_modules/
+iron-front/dist/
+iron-front/release/
+iron-front/.preview/
+# .NET tools
+tools/**/bin/
+tools/**/obj/
+tools/out/
+# raw downloaded geo data (preprocessed results live in the Unity Resources folder)
+tools/data/raw/
+# Unity
+IronFront/[Ll]ibrary/
+IronFront/[Tt]emp/
+IronFront/[Oo]bj/
+IronFront/[Bb]uild/
+IronFront/[Bb]uilds/
+IronFront/[Ll]ogs/
+IronFront/[Uu]ser[Ss]ettings/

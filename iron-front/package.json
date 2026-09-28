@@ -1,0 +1,66 @@
+{
+  "name": "iron-front",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "description": "Iron Front — turn-based grand strategy, 1900–1945",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "desktop": "npm run build && electron .",
+    "package:mac": "npm run build && electron-builder --mac dmg --universal",
+    "package:windows": "npm run build && electron-builder --win nsis --x64",
+    "package:windows:zip": "npm run build && electron-builder --win zip --x64",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "check:map": "tsx tools/checkMap.ts",
+    "sim": "tsx tools/simulate.ts"
+  },
+  "dependencies": {
+    "preact": "^10.29.8",
+    "three": "^0.186.1",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@types/node": "^26.6.3",
+    "@types/three": "^0.186.0",
+    "@types/topojson-client": "^3.1.5",
+    "electron": "^44.4.5",
+    "electron-builder": "^26.15.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.1"
+  },
+  "build": {
+    "appId": "com.ironfront.game",
+    "productName": "Iron Front",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/main.cjs",
+      "desktop/icon.icns",
+      "desktop/icon.ico",
+      "dist/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "mac": {
+      "target": "dmg",
+      "icon": "desktop/icon.icns",
+      "category": "public.app-category.games",
+      "identity": null
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "desktop/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
