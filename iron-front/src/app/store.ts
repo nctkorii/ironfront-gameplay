@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { GameState, Tag } from '../game/types';
-import type { MapData } from '../map/generate';
+import type { Catalog, Tag, View } from '../types';
+import type { MapData } from '../map/world';
 
 export type Screen = 'loading' | 'menu' | 'select' | 'game';
 export type MapMode = 'political' | 'diplomatic' | 'industry' | 'terrain' | 'government' | 'resources';
-export type Panel = null | 'politics' | 'economy' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'help';
+export type Panel = null | 'politics' | 'economy' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'roads' | 'help';
+/** What the road network view shows. */
+export type RoadView = 'network' | 'people' | 'trade' | 'wealth' | 'military';
 
 export interface Toast {
   id: number;
@@ -26,12 +28,17 @@ export interface UIState {
   processing: boolean;
   peaceWar: number | null;
   hoverPreview: null | { x: number; y: number; html: string };
+  error: string | null;
+  /** The roads tool: open, what it shows, and the route being planned. */
+  roads: { on: boolean; view: RoadView; build: null | { kind: 'road' | 'rail'; level: number }; from: number; to: number };
 }
 
 type Listener = () => void;
 
 class Store {
-  g: GameState | null = null;
+  /** The engine's latest view of the game (the running campaign, or the 1900 start on the menus). */
+  v: View | null = null;
+  cat: Catalog | null = null;
   map: MapData | null = null;
   version = 0;
   ui: UIState = {
@@ -48,6 +55,8 @@ class Store {
     processing: false,
     peaceWar: null,
     hoverPreview: null,
+    error: null,
+    roads: { on: false, view: 'network', build: null, from: 0, to: 0 },
   };
   private subs = new Set<Listener>();
   private toastId = 1;
@@ -70,7 +79,7 @@ class Store {
   toast(text: string, kind: Toast['kind'] = 'info') {
     const id = this.toastId++;
     this.set({ toasts: [...this.ui.toasts, { id, text, kind }].slice(-4) });
-    setTimeout(() => this.set({ toasts: this.ui.toasts.filter((t) => t.id !== id) }), 3500);
+    setTimeout(() => this.set({ toasts: this.ui.toasts.filter((t) => t.id !== id) }), 3800);
   }
 }
 
@@ -81,4 +90,31 @@ export function useStore() {
   const [, setV] = useState(0);
   useEffect(() => store.subscribe(() => setV((v) => v + 1)), []);
   return store;
+}
+
+// ---- small lookups over the view ----------------------------------------------------------------
+
+export const nation = (tag: Tag | null | undefined) => (tag ? store.v?.nations[tag] : undefined);
+export const provName = (id: number) => store.cat?.provinces[id]?.name ?? `#${id}`;
+export const unitDef = (id: string) => store.cat?.units.find((u) => u.id === id);
+
+export function atWar(a: Tag, b: Tag) {
+  const v = store.v;
+  if (!v || a === b) return false;
+  return v.wars.some((w) => (w.attackers.includes(a) && w.defenders.includes(b)) || (w.attackers.includes(b) && w.defenders.includes(a)));
+}
+
+export function sameFaction(a: Tag, b: Tag) {
+  const na = nation(a), nb = nation(b);
+  return !!na?.faction && na.faction === nb?.faction;
+}
+
+export function warAllies(tag: Tag): Set<Tag> {
+  const s = new Set<Tag>();
+  for (const w of store.v?.wars ?? []) {
+    if (w.attackers.includes(tag)) w.attackers.forEach((t) => s.add(t));
+    if (w.defenders.includes(tag)) w.defenders.forEach((t) => s.add(t));
+  }
+  s.delete(tag);
+  return s;
 }

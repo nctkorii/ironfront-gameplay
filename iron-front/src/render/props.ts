@@ -1,34 +1,22 @@
-// 3D map decorations: forests, mountains, hills, cities, factories (with smoke) and forts.
+// Forests and towns. Trees are the baked procedural models (spruce, larch and birch in the north, oak, pine and poplar
+// in the temperate belt, palms and rainforest in the tropics, acacia on the savanna), scattered by each province's
+// terrain and climate and generated only around where the camera looks. Towns are small clusters of houses in the
+// building style of their region, with a church or temple and factory chimneys where there is industry.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { MapData } from '../map/generate';
-import type { GameState } from '../game/types';
-import { pxToWorld } from '../map/projection';
+import type { View } from '../types';
+import { MAP_H, MAP_W, nearestCopy, pxToWorld, type MapData } from '../map/world';
+import { coastDistance, elevation, groundY } from './ground';
+import { foliageAtlas, geometry, hasModel } from './models';
+import type { MapRenderer } from './MapRenderer';
 
-function colored(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation, topColor?: THREE.ColorRepresentation) {
-  const g = geo.index ? geo.toNonIndexed() : geo;
-  const c = new THREE.Color(color);
-  const tc = topColor ? new THREE.Color(topColor) : null;
-  const pos = g.getAttribute('position');
-  const arr = new Float32Array(pos.count * 3);
-  let minY = Infinity, maxY = -Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    minY = Math.min(minY, pos.getY(i));
-    maxY = Math.max(maxY, pos.getY(i));
-  }
-  for (let i = 0; i < pos.count; i++) {
-    let col = c;
-    if (tc) {
-      const t = (pos.getY(i) - minY) / (maxY - minY || 1);
-      col = t > 0.62 ? tc : c.clone().lerp(new THREE.Color('#6b6358'), t * 0.5);
-    }
-    arr[i * 3] = col.r;
-    arr[i * 3 + 1] = col.g;
-    arr[i * 3 + 2] = col.b;
-  }
-  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return g;
-}
+const KINDS = ['Spruce', 'Pine', 'Oak', 'Birch', 'Poplar', 'Palm', 'Acacia', 'Rainforest', 'Shrub', 'Larch'] as const;
+type TreeKind = (typeof KINDS)[number];
+/** Typical height of each baked tree in metres (to scale them to a common map size). */
+const TREE_H: Record<TreeKind, number> = { Spruce: 25, Pine: 18, Oak: 19, Birch: 17, Poplar: 22, Palm: 15, Acacia: 9, Rainforest: 38, Shrub: 3, Larch: 21 };
+
+interface Tree { x: number; z: number; px: number; py: number; kind: number; v: number; s: number; yaw: number; }
+
+const CELL = 48;
 
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -40,265 +28,378 @@ function rng(seed: number) {
   };
 }
 
-const SMOKE_VERT = /* glsl */ `
-uniform float uTime;
-uniform float uScale;
-attribute float aPhase;
-varying float vAlpha;
-void main() {
-  float t = fract(uTime * 0.12 + aPhase);
-  vec3 p = position + vec3(0.05 * t + 0.02 * sin(aPhase * 20.0 + uTime), 0.02 + 0.35 * t, -0.03 * t);
-  vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  gl_Position = projectionMatrix * mv;
-  gl_PointSize = uScale * (0.03 + 0.09 * t) / -mv.z;
-  vAlpha = (1.0 - t) * smoothstep(0.0, 0.1, t) * 0.55;
+/** Instanced drawing: one InstancedMesh per geometry+material, refilled each frame. */
+class Pool {
+  private meshes = new Map<string, THREE.InstancedMesh>();
+  private counts = new Map<string, number>();
+  constructor(private group: THREE.Group) {}
+  begin() {
+    for (const k of this.counts.keys()) this.counts.set(k, 0);
+  }
+  add(key: string, geo: () => THREE.BufferGeometry | null, mat: THREE.Material, m: THREE.Matrix4, shadow = true) {
+    let mesh = this.meshes.get(key);
+    const n = this.counts.get(key) ?? 0;
+    if (!mesh || n >= mesh.instanceMatrix.count) {
+      const g = mesh?.geometry ?? geo();
+      if (!g) return;
+      const next = new THREE.InstancedMesh(g, mat, Math.max(256, (mesh?.instanceMatrix.count ?? 128) * 2));
+      next.castShadow = shadow;
+      next.receiveShadow = true;
+      next.frustumCulled = false;
+      if (mesh) {
+        const t = new THREE.Matrix4();
+        for (let i = 0; i < n; i++) { mesh.getMatrixAt(i, t); next.setMatrixAt(i, t); }
+        this.group.remove(mesh);
+        mesh.dispose();
+      }
+      this.group.add(next);
+      this.meshes.set(key, next);
+      mesh = next;
+    }
+    mesh.setMatrixAt(n, m);
+    this.counts.set(key, n + 1);
+  }
+  end() {
+    for (const [k, mesh] of this.meshes) {
+      const n = this.counts.get(k) ?? 0;
+      mesh.count = n;
+      mesh.visible = n > 0;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
 }
-`;
-const SMOKE_FRAG = /* glsl */ `
-varying float vAlpha;
-void main() {
-  vec2 d = gl_PointCoord - 0.5;
-  float r = length(d);
-  if (r > 0.5) discard;
-  gl_FragColor = vec4(vec3(0.55, 0.54, 0.52), vAlpha * (1.0 - r * 2.0));
-}
-`;
 
 export class PropLayer {
   group = new THREE.Group();
-  terrain = new THREE.Group();
-  cities = new THREE.Group();
-  private material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
-  private buildingMat = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.05 });
+  private pool = new Pool(this.group);
+  private wood = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  private leaves: THREE.MeshStandardMaterial;
+  private building = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+  private cells = new Map<number, Tree[]>();
+  private towns: { x: number; z: number; px: number; py: number; geo: THREE.BufferGeometry; chimneys: number[] }[] = [];
+  private townKey = '';
   private smokeMat: THREE.ShaderMaterial;
-  private lastKey = '';
 
-  constructor(private map: MapData, private terrainOf: (id: number) => string) {
-    this.group.add(this.terrain, this.cities);
+  constructor(private r: MapRenderer, private map: MapData, private terrainOf: (id: number) => string) {
+    this.leaves = new THREE.MeshStandardMaterial({ map: foliageAtlas(), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.95 });
+    // leaf cards carry crown-shaped normals: keep them on both faces (no back-face flip), and let light
+    // through the canopy a little so the shaded side reads as foliage rather than a black hole
+    this.leaves.onBeforeCompile = (s) => {
+      s.fragmentShader = s.fragmentShader
+        .replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;')
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * 0.22;');
+    };
     this.smokeMat = new THREE.ShaderMaterial({
-      vertexShader: SMOKE_VERT,
-      fragmentShader: SMOKE_FRAG,
       transparent: true,
       depthWrite: false,
-      uniforms: { uTime: { value: 0 }, uScale: { value: 900 } },
+      uniforms: { uTime: { value: 0 }, uScale: { value: 900 }, uGrow: { value: 1 } },
+      vertexShader: /* glsl */ `
+        uniform float uTime; uniform float uScale; uniform float uGrow;
+        attribute float aPhase;
+        varying float vAlpha;
+        void main() {
+          float t = fract(uTime * 0.1 + aPhase);
+          // local units are metres × 0.0012: smoke rises ~30 m and drifts downwind
+          vec3 p = position + vec3(0.012 * t + 0.004 * sin(aPhase * 20.0 + uTime), 0.004 + 0.032 * t, -0.008 * t);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = uScale * uGrow * 0.0012 * (8.0 + 22.0 * t) / -mv.z;
+          vAlpha = (1.0 - t) * smoothstep(0.0, 0.1, t) * 0.5;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vAlpha;
+        void main() {
+          vec2 d = gl_PointCoord - 0.5;
+          float r = length(d);
+          if (r > 0.5) discard;
+          gl_FragColor = vec4(vec3(0.42, 0.41, 0.4), vAlpha * (1.0 - r * 2.0));
+        }`,
     });
-    this.buildTerrain();
+    r.scene.add(this.group);
   }
 
-  update(t: number, cameraHeight: number, viewportH: number) {
+  // ---- forests -------------------------------------------------------------------------------------
+
+  private flora(t: string, lat: number, dry: boolean): TreeKind[] {
+    const a = Math.abs(lat);
+    if (t === 'J') return ['Rainforest', 'Rainforest', 'Palm', 'Rainforest'];
+    if (a < 18) return dry ? ['Acacia', 'Acacia', 'Shrub', 'Palm'] : ['Rainforest', 'Palm', 'Acacia'];
+    if (a < 30) return dry ? ['Acacia', 'Shrub', 'Pine'] : ['Pine', 'Oak', 'Palm', 'Poplar'];
+    if (a < 45) return t === 'M' || t === 'H' ? ['Pine', 'Pine', 'Oak', 'Spruce'] : ['Oak', 'Poplar', 'Birch', 'Pine'];
+    if (a < 56) return t === 'F' ? ['Spruce', 'Pine', 'Birch', 'Oak', 'Spruce'] : ['Oak', 'Birch', 'Poplar', 'Spruce'];
+    return ['Spruce', 'Larch', 'Birch', 'Spruce', 'Larch'];
+  }
+
+  private makeCell(cx: number, cy: number): Tree[] {
+    const out: Tree[] = [];
+    const rand = rng(cx * 73856093 ^ cy * 19349663 ^ 1900);
+    const x0 = cx * CELL, y0 = cy * CELL;
+    for (let k = 0; k < 520; k++) {
+      const px = x0 + rand() * CELL, py = y0 + rand() * CELL;
+      if (py < 0 || py >= MAP_H) continue;
+      const id = this.map.ids[Math.floor(py) * MAP_W + Math.floor(((px % MAP_W) + MAP_W) % MAP_W)];
+      if (!id) continue;
+      const t = this.terrainOf(id);
+      const density = t === 'F' ? 0.42 : t === 'J' ? 0.5 : t === 'H' ? 0.09 : t === 'M' ? 0.06 : t === 'S' ? 0.06 : t === 'P' ? 0.018 : t === 'T' ? 0.012 : 0.004;
+      const clump = noise(px / 17 + id * 0.37, py / 17);
+      if (rand() > density * (0.2 + clump * 1.6)) continue;
+      if (coastDistance(px, py) < 1.2) continue;
+      const lat = this.map.provinces[id]?.cy != null ? latOf(py) : 0;
+      const e = elevation(px, py);
+      const treeline = Math.abs(lat) < 25 ? 3600 : 3600 - (Math.abs(lat) - 25) * 72;
+      if (e > treeline || Math.abs(lat) > 69) continue;
+      const kinds = this.flora(t, lat, t === 'D' || (t === 'P' && clump < 0.35 && Math.abs(lat) < 35));
+      const kind = KINDS.indexOf(kinds[Math.floor(rand() * kinds.length)]);
+      const [x, z] = pxToWorld(px, py);
+      out.push({ x, z, px, py, kind, v: rand() < 0.5 ? 0 : 1, s: 0.75 + rand() * 0.55, yaw: rand() * Math.PI * 2 });
+    }
+    return out;
+  }
+
+  // ---- towns ---------------------------------------------------------------------------------------
+
+  /** Rebuild the towns when development, industry or capitals change. */
+  updateCities(v: View, force = false) {
+    const capitals = new Set(Object.values(v.nations).filter((n) => n.alive).map((n) => n.capital));
+    const key = v.prov.map((p, id) => (p ? `${p[3]}${p[4]}${capitals.has(id) ? 'c' : ''}` : '')).join('|');
+    if (!force && key === this.townKey) return;
+    this.townKey = key;
+    for (const m of this.townMeshes.values()) this.group.remove(m);
+    this.towns = [];
+    for (let id = 1; id < v.prov.length; id++) {
+      const row = v.prov[id];
+      const gp = this.map.provinces[id];
+      if (!row || !gp || !gp.area) continue;
+      const [, , , dev, ind] = row;
+      const lat = latOf(gp.seedY);
+      const lon = (gp.seedX / MAP_W) * 360 - 180;
+      const { geo, chimneys } = buildTown(id, dev, ind, capitals.has(id), townStyle(lat, lon));
+      const [x, z] = pxToWorld(gp.seedX, gp.seedY);
+      this.towns.push({ x, z, px: gp.seedX, py: gp.seedY, geo, chimneys });
+    }
+    this.townMeshes = new Map();
+  }
+  private townMeshes = new Map<number, THREE.Mesh>();
+
+  // ---- per frame ---------------------------------------------------------------------------------------
+
+  update(t: number, h: number, viewportH: number) {
+    const rig = this.r.rig;
+    const camX = rig.target.x, camZ = rig.target.y;
+    this.pool.begin();
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s3 = new THREE.Vector3(), p = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    // forests close up
+    if (h < 22) {
+      const radius = h * 2.2 + 3;
+      const [cpx, cpy] = [((camX + (MAP_W * 0.05)) / 0.1), (camZ + MAP_H * 0.05) / 0.1];
+      const rc = Math.ceil(radius / 0.1 / CELL) + 1;
+      const ccx = Math.floor(cpx / CELL), ccy = Math.floor(cpy / CELL);
+      const treeScale = THREE.MathUtils.lerp(0.075, 0.13, THREE.MathUtils.clamp((h - 3) / 18, 0, 1));
+      let budget = 16000;
+      for (let cy = ccy - rc - 2; cy <= ccy + rc; cy++) {
+        if (cy < 0 || cy * CELL >= MAP_H) continue;
+        for (let cx = ccx - rc; cx <= ccx + rc; cx++) {
+          const wrapped = ((cx % (MAP_W / CELL)) + MAP_W / CELL) % (MAP_W / CELL);
+          const key = cy * 1000 + wrapped;
+          let cell = this.cells.get(key);
+          if (!cell) this.cells.set(key, (cell = this.makeCell(wrapped, cy)));
+          const dist = Math.hypot((cx + 0.5) * CELL * 0.1 - (cpx * 0.1), (cy + 0.5) * CELL * 0.1 - cpy * 0.1);
+          const stride = dist < radius * 0.5 ? 1 : dist < radius ? 2 : 4;
+          for (let i = 0; i < cell.length && budget > 0; i += stride) {
+            const tr = cell[i];
+            const x = nearestCopy(tr.x, camX);
+            if (Math.abs(x - camX) > radius * 1.2 || Math.abs(tr.z - camZ) > radius * 1.3) continue;
+            const kind = KINDS[tr.kind];
+            const sc = (treeScale * tr.s) / TREE_H[kind];
+            p.set(x, groundY(tr.px, tr.py) - 0.003, tr.z);
+            q.setFromAxisAngle(up, tr.yaw);
+            s3.setScalar(sc);
+            m4.compose(p, q, s3);
+            const base = `tree:${kind}:${tr.v}`;
+            if (!hasModel(base + ':wood')) continue;
+            this.pool.add(base + ':wood', () => geometry(base + ':wood'), this.wood, m4);
+            this.pool.add(base + ':leaves', () => geometry(base + ':leaves'), this.leaves, m4);
+            budget--;
+          }
+        }
+      }
+    }
+    this.pool.end();
+    // towns
+    const showTowns = h < 70;
+    const grow = Math.pow(Math.max(1, h / 10), 0.5);
+    for (let i = 0; i < this.towns.length; i++) {
+      const tw = this.towns[i];
+      let mesh = this.townMeshes.get(i);
+      const x = nearestCopy(tw.x, camX);
+      const near = showTowns && Math.abs(x - camX) < h * 2.4 + 10 && Math.abs(tw.z - camZ) < h * 2.4 + 10;
+      if (!near) {
+        if (mesh) mesh.visible = false;
+        continue;
+      }
+      if (!mesh) {
+        mesh = new THREE.Mesh(tw.geo, this.building);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        if (tw.chimneys.length) {
+          // four puffs per chimney, each at its own phase
+          const pts: number[] = [], ph: number[] = [];
+          for (let c = 0; c < tw.chimneys.length; c += 3)
+            for (let k = 0; k < 4; k++) { pts.push(tw.chimneys[c], tw.chimneys[c + 1], tw.chimneys[c + 2]); ph.push(k / 4 + c * 0.13); }
+          const sg = new THREE.BufferGeometry();
+          sg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+          sg.setAttribute('aPhase', new THREE.Float32BufferAttribute(ph, 1));
+          const puff = new THREE.Points(sg, this.smokeMat);
+          puff.frustumCulled = false;
+          puff.renderOrder = 7;
+          mesh.add(puff);
+        }
+        this.group.add(mesh);
+        this.townMeshes.set(i, mesh);
+      }
+      mesh.visible = true;
+      mesh.position.set(x, groundY(tw.px, tw.py) - 0.002, tw.z);
+      mesh.scale.setScalar(grow);
+    }
     this.smokeMat.uniforms.uTime.value = t;
     this.smokeMat.uniforms.uScale.value = viewportH * 1.1;
-    this.terrain.visible = cameraHeight < 150;
-    this.cities.visible = cameraHeight < 120;
+    this.smokeMat.uniforms.uGrow.value = grow;
   }
+}
 
-  private buildTerrain() {
-    const r = rng(42);
-    const dummy = new THREE.Object3D();
-    const conifer = mergeGeometries([
-      colored(new THREE.CylinderGeometry(0.012, 0.016, 0.06, 5).translate(0, 0.03, 0), '#5a4330'),
-      colored(new THREE.ConeGeometry(0.065, 0.17, 6).translate(0, 0.14, 0), '#2f5a2c'),
-    ])!;
-    const broadleaf = mergeGeometries([
-      colored(new THREE.CylinderGeometry(0.012, 0.016, 0.07, 5).translate(0, 0.035, 0), '#5a4330'),
-      colored(new THREE.IcosahedronGeometry(0.07, 0).translate(0, 0.12, 0), '#3d7a34'),
-    ])!;
-    // low-poly peaks: flat-shaded cones with rocky flanks and snow caps
-    const mountainGeo = new THREE.ConeGeometry(1, 1, 6, 3);
-    const mp = mountainGeo.getAttribute('position');
-    const jr = rng(7);
-    for (let i = 0; i < mp.count; i++) {
-      const y = mp.getY(i);
-      if (y < 0.49) {
-        const k = 0.8 + jr() * 0.4;
-        mp.setX(i, mp.getX(i) * k);
-        mp.setZ(i, mp.getZ(i) * k);
-        mp.setY(i, y + (jr() - 0.5) * 0.08);
-      }
-    }
-    mountainGeo.translate(0, 0.5, 0);
-    const mountain = colored(mountainGeo, '#6f665a', '#f4f4f0');
-    mountain.computeVertexNormals();
-    const hill = colored(new THREE.SphereGeometry(1, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2), '#8c8a5c');
-    hill.computeVertexNormals();
-    const dune = colored(new THREE.SphereGeometry(1, 6, 3, 0, Math.PI * 2, 0, Math.PI / 2), '#d6b77c');
-    dune.computeVertexNormals();
-    const rock = colored(new THREE.DodecahedronGeometry(1, 0), '#cfd6da');
-    rock.computeVertexNormals();
+// ---- helpers -------------------------------------------------------------------------------------------
 
-    const lists: Record<string, THREE.Matrix4[]> = { conifer: [], broadleaf: [], mountain: [], hill: [], dune: [], rock: [] };
-    const tint: Record<string, THREE.Color[]> = { conifer: [], broadleaf: [], mountain: [], hill: [], dune: [], rock: [] };
-    const add = (kind: string, x: number, y: number, s: THREE.Vector3, rotY: number, color?: THREE.Color) => {
-      const [wx, wz] = pxToWorld(x, y);
-      dummy.position.set(wx, 0, wz);
-      dummy.rotation.set(0, rotY, 0);
-      dummy.scale.copy(s);
-      dummy.updateMatrix();
-      lists[kind].push(dummy.matrix.clone());
-      tint[kind].push(color ?? new THREE.Color(1, 1, 1));
-    };
-    for (const p of this.map.provinces) {
-      if (!p.id) continue;
-      const terr = this.terrainOf(p.id);
-      const s = p.samples;
-      const n = s.length / 2;
-      for (let i = 0; i < n; i++) {
-        const x = s[i * 2], y = s[i * 2 + 1];
-        const v = 0.85 + r() * 0.3;
-        if (terr === 'F' || terr === 'J' || (terr === 'H' && i % 3 === 0) || (terr === 'S' && i % 2 === 0)) {
-          const kind = terr === 'J' || (terr !== 'F' && r() < 0.5) || y > 1100 ? 'broadleaf' : 'conifer';
-          const trees = terr === 'F' || terr === 'J' ? 3 : 1;
-          for (let k = 0; k < trees; k++) {
-            const sc = 0.7 + r() * 0.7;
-            const col = new THREE.Color(v * (terr === 'J' ? 0.8 : 1), v * (terr === 'J' ? 1.12 : 1), v * 0.9);
-            add(kind, x + (r() - 0.5) * 3, y + (r() - 0.5) * 3, new THREE.Vector3(sc, sc * (0.9 + r() * 0.3), sc), r() * 6, col);
-          }
-        } else if (terr === 'M') {
-          const rad = 0.1 + r() * 0.1;
-          add('mountain', x, y, new THREE.Vector3(rad, rad * (1.5 + r() * 0.9), rad), r() * 6, new THREE.Color(v, v, v));
-          if (r() < 0.5) {
-            const r2 = rad * (0.5 + r() * 0.3);
-            add('mountain', x + (r() - 0.5) * 2.5, y + (r() - 0.5) * 2.5, new THREE.Vector3(r2, r2 * (1.4 + r() * 0.6), r2), r() * 6, new THREE.Color(v, v, v));
-          }
-        } else if (terr === 'H' && i % 2 === 1) {
-          const rad = 0.1 + r() * 0.08;
-          add('hill', x, y, new THREE.Vector3(rad, rad * 0.45, rad), r() * 6, new THREE.Color(v, v, v));
-        } else if (terr === 'D' && i % 5 === 0) {
-          const rad = 0.15 + r() * 0.15;
-          add('dune', x, y, new THREE.Vector3(rad * 1.8, rad * 0.25, rad), r() * 6, new THREE.Color(v, v, v));
-        } else if (terr === 'T' && i % 6 === 0) {
-          const rad = 0.03 + r() * 0.04;
-          add('rock', x, y, new THREE.Vector3(rad, rad * 0.7, rad), r() * 6, new THREE.Color(v, v, v));
-        }
-      }
+function noise(x: number, y: number) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const f = (a: number, b: number) => {
+    let h = Math.imul(a, 374761393) + Math.imul(b, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const fx = x - xi, fy = y - yi, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  return (f(xi, yi) * (1 - sx) + f(xi + 1, yi) * sx) * (1 - sy) + (f(xi, yi + 1) * (1 - sx) + f(xi + 1, yi + 1) * sx) * sy;
+}
+
+/** Latitude of a map row (Miller projection, 80°N to 58°S). */
+function latOf(py: number) {
+  const yTop = 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * (80 * Math.PI) / 180));
+  const my = yTop - py / (MAP_W / (2 * Math.PI));
+  return ((Math.atan(Math.exp(my / 1.25)) - Math.PI / 4) / 0.4) * (180 / Math.PI);
+}
+
+type TownStyle = 'europe' | 'mideast' | 'eastasia' | 'tropics' | 'americas';
+
+function townStyle(lat: number, lon: number): TownStyle {
+  if (lon > 95 && lat > 18) return 'eastasia';
+  if (lon > -20 && lon < 65 && lat > 12 && lat < 40 && !(lon < 30 && lat > 36)) return 'mideast';
+  if (Math.abs(lat) < 20) return 'tropics';
+  if (lon < -30) return 'americas';
+  return 'europe';
+}
+
+const WALLS: Record<TownStyle, string[]> = {
+  europe: ['#e6dcc8', '#d9ccb1', '#cbb89a', '#efe7d6', '#bfa888'],
+  americas: ['#e8e2d4', '#c8b8a0', '#b8a48c', '#d8d0c0'],
+  mideast: ['#d8c49c', '#cdb58a', '#e2d2ae', '#c4a878'],
+  eastasia: ['#cfc6b4', '#bdb29c', '#a89c86', '#d8cfbd'],
+  tropics: ['#d8c8a8', '#c8b088', '#e0d4b8'],
+};
+const ROOFS: Record<TownStyle, string[]> = {
+  europe: ['#9a4a36', '#8a3e2e', '#5a5a60', '#a4553c'],
+  americas: ['#5a5654', '#7a4a3a', '#6a6a6e'],
+  mideast: [],
+  eastasia: ['#4a4c52', '#3e4046', '#5a5046'],
+  tropics: ['#8a6a40', '#7a5a36', '#9a7a4a'],
+};
+
+/** A town as one merged geometry (in its own frame, metres × 0.001 so a house is a few thousandths of a unit). */
+function buildTown(id: number, dev: number, ind: number, capital: boolean, style: TownStyle): { geo: THREE.BufferGeometry; chimneys: number[] } {
+  const chimneys: number[] = [];
+  const r = rng(id * 7919 + 13);
+  const pos: number[] = [], nrm: number[] = [], col: number[] = [];
+  const c = new THREE.Color();
+  const lin = (hex: string) => c.set(hex).convertSRGBToLinear();
+  const pushTri = (a: number[], b: number[], d: number[], hex: string) => {
+    const ab = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const ad = new THREE.Vector3(d[0] - a[0], d[1] - a[1], d[2] - a[2]);
+    const n = ab.cross(ad).normalize();
+    const cc = lin(hex);
+    for (const v of [a, b, d]) {
+      pos.push(v[0], v[1], v[2]);
+      nrm.push(n.x, n.y, n.z);
+      col.push(cc.r, cc.g, cc.b);
     }
-    const geos: Record<string, THREE.BufferGeometry> = { conifer, broadleaf, mountain, hill, dune, rock };
-    for (const kind of Object.keys(lists)) {
-      const l = lists[kind];
-      if (!l.length) continue;
-      const mesh = new THREE.InstancedMesh(geos[kind], this.material, l.length);
-      l.forEach((m, i) => {
-        mesh.setMatrixAt(i, m);
-        mesh.setColorAt(i, tint[kind][i]);
-      });
-      mesh.castShadow = kind === 'mountain' || kind === 'conifer' || kind === 'broadleaf';
-      mesh.receiveShadow = false;
-      mesh.frustumCulled = false;
-      this.terrain.add(mesh);
-    }
+  };
+  const box = (x: number, z: number, w: number, d: number, h: number, rot: number, hex: string, y = 0) => {
+    const cs = Math.cos(rot), sn = Math.sin(rot);
+    const P = (lx: number, ly: number, lz: number) => [x + lx * cs + lz * sn, y + ly, z - lx * sn + lz * cs];
+    const hw = w / 2, hd = d / 2;
+    const v = [P(-hw, 0, -hd), P(hw, 0, -hd), P(hw, 0, hd), P(-hw, 0, hd), P(-hw, h, -hd), P(hw, h, -hd), P(hw, h, hd), P(-hw, h, hd)];
+    const q = (a: number, b: number, cc: number, dd: number, shade: string) => { pushTri(v[a], v[b], v[cc], shade); pushTri(v[a], v[cc], v[dd], shade); };
+    q(4, 7, 6, 5, hex); // top
+    q(3, 2, 6, 7, hex); // south
+    q(1, 0, 4, 5, hex); // north
+    q(2, 1, 5, 6, hex); // east
+    q(0, 3, 7, 4, hex); // west
+  };
+  const roof = (x: number, z: number, w: number, d: number, h: number, rot: number, y: number, hex: string) => {
+    const cs = Math.cos(rot), sn = Math.sin(rot);
+    const P = (lx: number, ly: number, lz: number) => [x + lx * cs + lz * sn, y + ly, z - lx * sn + lz * cs];
+    const hw = w / 2 + 0.3, hd = d / 2 + 0.3;
+    const a = P(-hw, 0, -hd), b = P(hw, 0, -hd), cc = P(hw, 0, hd), dd = P(-hw, 0, hd), r1 = P(-hw, h, 0), r2 = P(hw, h, 0);
+    pushTri(dd, cc, r2, hex); pushTri(dd, r2, r1, hex); // south slope
+    pushTri(b, a, r1, hex); pushTri(b, r1, r2, hex); // north slope
+    pushTri(a, dd, r1, hex); pushTri(cc, b, r2, hex); // gables
+  };
+  const walls = WALLS[style], roofs = ROOFS[style];
+  const houses = Math.max(3, Math.min(26, Math.round(dev * 2.2 + (capital ? 8 : 0))));
+  const radius = 9 + dev * 2.4 + (capital ? 8 : 0);
+  // streets in a loose grid around the centre
+  for (let i = 0; i < houses; i++) {
+    const a = r() * Math.PI * 2, dist = Math.sqrt(r()) * radius;
+    const x = Math.cos(a) * dist, z = Math.sin(a) * dist;
+    const rot = Math.round(r() * 2) * (Math.PI / 2) + (r() - 0.5) * 0.15;
+    const w = 4 + r() * 4, d = 3.5 + r() * 3, h = (style === 'europe' || style === 'americas' ? 4 : 3) + r() * (2 + dev * 0.5);
+    box(x, z, w, d, h, rot, walls[Math.floor(r() * walls.length)]);
+    if (roofs.length) roof(x, z, w, d, 1.8 + w * 0.22, rot, h, roofs[Math.floor(r() * roofs.length)]);
   }
-
-  /** Rebuild cities / factories / forts when the economy changes. */
-  updateCities(g: GameState, force = false) {
-    const key = g.provinces.map((p) => `${p.dev}${p.ind}${p.fort}${p.owner === '' ? '' : g.nations[p.owner]?.capital === p.id ? 'c' : ''}`).join('|');
-    if (!force && key === this.lastKey) return;
-    this.lastKey = key;
-    for (const c of [...this.cities.children]) {
-      this.cities.remove(c);
-      if ((c as THREE.Mesh).geometry) (c as THREE.Mesh).geometry.dispose?.();
-    }
-    const r = rng(1234);
-    const dummy = new THREE.Object3D();
-    const boxes: { m: THREE.Matrix4; c: THREE.Color }[] = [];
-    const chimneys: THREE.Matrix4[] = [];
-    const domes: THREE.Matrix4[] = [];
-    const forts: THREE.Matrix4[] = [];
-    const smoke: number[] = [];
-    const phases: number[] = [];
-    const wallCols = ['#d8cfbd', '#c9b79a', '#bfb3a3', '#e2dccf', '#b9a58a'].map((c) => new THREE.Color(c));
-    const roofCols = ['#8c3b2e', '#6d4a3a', '#5b5f66', '#7a3f35'].map((c) => new THREE.Color(c));
-    const factoryCol = new THREE.Color('#6f6760');
-    const addBox = (x: number, z: number, w: number, d: number, h: number, rot: number, col: THREE.Color, y = 0) => {
-      dummy.position.set(x, y, z);
-      dummy.rotation.set(0, rot, 0);
-      dummy.scale.set(w, h, d);
-      dummy.updateMatrix();
-      boxes.push({ m: dummy.matrix.clone(), c: col });
-    };
-    for (const p of g.provinces) {
-      if (!p.id || !p.area) continue;
-      const [cx, cz] = pxToWorld(p.x, p.y);
-      const nb = Math.max(1, Math.min(6, Math.round(p.dev / 1.8)));
-      const isCap = g.nations[p.owner]?.capital === p.id;
-      for (let i = 0; i < nb; i++) {
-        const a = r() * Math.PI * 2, d = i === 0 ? 0 : 0.05 + r() * 0.1;
-        const w = 0.035 + r() * 0.03, h = 0.03 + r() * 0.05 * (p.dev / 5);
-        addBox(cx + Math.cos(a) * d, cz + Math.sin(a) * d, w, w * (0.8 + r() * 0.5), h, r() * 3, wallCols[Math.floor(r() * wallCols.length)]);
-        addBox(cx + Math.cos(a) * d, cz + Math.sin(a) * d, w * 1.05, w * (0.8 + r() * 0.5) * 1.05, 0.012, 0, roofCols[Math.floor(r() * roofCols.length)], h);
-      }
-      if (isCap) {
-        addBox(cx, cz, 0.07, 0.07, 0.11, 0.3, new THREE.Color('#e8e0cc'));
-        dummy.position.set(cx, 0.11, cz);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(0.035, 0.035, 0.035);
-        dummy.updateMatrix();
-        domes.push(dummy.matrix.clone());
-      }
-      if (p.ind > 0) {
-        const fx = cx + 0.14, fz = cz + 0.06;
-        const halls = Math.min(3, Math.ceil(p.ind / 4));
-        for (let k = 0; k < halls; k++) addBox(fx + k * 0.07, fz, 0.06, 0.09, 0.045, 0, factoryCol);
-        const nch = Math.min(4, Math.ceil(p.ind / 3));
-        for (let k = 0; k < nch; k++) {
-          const hx = fx - 0.02 + k * 0.045, hz = fz - 0.05;
-          dummy.position.set(hx, 0, hz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          chimneys.push(dummy.matrix.clone());
-          for (let s = 0; s < 6; s++) {
-            smoke.push(hx, 0.12, hz);
-            phases.push(r());
-          }
-        }
-      }
-      if (p.fort > 0) {
-        dummy.position.set(cx - 0.15, 0.012, cz + 0.1);
-        dummy.rotation.set(-Math.PI / 2, 0, 0);
-        const s = 0.7 + p.fort * 0.25;
-        dummy.scale.set(s, s, s);
-        dummy.updateMatrix();
-        forts.push(dummy.matrix.clone());
-      }
-    }
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-    const bm = new THREE.InstancedMesh(boxGeo, this.buildingMat, boxes.length);
-    boxes.forEach((b, i) => {
-      bm.setMatrixAt(i, b.m);
-      bm.setColorAt(i, b.c);
-    });
-    bm.castShadow = true;
-    bm.frustumCulled = false;
-    this.cities.add(bm);
-    if (chimneys.length) {
-      const cg = colored(new THREE.CylinderGeometry(0.008, 0.011, 0.12, 6).translate(0, 0.06, 0), '#4a3f38');
-      const cm = new THREE.InstancedMesh(cg, this.material, chimneys.length);
-      chimneys.forEach((m, i) => cm.setMatrixAt(i, m));
-      cm.castShadow = true;
-      cm.frustumCulled = false;
-      this.cities.add(cm);
-      const sg = new THREE.BufferGeometry();
-      sg.setAttribute('position', new THREE.Float32BufferAttribute(smoke, 3));
-      sg.setAttribute('aPhase', new THREE.Float32BufferAttribute(phases, 1));
-      const pts = new THREE.Points(sg, this.smokeMat);
-      pts.frustumCulled = false;
-      pts.renderOrder = 5;
-      this.cities.add(pts);
-    }
-    if (domes.length) {
-      const dg = colored(new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), '#b9a24a');
-      const dm = new THREE.InstancedMesh(dg, this.material, domes.length);
-      domes.forEach((m, i) => dm.setMatrixAt(i, m));
-      dm.frustumCulled = false;
-      this.cities.add(dm);
-    }
-    if (forts.length) {
-      const fg = colored(new THREE.TorusGeometry(0.07, 0.014, 4, 8), '#8d8a82');
-      const fm = new THREE.InstancedMesh(fg, this.material, forts.length);
-      forts.forEach((m, i) => fm.setMatrixAt(i, m));
-      fm.castShadow = true;
-      fm.frustumCulled = false;
-      this.cities.add(fm);
-    }
+  // the town's landmark
+  if (style === 'europe' || style === 'americas') {
+    box(0, -2, 5, 11, 7, 0, '#d8ceb8');
+    roof(0, -2, 5, 11, 3, Math.PI / 2, 7, '#6a6a70');
+    box(0, 4, 3, 3, 14, 0, '#d0c4ac');
+    // spire
+    pushTri([-1.5, 14, 5.5], [1.5, 14, 5.5], [0, 20, 4], '#4a5058');
+    pushTri([1.5, 14, 5.5], [1.5, 14, 2.5], [0, 20, 4], '#4a5058');
+    pushTri([1.5, 14, 2.5], [-1.5, 14, 2.5], [0, 20, 4], '#4a5058');
+    pushTri([-1.5, 14, 2.5], [-1.5, 14, 5.5], [0, 20, 4], '#4a5058');
+  } else if (style === 'mideast') {
+    box(0, 0, 8, 8, 6, 0, '#e0cfa6');
+    box(0, 0, 5, 5, 9, 0, '#d4c090');
+    box(6, 5, 1.6, 1.6, 15, 0, '#e4d6b4'); // minaret
+  } else if (style === 'eastasia') {
+    box(0, 0, 10, 7, 5, 0, '#8a3a2a');
+    roof(0, 0, 10, 7, 3.5, 0, 5, '#3a3c42');
   }
+  if (capital) {
+    box(-12, 10, 16, 9, 9, 0, '#e8e2d2');
+    if (roofs.length) roof(-12, 10, 16, 9, 3, 0, 9, '#5a6a6a');
+    box(-12, 10, 4, 4, 13, 0, '#e0d8c4');
+  }
+  // factories and their chimneys
+  const halls = Math.min(4, Math.ceil(ind / 2));
+  for (let k = 0; k < halls; k++) {
+    const fx = radius * 0.9 + k * 11, fz = 8 + (k % 2) * 7;
+    box(fx, fz, 10, 7, 5, 0, '#8a7a6a');
+    roof(fx, fz, 10, 7, 2.2, 0, 5, '#4a4a4c');
+    box(fx - 3, fz - 4.5, 1.4, 1.4, 16, 0, '#6a4a3a');
+    chimneys.push((fx - 3) * 0.0012, 16.5 * 0.0012, (fz - 4.5) * 0.0012);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos.map((v) => v * 0.0012), 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.computeBoundingSphere();
+  return { geo: g, chimneys };
 }

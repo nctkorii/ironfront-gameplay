@@ -19,12 +19,85 @@ namespace IronFront.Tools
             if (cmd == "map") return MapCheck(args);
             if (cmd == "sim") return SimRun(args);
             if (cmd == "art") return ArtPreview(args);
+            if (cmd == "geo") return GeoBuild();
+            if (cmd == "webtest") return WebTest.Run(Root);
+            if (cmd == "webmodels") return WebModels.Build(Root);
+            if (cmd == "webmap")
+            {
+                // bake the world map for the web game (the browser never runs the generator)
+                var map = LoadMap();
+                WebExport.Rivers = WorldRivers.Load(Path.Combine(Root, "tools/data/raw/ne_10m_rivers_lake_centerlines.geojson"));
+                var defs = ProvinceData.All;
+                var psw = Stopwatch.StartNew();
+                WebExport.Paint = WorldPaint.Paint(map, id => defs[id - 1].Terrain);
+                Console.WriteLine($"  painted in {psw.ElapsedMilliseconds} ms");
+                {
+                    // preview of the paint with simple hill shading (tools/out/paint.png)
+                    int HW = map.HeightW, HH = map.HeightH;
+                    var img = new byte[HW * HH * 4];
+                    for (int i = 0; i < HW * HH; i++)
+                    {
+                        int x = i % HW, y = i / HW;
+                        bool sea = map.Land[Math.Min(map.Height - 1, y * 2) * map.Width + x * 2] == 0;
+                        float hh = map.Heights[i], hl = map.Heights[y * HW + Math.Max(0, x - 1)], hu = map.Heights[Math.Max(0, y - 1) * HW + x];
+                        float shade = sea ? 1 : Math.Clamp(1 + ((hh - hl) + (hh - hu)) / 900f, 0.6f, 1.35f);
+                        for (int c = 0; c < 3; c++) img[i * 4 + c] = sea ? (byte)(c == 2 ? 84 : c == 1 ? 62 : 30) : (byte)Math.Clamp(WebExport.Paint[i * 3 + c] * shade, 0, 255);
+                        img[i * 4 + 3] = 255;
+                    }
+                    Directory.CreateDirectory(Path.Combine(Root, "tools/out"));
+                    Png.Write(Path.Combine(Root, "tools/out/paint.png"), HW, HH, img);
+                }
+                var dir = Path.Combine(Root, "iron-front/public/data");
+                WebExport.Write(map, dir);
+                Console.WriteLine($"  {WebExport.Rivers.Count} river lines");
+                foreach (var f in Directory.GetFiles(dir)) Console.WriteLine($"  {Path.GetFileName(f)}: {new FileInfo(f).Length / 1024} KB");
+                return 0;
+            }
             Console.WriteLine("usage: sim map | sim [endYear] [player]");
             return 1;
         }
 
+        static string ElevationFile => Path.Combine(Root, "IronFront/Assets/IronFront/Resources/Geo/world_elevation.bytes");
+
+        /// <summary>Converts the raw ETOPO download (tools/data/raw/etopo_world_5m.dods) into the game's compact elevation file.</summary>
+        static int GeoBuild()
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(Root, "tools/data/raw/etopo_world_5m.dods"));
+            var marker = System.Text.Encoding.ASCII.GetBytes("\nData:\n");
+            int start = -1;
+            for (int i = 0; i < Math.Min(bytes.Length, 4096) - marker.Length && start < 0; i++)
+            {
+                bool ok = true;
+                for (int k = 0; k < marker.Length && ok; k++) ok = bytes[i + k] == marker[k];
+                if (ok) start = i + marker.Length;
+            }
+            if (start < 0) throw new InvalidDataException("No DAP data marker");
+            int BE32(int o) => (bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3];
+            int count = BE32(start);
+            const int W = 4320, H = 2160;
+            if (count != W * H) throw new InvalidDataException($"Unexpected cell count {count}");
+            var z = new short[count];
+            int off = start + 8;
+            float mn = float.MaxValue, mx = float.MinValue;
+            for (int i = 0; i < count; i++, off += 4)
+            {
+                float v = BitConverter.Int32BitsToSingle(BE32(off));
+                mn = Math.Min(mn, v); mx = Math.Max(mx, v);
+                z[i] = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, Math.Round(v)));
+            }
+            // the extract took every 5th cell from index 2 of the 1-arc-minute grid, whose cell centres lie on half minutes
+            var e = new WorldElevation { W = W, H = H, Step = 5 / 60.0, Lon0 = -180 + 2.5 / 60.0, Lat0 = -90 + 2.5 / 60.0, Z = z };
+            var outBytes = e.Save();
+            Directory.CreateDirectory(Path.GetDirectoryName(ElevationFile));
+            File.WriteAllBytes(ElevationFile, outBytes);
+            Console.WriteLine($"elevation {W}×{H}, {mn:0} m to {mx:0} m -> {ElevationFile} ({outBytes.Length / 1024} KB)");
+            Console.WriteLine($"check: Everest {e.Sample(86.925, 27.988):0} m, Mont Blanc {e.Sample(6.865, 45.833):0} m, Dead Sea {e.Sample(35.5, 31.5):0} m, Challenger Deep {e.Sample(142.2, 11.35):0} m");
+            return 0;
+        }
+
         static MapData LoadMap()
         {
+            if (File.Exists(ElevationFile) && MapGenerator.Elevation == null) MapGenerator.Elevation = WorldElevation.Load(File.ReadAllBytes(ElevationFile));
             var json = File.ReadAllText(Path.Combine(Root, "IronFront/Assets/IronFront/Resources/countries50m.json"));
             var countries = TopoJson.DecodeCountries(json);
             var seeds = ProvinceData.All.Select(p => new SeedPoint(p.Lon, p.Lat, p.Terrain)).ToArray();

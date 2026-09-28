@@ -1,94 +1,90 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { store, useStore, type MapMode, type Panel } from '../app/store';
-import { doEndTurn, focusProvince, saveGame, setMapMode, toMenu } from '../app/controller';
-import { computeEconomy, industryCap, EXPORT_RATE } from '../game/economy';
-import { politicsBreakdown } from '../game/politics';
-import { GOV_NAMES, fmtDateLong, fmtManpower, fmtMoney, signed } from '../game/util';
-import { TECH_BY_ID } from '../data/techs';
-import { techCost } from '../game/economy';
+import { doEndTurn, focusProvince, saveGame, setMapMode, toggleRoads, toMenu } from '../app/controller';
 import { flagURL } from './flags';
 import { Icon } from './icons';
-import { isAtWar } from '../game/query';
-
-export function Tip({ tip, children, class: cls }: { tip: string; children: any; class?: string }) {
-  return (
-    <div class={cls} data-tip={tip}>
-      {children}
-    </div>
-  );
-}
+import { barrels, fmtMonth, men, money, moneyExact, moneySigned, signed } from './fmt';
 
 export function TopBar() {
   const s = useStore();
-  const g = s.g!;
-  const n = g.nations[g.player];
-  const e = computeEconomy(g, g.player);
-  const pb = politicsBreakdown(g, g.player);
-  const cap = industryCap(e.industry);
-  const exporting = n.industry >= cap - 1;
+  const v = s.v!;
+  const me = v.me;
+  const n = v.player ? v.nations[v.player] : null;
+  if (!me || !n) return null;
+  const a = me.acc;
+  const gov = s.cat?.govNames[me.gov] ?? me.gov;
   const moneyTip = [
-    `Money: ${fmtMoney(n.money)}`,
-    `Taxes & trade: +${e.income.toFixed(1)}`,
-    e.gold ? `  incl. gold mines: +${e.gold.toFixed(1)}` : '',
-    exporting ? `Industrial exports: +${(e.industry * EXPORT_RATE).toFixed(1)}` : '',
-    `Army, fleet & air upkeep: −${e.upkeep.toFixed(1)}`,
-    e.oilImportCost ? `Oil imports: −${e.oilImportCost.toFixed(1)}` : '',
-    e.reparationsOut ? `Reparations paid: −${e.reparationsOut.toFixed(1)}` : '',
-    n.last.reparationsIn ? `Reparations received: +${n.last.reparationsIn.toFixed(1)}` : '',
-    e.blockaded ? 'BLOCKADED: trade income −25%' : '',
-    `Net per month: ${signed(e.net + (exporting ? e.industry * EXPORT_RATE : 0))}`,
+    `Treasury: ${moneyExact(me.treasury)}`,
+    `Taxes: +${money(a.tax)}`,
+    a.tariffs ? `Customs duties: +${money(a.tariffs)}` : '',
+    a.oilIncome ? `Oil sales: +${money(a.oilIncome)}` : '',
+    a.goldIncome ? `Gold mines: +${money(a.goldIncome)}` : '',
+    a.repIn ? `Reparations received: +${money(a.repIn)}` : '',
+    `Civil administration: −${money(a.civil)}`,
+    `Army: −${money(a.army)}`,
+    a.navy ? `Navy: −${money(a.navy)}` : '',
+    a.air ? `Air force: −${money(a.air)}` : '',
+    a.construction ? `Construction: −${money(a.construction)}` : '',
+    a.production ? `Military production: −${money(a.production)}` : '',
+    a.interest ? `Interest on the national debt: −${money(a.interest)}` : '',
+    a.repOut ? `Reparations paid: −${money(a.repOut)}` : '',
+    a.oilImports ? `Oil imports: −${money(a.oilImports)}` : '',
+    a.intel ? `Intelligence services: −${money(a.intel)}` : '',
+    `Net per month: ${moneySigned(a.net)}`,
+    me.debt ? `National debt: ${money(me.debt)}` : '',
+    `Prices ×${v.cpi.toFixed(2)} of 1900${me.priceLevel > 1.05 ? `; our own currency ×${me.priceLevel.toFixed(2)} — inflation` : ''}`,
   ].filter(Boolean).join('\n');
-  const indTip = [
-    `Industry stockpile: ${Math.round(n.industry)} / ${Math.round(cap)}`,
-    `Factories: ${e.factories.toFixed(1)} → +${e.industry.toFixed(1)} per month`,
-    e.resourceNote,
-    exporting ? 'Warehouses are full: the surplus is exported for money.' : 'Spend industry on divisions, ships, aircraft and construction.',
+  const oilTip = [
+    `Oil produced: ${barrels(a.oilProd)} a month`,
+    `Oil used by the forces: ${barrels(a.oilUse)} a month`,
+    `World price: $${v.oilPrice.toFixed(2)} a barrel`,
+    a.oilShortage ? 'SHORTAGE — motorised units, tanks, ships and aircraft lose effectiveness' : '',
   ].filter(Boolean).join('\n');
-  const stabTip = ['Stability ' + n.stability.toFixed(0) + '% → ' + n.last.stabilityTarget.toFixed(0) + '%', ...pb.stability.map(([k, v]) => `${k}: ${signed(v, 0)}`), 'Below 25% rival ideologies may seize power.'].join('\n');
-  const wsTip = ['War support ' + n.warSupport.toFixed(0) + '% → ' + n.last.warSupportTarget.toFixed(0) + '%', ...pb.warSupport.map(([k, v]) => `${k}: ${signed(v, 0)}`), `War exhaustion: ${n.warExhaustion.toFixed(0)}`].join('\n');
-  const tech = n.research.tech ? TECH_BY_ID[n.research.tech] : null;
-  const war = isAtWar(g, g.player);
+  const stabTip = [`Stability ${me.stability.toFixed(0)}% → ${a.stabilityTarget.toFixed(0)}%`, ...me.stabRows.map(([k, x]) => `${k}: ${signed(x, 0)}`), 'Below 20% revolution becomes possible.'].join('\n');
+  const wsTip = [`War support ${me.warSupport.toFixed(0)}% → ${a.warSupportTarget.toFixed(0)}%`, ...me.wsRows.map(([k, x]) => `${k}: ${signed(x, 0)}`), `War exhaustion: ${me.warExhaustion.toFixed(0)}`].join('\n');
+  const tech = me.research ? me.techs.find((t) => t.id === me.research) : null;
+  const war = v.wars.some((w) => w.attackers.includes(v.player!) || w.defenders.includes(v.player!));
   return (
     <div class="topbar">
-      <button class="tb-nation" onClick={() => store.set({ panel: store.ui.panel === 'politics' ? null : 'politics' })} data-tip={`${n.name}\n${GOV_NAMES[n.gov]}\nClick for politics`}>
+      <button class="tb-nation" onClick={() => store.set({ panel: store.ui.panel === 'politics' ? null : 'politics' })} data-tip={`${n.name}\n${gov}\nClick for politics and laws`}>
         <img class="flag" src={flagURL(n.flag, 60, 40)} />
         <div>
           <div class="tb-name">{n.name}</div>
-          <div class="tb-gov">{GOV_NAMES[n.gov]}</div>
+          <div class="tb-gov">{gov}</div>
         </div>
       </button>
       <div class="tb-res">
-        <Res icon="money" label="Money" value={fmtMoney(n.money)} delta={e.net} tip={moneyTip} bad={n.money < 0} />
-        <Res icon="industry" label="Industry" value={fmtMoney(n.industry)} delta={e.industry} tip={indTip} />
-        <Res icon="manpower" label="Manpower" value={fmtManpower(n.manpower)} tip={`Available recruits: ${fmtManpower(n.manpower)}\nConscription pool: ${fmtManpower(e.manpowerMax)}\nRegrows ${fmtManpower(e.manpowerRegen)} per month`} />
-        <Res icon="pp" label="Political power" value={n.pp.toFixed(0)} delta={e.pp} tip={`Political power: ${n.pp.toFixed(0)} (+${e.pp.toFixed(2)}/month)\nSpend it on laws and diplomacy.`} />
-        <Res icon="stability" label="Stability" value={`${n.stability.toFixed(0)}%`} tip={stabTip} bad={n.stability < 30} />
-        <Res icon="warSupport" label="War support" value={`${n.warSupport.toFixed(0)}%`} tip={wsTip} />
-        <Res icon="oil" label="Oil" value={`${e.oilProd.toFixed(0)}/${e.oilUse.toFixed(0)}`} tip={`Oil produced: ${e.oilProd.toFixed(1)}\nOil used by armour, aircraft and fleets: ${e.oilUse.toFixed(1)}\n${e.oilShortage ? 'SHORTAGE — mechanised forces weakened' : e.oilImportCost ? `Deficit imported for ${e.oilImportCost.toFixed(1)} money` : 'Self-sufficient'}`} bad={e.oilShortage} />
-        <button class="res research" onClick={() => store.set({ panel: store.ui.panel === 'research' ? null : 'research' })} data-tip={tech ? `Researching ${tech.name}\n${Math.round(n.research.progress)} / ${techCost(g, n, tech.id)}\n+${e.research.toFixed(1)} per month` : 'Nothing is being researched!\nClick to choose a technology.'}>
+        <Res icon="money" label="Treasury" value={money(me.treasury)} delta={moneySigned(a.net)} neg={a.net < 0} tip={moneyTip} bad={me.treasury < 0} />
+        <Res icon="industry" label="GDP" value={money(a.gdp)} tip={`Gross domestic product: ${money(a.gdp)} a year\nGovernment revenue: ${money(a.revenue)} a month`} />
+        <Res icon="oil" label="Oil" value={barrels(a.oilProd - a.oilUse)} neg={a.oilProd < a.oilUse} tip={oilTip} bad={a.oilShortage} />
+        <Res icon="manpower" label="Manpower" value={men(me.manpower)} tip={`Men available for service: ${men(me.manpower)}\nOf at most ${men(a.manpowerMax)} under the current conscription law\nRegrows ${men(a.manpowerRegen)} a month`} />
+        <Res icon="pp" label="Political power" value={me.pp.toFixed(0)} delta={signed(a.pp, 1)} tip={`Political power: ${me.pp.toFixed(0)} (+${a.pp.toFixed(2)} a month)\nSpent on laws and diplomacy.`} />
+        <Res icon="stability" label="Stability" value={`${me.stability.toFixed(0)}%`} tip={stabTip} bad={me.stability < 25} />
+        <Res icon="warSupport" label="War support" value={`${me.warSupport.toFixed(0)}%`} tip={wsTip} />
+        <button class="res research" onClick={() => store.set({ panel: store.ui.panel === 'research' ? null : 'research' })} data-tip={tech ? `Researching ${tech.name}\n${Math.round(me.researchProgress)} / ${Math.round(me.researchCost)}\n+${a.research.toFixed(1)} a month` : 'Nothing is being researched!\nClick to choose.'}>
           <Icon name="research" />
           {tech ? (
             <span class="res-tech">
               <span class="rt-name">{tech.name}</span>
-              <span class="rt-bar"><i style={{ width: `${Math.min(100, (n.research.progress / techCost(g, n, tech.id)) * 100)}%` }} /></span>
+              <span class="rt-bar"><i style={{ width: `${Math.min(100, (me.researchProgress / Math.max(1, me.researchCost)) * 100)}%` }} /></span>
             </span>
           ) : (
             <span class="res-v bad">Idle</span>
           )}
         </button>
       </div>
-      <div class="tb-date" data-tip={`${g.monthsPerTurn === 1 ? 'Wartime: one month per turn' : 'Peacetime: three months per turn'}\nTurn ${g.turn}`}>
-        <div class="tb-day">{fmtDateLong(g.date)}</div>
-        <div class={`tb-turn ${war ? 'war' : ''}`}>{war ? 'AT WAR' : 'At peace'} · Turn {g.turn}</div>
+      <div class="tb-date" data-tip={`Turn ${v.turn}\n${v.monthsPerTurn === 1 ? 'One month per turn (war)' : 'Three months per turn (peace)'}`}>
+        <div class="tb-day">{fmtMonth(v.date)}</div>
+        <div class={`tb-turn ${war ? 'war' : ''}`}>{war ? 'AT WAR' : 'At peace'} · Turn {v.turn}</div>
       </div>
       <div class="tb-sys">
-        <button class="icon-btn" onClick={() => saveGame()} data-tip="Save game">
+        <button class="icon-btn" onClick={() => saveGame()} data-tip="Save the game">
           <Icon name="save" />
         </button>
         <button class="icon-btn" onClick={() => store.set({ panel: store.ui.panel === 'help' ? null : 'help' })} data-tip="How to play">
           <Icon name="help" />
         </button>
-        <button class="icon-btn" onClick={() => { saveGame(); toMenu(); }} data-tip="Save and return to the main menu">
+        <button class="icon-btn" onClick={() => { saveGame(true); toMenu(); }} data-tip="Save and return to the main menu">
           <Icon name="menu" />
         </button>
       </div>
@@ -96,17 +92,17 @@ export function TopBar() {
   );
 }
 
-function Res({ icon, label, value, delta, tip, bad }: { icon: string; label: string; value: string; delta?: number; tip: string; bad?: boolean }) {
+function Res({ icon, label, value, delta, neg, tip, bad }: { icon: string; label: string; value: string; delta?: string; neg?: boolean; tip: string; bad?: boolean }) {
   return (
     <div class="res" data-tip={tip} aria-label={label}>
       <Icon name={icon} />
       <span class={`res-v ${bad ? 'bad' : ''}`}>{value}</span>
-      {delta != null && <span class={`res-d ${delta < 0 ? 'neg' : ''}`}>{signed(delta)}</span>}
+      {delta != null && <span class={`res-d ${neg ? 'neg' : ''}`}>{delta}</span>}
     </div>
   );
 }
 
-const NAV: { id: Exclude<Panel, null>; icon: string; label: string; key?: string }[] = [
+const NAV: { id: Exclude<Panel, null>; icon: string; label: string }[] = [
   { id: 'politics', icon: 'politics', label: 'Politics' },
   { id: 'economy', icon: 'economy', label: 'Economy' },
   { id: 'military', icon: 'military', label: 'Military' },
@@ -115,21 +111,26 @@ const NAV: { id: Exclude<Panel, null>; icon: string; label: string; key?: string
   { id: 'wars', icon: 'wars', label: 'Wars' },
   { id: 'ledger', icon: 'ledger', label: 'World' },
   { id: 'log', icon: 'log', label: 'Log' },
+  { id: 'roads', icon: 'rail', label: 'Roads' },
 ];
 
 export function SideNav() {
   const s = useStore();
-  const g = s.g!;
-  const n = g.nations[g.player];
+  const v = s.v!;
+  const me = v.me;
   const alerts: Partial<Record<string, boolean>> = {
-    research: !n.research.tech,
-    wars: isAtWar(g, g.player),
-    economy: n.construction.length < 2 && n.money > 100,
+    research: !!me && !me.research,
+    wars: !!v.player && v.wars.some((w) => w.attackers.includes(v.player!) || w.defenders.includes(v.player!)),
+    economy: !!me && (me.acc.net < 0 || me.acc.oilShortage),
   };
   return (
     <div class="sidenav">
       {NAV.map((it) => (
-        <button class={`nav-btn ${s.ui.panel === it.id ? 'active' : ''}`} onClick={() => store.set({ panel: s.ui.panel === it.id ? null : it.id })} data-tip={it.label}>
+        <button
+          class={`nav-btn ${s.ui.panel === it.id ? 'active' : ''}`}
+          onClick={() => (it.id === 'roads' ? toggleRoads() : store.set({ panel: s.ui.panel === it.id ? null : it.id }))}
+          data-tip={it.id === 'roads' ? 'Roads and railways (R)\nThe transport network, its traffic, and new construction' : it.label}
+        >
           <Icon name={it.icon} size={22} />
           {alerts[it.id] && <span class="nav-dot" />}
           <span class="nav-label">{it.label}</span>
@@ -150,8 +151,8 @@ const MODES: { id: MapMode; label: string; icon: string }[] = [
 
 export function BottomRight() {
   const s = useStore();
-  const g = s.g!;
-  const pending = g.pending.length;
+  const v = s.v!;
+  const pending = v.pending.length;
   return (
     <div class="bottom-right">
       <div class="mapmodes">
@@ -162,8 +163,8 @@ export function BottomRight() {
         ))}
       </div>
       <button class={`end-turn ${s.ui.processing ? 'busy' : ''} ${pending ? 'blocked' : ''}`} onClick={() => doEndTurn()} disabled={s.ui.processing}>
-        <span class="et-main">{s.ui.processing ? 'The world turns…' : pending ? 'Decisions pending' : 'End Turn'}</span>
-        <span class="et-sub">{g.monthsPerTurn === 1 ? '1 month' : '3 months'} · Enter</span>
+        <span class="et-main">{s.ui.processing ? 'Time passes…' : pending ? 'Decisions await' : 'End Turn'}</span>
+        <span class="et-sub">{fmtMonth(v.date)} · Enter</span>
       </button>
     </div>
   );
@@ -171,12 +172,13 @@ export function BottomRight() {
 
 export function Feed() {
   const s = useStore();
-  const g = s.g!;
-  const items = g.log.filter((l) => l.kind !== 'battle' || l.tags?.includes(g.player)).slice(-7).reverse();
+  const v = s.v!;
+  if (s.ui.panel) return null;
+  const items = v.log.filter((l) => l.kind !== 'Battle' || (v.player && l.tags?.includes(v.player))).slice(-6).reverse();
   return (
     <div class="feed">
       {items.map((l) => (
-        <div class={`feed-item ${l.kind}`} onClick={() => l.prov && focusProvince(l.prov)}>
+        <div class={`feed-item ${l.kind.toLowerCase()}`} onClick={() => l.prov && focusProvince(l.prov)}>
           {l.text}
         </div>
       ))}
@@ -243,7 +245,7 @@ export function TooltipLayer() {
 
 export function GameOver() {
   const s = useStore();
-  const go = s.g?.gameOver;
+  const go = s.v?.over;
   if (!go) return null;
   return (
     <div class="modal-back">

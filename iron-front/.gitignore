@@ -3,3 +3,9 @@ dist
 release
 .preview
 .DS_Store
+.engine
+public/engine
+
+.env
+.env.local
+.env.*.local

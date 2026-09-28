@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "main": "desktop/main.cjs",
-  "description": "Iron Front — turn-based grand strategy, 1900–1945",
+  "description": "Iron Front \u2014 turn-based grand strategy from 1900",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -14,23 +14,20 @@
     "package:windows:zip": "npm run build && electron-builder --win zip --x64",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "check:map": "tsx tools/checkMap.ts",
-    "sim": "tsx tools/simulate.ts"
+    "engine": "dotnet publish ../tools/Web -c Release -o .engine && rm -rf public/engine && mkdir -p public/engine && cp -R .engine/wwwroot/_framework public/engine/",
+    "map": "dotnet ../tools/Sim/bin/Release/net8.0/IronFront.Sim.dll webmap",
+    "models": "dotnet ../tools/Sim/bin/Release/net8.0/IronFront.Sim.dll webmodels"
   },
   "dependencies": {
     "preact": "^10.29.8",
-    "three": "^0.186.1",
-    "topojson-client": "^3.1.0",
-    "world-atlas": "^2.0.2"
+    "three": "^0.186.1"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
     "@types/node": "^26.6.3",
     "@types/three": "^0.186.0",
-    "@types/topojson-client": "^3.1.5",
     "electron": "^44.4.5",
     "electron-builder": "^26.15.3",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.1"
   },

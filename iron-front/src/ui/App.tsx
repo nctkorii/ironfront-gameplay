@@ -14,7 +14,7 @@ export function App() {
   useEffect(() => {
     boot(canvas.current!, overlay.current!).catch((e) => {
       console.error(e);
-      s.set({ loadingStage: `Failed to start: ${e?.message ?? e}` });
+      s.set({ screen: 'loading', error: `Could not start: ${e?.message ?? e}` });
     });
   }, []);
   const screen = s.ui.screen;
@@ -24,8 +24,8 @@ export function App() {
       <div ref={overlay} class={`overlay ${screen === 'game' ? '' : 'hide-badges'}`} />
       {screen === 'loading' && <Loading />}
       {screen === 'menu' && <MainMenu />}
-      {screen === 'select' && <NationSelect />}
-      {screen === 'game' && s.g && (
+      {screen === 'select' && s.cat && <NationSelect />}
+      {screen === 'game' && s.v?.me && (
         <>
           <TopBar />
           <SideNav />

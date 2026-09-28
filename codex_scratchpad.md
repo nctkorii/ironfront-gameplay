@@ -1,0 +1,32 @@
+## Session Log
+
+- 2026-09-28 16:05 EDT — Feature inventory: reviewed the edited Vite UI and shared C# simulation, grouped implemented systems by sector, and ran the `webtest` smoke test through 12 turns with save/load. No mistakes or user corrections. Source review and the API test worked; a full browser playthrough was not performed. Next time, distinguish code-backed features from depth limits and verify marketing copy against simulation rules.
+- 2026-09-28 15:58 EDT — Public hosting guidance: confirmed `iron-front/dist/` is a 25 MB self-contained static build with the browser engine; no deployment target or Git remote is configured. No mistakes or user corrections. Netlify Drop documentation supports deploying this prebuilt folder directly. Next time, distinguish a local preview from a public live URL before describing hosting.
+- 2026-09-28 15:54 EDT — Iron Front browser preview: identified `iron-front/` as the editable web app, rebuilt its .NET browser engine and Vite app, and started a local preview at http://127.0.0.1:5173/. Mistake: initially looked for this scratchpad at the repo root before finding the older copy inside `iron-front/`; created the required root file. No user corrections. Builds and HTTP checks passed; full gameplay remains for the user to inspect. Next time, read this root scratchpad first and check for nested history.
+
+## Mistakes & Corrections
+
+- [communication] A user asking to “host” a site may mean a public URL; state clearly when a preview is local only and give the live publishing path.
+- [tooling] When a root scratchpad is missing, check for nested history before creating the required root file.
+
+## What Worked / What Didn’t
+
+- The `tools/Sim` `webtest` command exercises the web API through 12 turns and save/load; it passed on 2026-09-28.
+- Menu copy says play continues beyond 1945, but `Turns.EndYear` is 1946.
+- `iron-front/` contains the Vite/Preact web source; `IronFront/` is the Unity project, and `web/` contains generated assets.
+- `PATH=/Users/jason/.dotnet:$PATH npm run engine` refreshed the browser WASM build; `npm run build` passed.
+
+## User Preferences
+
+- The user wants Iron Front available at a public live URL for progress checks.
+- For progress checks, run the latest edited web game locally and provide a direct browser link.
+- Preserve existing game features while preparing previews.
+
+## Repo-Specific Conventions
+
+- Run web commands from `iron-front/`; the browser engine comes from `tools/Web/` via `npm run engine`.
+- An older scratchpad with desktop packaging history lives at `iron-front/codex_scratchpad.md`.
+
+## Open Questions / Next Time
+
+- Confirm whether future “host” requests mean local preview or a public URL.

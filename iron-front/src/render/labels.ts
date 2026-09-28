@@ -1,11 +1,15 @@
-// Country names painted flat onto the map, oriented along each territory's main axis.
+// Realm names painted across the land, along each territory's main axis, as on a printed atlas.
 import * as THREE from 'three';
-import type { GameState } from '../game/types';
+import type { View } from '../types';
+import type { MapData } from '../map/world';
+import { nearestCopy, pxToWorld, WORLD_PER_PX } from '../map/world';
 import type { MapRenderer } from './MapRenderer';
-import { WORLD_PER_PX } from '../map/projection';
+import { groundAt } from './ground';
 
 interface Label {
   mesh: THREE.Mesh;
+  x: number;
+  z: number;
   fontWorld: number;
 }
 
@@ -14,12 +18,12 @@ export class LabelLayer {
   private labels: Label[] = [];
   private lastKey = '';
 
-  constructor(private r: MapRenderer) {
+  constructor(private r: MapRenderer, private map: MapData) {
     r.scene.add(this.group);
   }
 
-  update(g: GameState, force = false) {
-    const key = g.provinces.map((p) => p.owner).join(',') + Object.values(g.nations).map((n) => n.name).join(',');
+  update(v: View, force = false) {
+    const key = v.prov.map((p) => (p ? p[0] : '')).join(',') + Object.values(v.nations).map((n) => n.name).join(',');
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
     for (const l of this.labels) {
@@ -30,92 +34,83 @@ export class LabelLayer {
       m.dispose();
     }
     this.labels = [];
-
-    // connected clusters of provinces per owner
-    const seen = new Uint8Array(g.provinces.length);
-    for (const start of g.provinces) {
-      if (!start.id || seen[start.id] || !start.owner || !start.area) continue;
-      const owner = start.owner;
+    const geo = this.map.provinces;
+    const owner = (id: number) => v.prov[id]?.[0] ?? '';
+    const seen = new Uint8Array(v.prov.length);
+    for (let start = 1; start < v.prov.length; start++) {
+      const g0 = geo[start];
+      if (!g0 || seen[start] || !owner(start) || !g0.area) continue;
+      const o = owner(start);
       const cluster: number[] = [];
-      const stack = [start.id];
-      seen[start.id] = 1;
+      const stack = [start];
+      seen[start] = 1;
       while (stack.length) {
         const id = stack.pop()!;
         cluster.push(id);
-        for (const nb of g.provinces[id].neighbors) {
-          if (seen[nb] || g.provinces[nb].owner !== owner) continue;
+        for (const nb of geo[id]!.neighbors) {
+          if (seen[nb] || owner(nb) !== o) continue;
           seen[nb] = 1;
           stack.push(nb);
         }
       }
-      const area = cluster.reduce((s, id) => s + g.provinces[id].area, 0);
-      if (area < 900) continue;
-      // weighted PCA of province centres (unwrapped around the first one)
-      const x0 = g.provinces[cluster[0]].x;
+      const area = cluster.reduce((s, id) => s + geo[id]!.area, 0);
+      if (area < 600) continue;
+      // weighted principal axis of the province centres (unwrapped around the first province)
+      const ref = geo[cluster[0]]!.cx;
+      const ux = (x: number) => (Math.abs(x - ref) > this.map.width / 2 ? x + (x < ref ? this.map.width : -this.map.width) : x);
       let sw = 0, mx = 0, my = 0;
-      const pts = cluster.map((id) => {
-        const p = g.provinces[id];
-        let x = p.x;
-        if (x - x0 > 2048) x -= 4096;
-        else if (x0 - x > 2048) x += 4096;
-        return { x, y: p.y, w: p.area };
-      });
-      for (const p of pts) {
-        sw += p.w;
-        mx += p.x * p.w;
-        my += p.y * p.w;
-      }
-      mx /= sw;
-      my /= sw;
+      const pts = cluster.map((id) => ({ x: ux(geo[id]!.cx), y: geo[id]!.cy, w: geo[id]!.area }));
+      for (const p of pts) { sw += p.w; mx += p.x * p.w; my += p.y * p.w; }
+      mx /= sw; my /= sw;
       let cxx = 0, cyy = 0, cxy = 0;
       for (const p of pts) {
         const dx = p.x - mx, dy = p.y - my;
-        cxx += dx * dx * p.w;
-        cyy += dy * dy * p.w;
-        cxy += dx * dy * p.w;
+        cxx += dx * dx * p.w; cyy += dy * dy * p.w; cxy += dx * dy * p.w;
       }
-      cxx /= sw;
-      cyy /= sw;
-      cxy /= sw;
-      // include each province's own extent so single-province countries get a sane size
+      cxx /= sw; cyy /= sw; cxy /= sw;
       const own = area / cluster.length / 6;
-      cxx += own;
-      cyy += own;
+      cxx += own; cyy += own;
       const tr = cxx + cyy, det = cxx * cyy - cxy * cxy;
       const l1 = tr / 2 + Math.sqrt(Math.max(0, (tr * tr) / 4 - det));
-      let angle = Math.atan2(l1 - cxx, cxy || 1e-6);
-      if (Math.abs(cxy) < 1e-6) angle = cxx >= cyy ? 0 : Math.PI / 2;
+      let angle = Math.abs(cxy) < 1e-6 ? (cxx >= cyy ? 0 : Math.PI / 2) : Math.atan2(l1 - cxx, cxy);
       if (angle > Math.PI / 2) angle -= Math.PI;
       if (angle < -Math.PI / 2) angle += Math.PI;
       angle = THREE.MathUtils.clamp(angle, -0.6, 0.6);
       const lenPx = Math.min(Math.sqrt(l1) * 3.2, Math.sqrt(area) * 1.6);
-      const name = (g.nations[owner]?.name ?? owner).toUpperCase();
-      const fontPx = THREE.MathUtils.clamp(lenPx / (name.length * 0.72), 6, 150);
-      this.addLabel(name, (mx + 4096) % 4096, my, angle, fontPx * WORLD_PER_PX);
+      const name = (v.nations[o]?.name ?? o).toUpperCase();
+      const fontPx = THREE.MathUtils.clamp(lenPx / (name.length * 0.72), 5, 160);
+      let best = cluster[0], bd = Infinity;
+      for (const id of cluster) {
+        const d = (ux(geo[id]!.cx) - mx) ** 2 + (geo[id]!.cy - my) ** 2;
+        if (d < bd) { bd = d; best = id; }
+      }
+      const inside = bd < area * 0.4;
+      const [x, z] = pxToWorld(inside ? mx : geo[best]!.cx, inside ? my : geo[best]!.cy);
+      this.addLabel(name, x, z, angle, fontPx * WORLD_PER_PX);
     }
   }
 
-  private addLabel(text: string, px: number, py: number, angle: number, fontWorld: number) {
+  private addLabel(text: string, x: number, z: number, angle: number, fontWorld: number) {
     const cv = document.createElement('canvas');
     const fontSize = 64;
     const ctx = cv.getContext('2d')!;
-    const font = `600 ${fontSize}px "Cinzel", "Trajan Pro", Georgia, serif`;
+    const font = `500 ${fontSize}px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif`;
     ctx.font = font;
-    const spacing = fontSize * 0.18;
+    const spacing = fontSize * 0.22;
     const w = Math.ceil(ctx.measureText(text).width + spacing * text.length + 20);
     cv.width = w;
     cv.height = fontSize + 24;
     ctx.font = font;
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    let x = 10;
+    let px = 10;
     for (const ch of text) {
-      ctx.strokeStyle = 'rgba(255,248,230,0.35)';
+      ctx.strokeStyle = 'rgba(255,248,232,0.22)';
       ctx.lineWidth = 6;
-      ctx.strokeText(ch, x, cv.height / 2);
-      ctx.fillStyle = 'rgba(28,22,16,0.72)';
-      ctx.fillText(ch, x, cv.height / 2);
-      x += ctx.measureText(ch).width + spacing;
+      ctx.strokeText(ch, px, cv.height / 2);
+      ctx.fillStyle = 'rgba(28,24,20,0.5)';
+      ctx.fillText(ch, px, cv.height / 2);
+      px += ctx.measureText(ch).width + spacing;
     }
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -123,25 +118,26 @@ export class LabelLayer {
     const hWorld = fontWorld * (cv.height / fontSize);
     const wWorld = hWorld * (cv.width / cv.height);
     const geo = new THREE.PlaneGeometry(wWorld, hWorld).rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 1 });
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, toneMapped: false });
     const mesh = new THREE.Mesh(geo, mat);
-    const pos = this.r.worldOf(px, py, 0.03);
-    mesh.position.copy(pos);
     mesh.rotation.y = -angle;
-    mesh.renderOrder = 3;
+    mesh.renderOrder = 5;
     this.group.add(mesh);
-    this.labels.push({ mesh, fontWorld });
+    this.labels.push({ mesh, x, z, fontWorld });
   }
 
   frame() {
     const pxw = this.r.pxWorld();
+    const camX = this.r.rig.target.x;
     for (const l of this.labels) {
       const screen = l.fontWorld / pxw;
-      // fade out when too small to read or so big it covers the view
-      const a = THREE.MathUtils.smoothstep(screen, 7, 13) * (1 - THREE.MathUtils.smoothstep(screen, 90, 160));
+      const a = THREE.MathUtils.smoothstep(screen, 8, 14) * (1 - THREE.MathUtils.smoothstep(screen, 90, 170));
       const m = l.mesh.material as THREE.MeshBasicMaterial;
       m.opacity = a;
       l.mesh.visible = a > 0.02;
+      if (!l.mesh.visible) continue;
+      const x = nearestCopy(l.x, camX);
+      l.mesh.position.set(x, groundAt(x, l.z) + 0.05, l.z);
     }
   }
 }

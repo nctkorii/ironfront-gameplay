@@ -937,8 +937,58 @@ namespace IronFront.Core.Map
             }
         }
 
+        /// <summary>
+        /// Real elevation for the heightmap (set before <see cref="Generate"/>); when null the heights are procedural,
+        /// raised from the provinces' terrain types.
+        /// </summary>
+        public static WorldElevation Elevation;
+
+        /// <summary>
+        /// Heights from real elevation. The coastline still comes from the country shapes (so provinces and the land
+        /// agree): land is kept above sea level and the sea below it; a little fine noise adds texture below the data's
+        /// ~9 km resolution.
+        /// </summary>
+        static void RealHeights(MapData md, byte[] land, ushort[] toLand, int[] body, int ocean, int seed)
+        {
+            int W = Projection.W, H = Projection.H;
+            int HW = W / 2, HH = H / 2;
+            md.HeightW = HW;
+            md.HeightH = HH;
+            var h = new float[HW * HH];
+            var e = Elevation;
+            for (int y = 0; y < HH; y++)
+                for (int x = 0; x < HW; x++)
+                {
+                    int landN = 0; bool lake = false; float seaDist = 0;
+                    float sum = 0;
+                    for (int dy = 0; dy < 2; dy++)
+                        for (int dx = 0; dx < 2; dx++)
+                        {
+                            int px = x * 2 + dx, py = y * 2 + dy;
+                            int i = py * W + px;
+                            if (land[i] != 0) landN++;
+                            else { seaDist += toLand[i]; if (body[i] != ocean) lake = true; }
+                            Projection.Unproject(px + 0.5, py + 0.5, out double lon, out double lat);
+                            sum += e.Sample(lon, lat);
+                        }
+                    float real = sum / 4;
+                    float fine = (float)(Noise.Fbm(x / 7.0, y / 7.0, seed + 21, 3) * (40 + Math.Max(0, real) * 0.04));
+                    int o = y * HW + x;
+                    if (landN >= 2) h[o] = Math.Max(3f, real + fine);
+                    else if (lake) h[o] = Math.Min(real - 4, Math.Max(real - 60, -40)); // lakes keep their basin
+                    else
+                    {
+                        // real bathymetry, but always a shallow shelf right at the coast the country shapes define
+                        float d = seaDist / Math.Max(1, 4 - landN) / 10f;
+                        h[o] = Math.Min(-6f - d * 4, real);
+                    }
+                }
+            md.Heights = h;
+        }
+
         static void BuildHeights(MapData md, ushort[] owner, byte[] land, ushort[] toWater, ushort[] toLand, int[] body, int ocean, SeedPoint[] seeds, int seed)
         {
+            if (Elevation != null) { RealHeights(md, land, toLand, body, ocean, seed); return; }
             int W = Projection.W, H = Projection.H;
             int HW = W / 2, HH = H / 2;
             md.HeightW = HW;

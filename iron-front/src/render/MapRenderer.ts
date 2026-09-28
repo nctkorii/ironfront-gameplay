@@ -1,9 +1,8 @@
 import * as THREE from 'three';
-import type { MapData } from '../map/generate';
-import { MAP_W, MAP_H, WORLD_W, WORLD_H, WORLD_PER_PX, pxToWorld } from '../map/projection';
-import { MAP_VERT, MAP_FRAG, BORDER_VERT, BORDER_FRAG } from './shaders';
-
-export const PROV_TEX_W = 2048;
+import { WORLD_H, WORLD_W, worldToPx, wrapX, type MapData } from '../map/world';
+import { groundAt, raycastGround } from './ground';
+import { Terrain } from './terrain';
+import { borderLayer, riverLayer } from './lines';
 
 export interface PickResult {
   prov: number;
@@ -12,45 +11,75 @@ export interface PickResult {
   world: THREE.Vector3;
 }
 
-/** Camera that looks at a point on the map; tilts more as it zooms in (HOI style). */
+/**
+ * A map camera in the manner of Hearts of Iron: high over the world it looks straight down; coming down it tilts
+ * towards the horizon so the land, cities and armies are seen at an angle. Zooming is quick and follows the cursor;
+ * panning past the date line wraps around the world.
+ */
 export class CameraRig {
-  target = new THREE.Vector2(0, -20);
-  height = 120;
-  goalTarget = new THREE.Vector2(0, -20);
-  goalHeight = 120;
-  readonly min = 7;
-  readonly max = 270;
+  target = new THREE.Vector2(0, 0);
+  goalTarget = new THREE.Vector2(0, 0);
+  height = 140;
+  goalHeight = 140;
+  readonly min = 1.4;
+  readonly max = 320;
+  private groundY = 0;
   constructor(public camera: THREE.PerspectiveCamera) {}
 
   tilt(h = this.height) {
     const t = (Math.log(h) - Math.log(this.min)) / (Math.log(this.max) - Math.log(this.min));
-    return THREE.MathUtils.lerp(0.95, 0.12, THREE.MathUtils.clamp(t, 0, 1)); // radians from vertical
+    return THREE.MathUtils.lerp(1.05, 0.1, THREE.MathUtils.clamp(t, 0, 1)); // radians from vertical
+  }
+
+  /** 0 close to the ground … 1 the strategic view. */
+  far(h = this.height) {
+    return THREE.MathUtils.clamp((Math.log(h) - Math.log(14)) / (Math.log(150) - Math.log(14)), 0, 1);
   }
 
   clampGoal() {
     this.goalHeight = THREE.MathUtils.clamp(this.goalHeight, this.min, this.max);
-    const halfW = WORLD_W / 2, halfH = WORLD_H / 2;
-    this.goalTarget.x = THREE.MathUtils.clamp(this.goalTarget.x, -halfW, halfW);
-    this.goalTarget.y = THREE.MathUtils.clamp(this.goalTarget.y, -halfH + 5, halfH - 5);
+    this.goalTarget.y = THREE.MathUtils.clamp(this.goalTarget.y, -WORLD_H / 2 + 4, WORLD_H / 2 - 4);
+  }
+
+  /** Keep the camera on the central copy of the world (the neighbours are drawn either side). */
+  private wrap() {
+    if (Math.abs(this.target.x) > WORLD_W / 2) {
+      const shift = wrapX(this.target.x) - this.target.x;
+      this.target.x += shift;
+      this.goalTarget.x += shift;
+    }
   }
 
   update(dt: number) {
-    const k = 1 - Math.exp(-dt * 10);
+    const k = 1 - Math.exp(-dt * 14);
     this.target.lerp(this.goalTarget, k);
-    this.height += (this.goalHeight - this.height) * k;
+    this.height = Math.exp(THREE.MathUtils.lerp(Math.log(this.height), Math.log(this.goalHeight), k));
+    this.wrap();
+    this.groundY += (groundAt(this.target.x, this.target.y) - this.groundY) * (1 - Math.exp(-dt * 5));
     this.apply();
   }
 
   apply() {
     const t = this.tilt();
-    this.camera.position.set(this.target.x, this.height * Math.cos(t), this.target.y + this.height * Math.sin(t));
-    this.camera.lookAt(this.target.x, 0, this.target.y);
+    const gy = this.groundY * THREE.MathUtils.clamp(1.4 - this.height / 30, 0, 1);
+    this.camera.position.set(this.target.x, gy + this.height * Math.cos(t), this.target.y + this.height * Math.sin(t));
+    this.camera.lookAt(this.target.x, gy, this.target.y);
+    this.camera.near = Math.max(0.01, this.height * 0.02);
+    this.camera.far = this.height * 5 + 80;
+    this.camera.updateProjectionMatrix();
   }
 
   flyTo(x: number, z: number, h?: number) {
-    this.goalTarget.set(x, z);
+    this.goalTarget.set(x + Math.round((this.target.x - x) / WORLD_W) * WORLD_W, z);
     if (h) this.goalHeight = h;
     this.clampGoal();
+  }
+
+  jump(x: number, z: number, h: number) {
+    this.flyTo(x, z, h);
+    this.target.copy(this.goalTarget);
+    this.height = this.goalHeight;
+    this.apply();
   }
 }
 
@@ -59,122 +88,45 @@ export class MapRenderer {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
   rig: CameraRig;
-  map: MapData;
-  provA: THREE.DataTexture;
-  provB: THREE.DataTexture;
-  provAData: Uint8Array;
-  provBData: Uint8Array;
-  mapMaterial: THREE.ShaderMaterial;
-  borderMaterial: THREE.ShaderMaterial;
+  terrain: Terrain;
   sun: THREE.DirectionalLight;
-  raycaster = new THREE.Raycaster();
-  plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  borders: ReturnType<typeof borderLayer>;
+  rivers: ReturnType<typeof riverLayer>;
+  physical = false;
+  private raycaster = new THREE.Raycaster();
   private timer = new THREE.Timer();
   private frameHooks: ((dt: number, t: number) => void)[] = [];
   private running = false;
-  private shadowPlane: THREE.Mesh;
 
-  constructor(public canvas: HTMLCanvasElement, map: MapData) {
-    this.map = map;
+  constructor(public canvas: HTMLCanvasElement, public map: MapData) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.scene.background = new THREE.Color('#0b1520');
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.scene.background = new THREE.Color('#0b1620');
+    this.scene.fog = new THREE.Fog('#8fa2b0', 100, 600);
 
-    this.camera = new THREE.PerspectiveCamera(38, 1, 0.5, 2000);
+    this.camera = new THREE.PerspectiveCamera(36, 1, 0.1, 2000);
     this.rig = new CameraRig(this.camera);
 
-    // lights
-    const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x3a3020, 1.1);
+    const hemi = new THREE.HemisphereLight(0xdfe8f2, 0x3a3326, 1.05);
     this.scene.add(hemi);
-    this.sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
+    this.sun = new THREE.DirectionalLight(0xfff0dc, 2.5);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
-    this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.02;
-    this.scene.add(this.sun);
-    this.scene.add(this.sun.target);
+    this.scene.add(this.sun, this.sun.target);
 
-    // textures
-    const idTex = new THREE.DataTexture(map.renderIds, MAP_W, MAP_H, THREE.RedIntegerFormat, THREE.UnsignedShortType);
-    idTex.internalFormat = 'R16UI';
-    idTex.magFilter = THREE.NearestFilter;
-    idTex.minFilter = THREE.NearestFilter;
-    idTex.generateMipmaps = false;
-    idTex.needsUpdate = true;
-
-    const coastTex = new THREE.DataTexture(map.coast, MAP_W, MAP_H, THREE.RGFormat, THREE.UnsignedByteType);
-    coastTex.magFilter = THREE.LinearFilter;
-    coastTex.minFilter = THREE.LinearMipmapLinearFilter;
-    coastTex.generateMipmaps = true;
-    coastTex.anisotropy = 4;
-    coastTex.needsUpdate = true;
-
-    const rows = Math.ceil(map.provinces.length / PROV_TEX_W);
-    this.provAData = new Uint8Array(PROV_TEX_W * rows * 4);
-    this.provBData = new Uint8Array(PROV_TEX_W * rows * 4);
-    this.provA = new THREE.DataTexture(this.provAData, PROV_TEX_W, rows, THREE.RGBAFormat, THREE.UnsignedByteType);
-    this.provB = new THREE.DataTexture(this.provBData, PROV_TEX_W, rows, THREE.RGBAFormat, THREE.UnsignedByteType);
-    for (const t of [this.provA, this.provB]) {
-      t.magFilter = THREE.NearestFilter;
-      t.minFilter = THREE.NearestFilter;
-      t.generateMipmaps = false;
-      t.needsUpdate = true;
-    }
-
-    // map surface
-    this.mapMaterial = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3,
-      vertexShader: MAP_VERT,
-      fragmentShader: MAP_FRAG,
-      uniforms: {
-        uIds: { value: idTex },
-        uCoast: { value: coastTex },
-        uProvA: { value: this.provA },
-        uProvB: { value: this.provB },
-        uSelected: { value: 0 },
-        uHover: { value: 0 },
-        uTime: { value: 0 },
-        uSize: { value: new THREE.Vector2(MAP_W, MAP_H) },
-        uPxWorld: { value: 0.1 },
-        uGrid: { value: MAP_W / 24 },
-      },
-    });
-    const geo = new THREE.PlaneGeometry(WORLD_W, WORLD_H, 1, 1);
-    geo.rotateX(-Math.PI / 2);
-    const mapMesh = new THREE.Mesh(geo, this.mapMaterial);
-    mapMesh.renderOrder = 0;
-    this.scene.add(mapMesh);
-
-    // shadow catcher slightly above the map
-    this.shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W, WORLD_H).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({ opacity: 0.28, depthWrite: false }));
-    this.shadowPlane.position.y = 0.004;
-    this.shadowPlane.receiveShadow = true;
-    this.shadowPlane.renderOrder = 1;
-    this.scene.add(this.shadowPlane);
-
-    // borders
-    this.borderMaterial = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3,
-      vertexShader: BORDER_VERT,
-      fragmentShader: BORDER_FRAG,
-      transparent: true,
-      depthWrite: false,
-      uniforms: {
-        uProvB: { value: this.provB },
-        uCountryW: { value: 0.08 },
-        uProvW: { value: 0.03 },
-        uSelected: { value: 0 },
-        uProvAlpha: { value: 0.35 },
-        uTime: { value: 0 },
-      },
-    });
-    const borderMesh = new THREE.Mesh(buildBorderGeometry(map), this.borderMaterial);
-    borderMesh.renderOrder = 2;
-    borderMesh.frustumCulled = false;
-    this.scene.add(borderMesh);
+    this.terrain = new Terrain(map);
+    this.scene.add(this.terrain.group);
+    this.rivers = riverLayer(map);
+    this.scene.add(this.rivers.group);
+    this.borders = borderLayer(map, this.terrain.provB);
+    this.scene.add(this.borders.group);
 
     this.rig.apply();
     this.resize();
@@ -189,43 +141,34 @@ export class MapRenderer {
     this.camera.updateProjectionMatrix();
   }
 
-  /** World units covered by one screen pixel at the camera target. */
+  /** World units covered by one screen pixel at the view centre. */
   pxWorld() {
-    const dist = this.camera.position.distanceTo(new THREE.Vector3(this.rig.target.x, 0, this.rig.target.y));
     const h = this.canvas.clientHeight || window.innerHeight;
-    return (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / h;
-  }
-
-  uploadProvinces() {
-    this.provA.needsUpdate = true;
-    this.provB.needsUpdate = true;
+    return (2 * this.rig.height * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / h;
   }
 
   setSelected(id: number) {
-    this.mapMaterial.uniforms.uSelected.value = id;
-    this.borderMaterial.uniforms.uSelected.value = id;
+    this.terrain.uniforms.uSelected.value = id;
+    this.borders.material.uniforms.uSelected.value = id;
   }
 
   setHover(id: number) {
-    this.mapMaterial.uniforms.uHover.value = id;
+    this.terrain.uniforms.uHover.value = id;
+  }
+
+  setPhysical(on: boolean) {
+    this.physical = on;
   }
 
   pick(clientX: number, clientY: number): PickResult | null {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = new THREE.Vector3();
-    if (!this.raycaster.ray.intersectPlane(this.plane, hit)) return null;
-    const px = (hit.x + WORLD_W / 2) / WORLD_PER_PX;
-    const py = (hit.z + WORLD_H / 2) / WORLD_PER_PX;
-    if (px < 0 || py < 0 || px >= MAP_W || py >= MAP_H) return { prov: 0, px, py, world: hit };
-    const i = Math.floor(py) * MAP_W + Math.floor(px);
-    return { prov: this.map.land[i] ? this.map.ids[i] : 0, px, py, world: hit };
-  }
-
-  worldOf(px: number, py: number, y = 0) {
-    const [x, z] = pxToWorld(px, py);
-    return new THREE.Vector3(x, y, z);
+    const hit = raycastGround(this.raycaster.ray);
+    if (!hit) return null;
+    const [px, py] = worldToPx(hit.x, hit.z);
+    if (py < 0 || py >= this.map.height) return { prov: 0, px, py, world: hit };
+    return { prov: this.map.ids[Math.floor(py) * this.map.width + Math.floor(px)], px, py, world: hit };
   }
 
   project(v: THREE.Vector3) {
@@ -249,27 +192,30 @@ export class MapRenderer {
       const t = this.timer.getElapsed();
       this.rig.update(dt);
       const pxw = this.pxWorld();
-      this.mapMaterial.uniforms.uTime.value = t;
-      this.mapMaterial.uniforms.uPxWorld.value = pxw;
-      this.borderMaterial.uniforms.uTime.value = t;
-      this.borderMaterial.uniforms.uCountryW.value = Math.max(0.05, pxw * 1.6);
-      this.borderMaterial.uniforms.uProvW.value = Math.max(0.014, pxw * 0.6);
       const h = this.rig.height;
-      this.borderMaterial.uniforms.uProvAlpha.value = THREE.MathUtils.clamp(1 - (h - 40) / 140, 0, 1) * 0.42;
-      // keep the shadow frustum around what the camera looks at
+      const far = this.rig.far();
+      // realm colours: flat and strong from afar, only a hint close up (the border bands carry them)
+      const s = far * far * (3 - 2 * far);
+      const pol = THREE.MathUtils.lerp(0.06, 0.8, s);
+      this.terrain.frame(t, far, pxw, this.terrain.uniforms.uSelected.value, this.terrain.uniforms.uHover.value, this.physical, pol);
+      for (const m of [this.borders.material, this.rivers.material]) {
+        m.uniforms.uPx.value = pxw;
+        m.uniforms.uFar.value = far;
+        m.uniforms.uTime.value = t;
+      }
+      const fog = this.scene.fog as THREE.Fog;
+      fog.near = h * 2.2;
+      fog.far = h * 7 + 60;
+      // keep the sun's shadow frustum on what the camera looks at
       const tx = this.rig.target.x, tz = this.rig.target.y;
-      const span = Math.min(80, Math.max(12, h * 0.9));
-      this.sun.position.set(tx - span * 0.6, span * 1.4, tz + span * 0.35);
+      const span = Math.min(70, Math.max(3, h * 1.1));
+      this.sun.position.set(tx - span * 0.55, span * 1.5, tz + span * 0.45);
       this.sun.target.position.set(tx, 0, tz);
       const cam = this.sun.shadow.camera as THREE.OrthographicCamera;
-      cam.left = -span;
-      cam.right = span;
-      cam.top = span;
-      cam.bottom = -span;
-      cam.near = 1;
-      cam.far = span * 4;
+      cam.left = -span; cam.right = span; cam.top = span; cam.bottom = -span;
+      cam.near = 0.1; cam.far = span * 4;
       cam.updateProjectionMatrix();
-      this.sun.castShadow = h < 90;
+      this.sun.castShadow = h < 80;
       for (const f of this.frameHooks) f(dt, t);
       this.renderer.render(this.scene, this.camera);
     };
@@ -279,72 +225,4 @@ export class MapRenderer {
   stop() {
     this.running = false;
   }
-}
-
-function buildBorderGeometry(map: MapData): THREE.BufferGeometry {
-  let verts = 0, quads = 0;
-  for (const b of map.borders) {
-    const n = b.pts.length / 2;
-    verts += n * 2;
-    quads += n - 1;
-  }
-  const pos = new Float32Array(verts * 3);
-  const nrm = new Float32Array(verts * 2);
-  const side = new Float32Array(verts);
-  const prov = new Float32Array(verts * 2);
-  const index = new Uint32Array(quads * 6);
-  let v = 0, q = 0;
-  const y = 0.012;
-  for (const b of map.borders) {
-    const pts = b.pts;
-    const n = pts.length / 2;
-    const base = v;
-    for (let i = 0; i < n; i++) {
-      const x = pts[i * 2] * WORLD_PER_PX - WORLD_W / 2;
-      const z = pts[i * 2 + 1] * WORLD_PER_PX - WORLD_H / 2;
-      // miter normal
-      const pi = Math.max(0, i - 1), ni = Math.min(n - 1, i + 1);
-      let dx1 = pts[i * 2] - pts[pi * 2], dz1 = pts[i * 2 + 1] - pts[pi * 2 + 1];
-      let dx2 = pts[ni * 2] - pts[i * 2], dz2 = pts[ni * 2 + 1] - pts[i * 2 + 1];
-      const l1 = Math.hypot(dx1, dz1) || 1, l2 = Math.hypot(dx2, dz2) || 1;
-      dx1 /= l1; dz1 /= l1; dx2 /= l2; dz2 /= l2;
-      if (i === 0) { dx1 = dx2; dz1 = dz2; }
-      if (i === n - 1) { dx2 = dx1; dz2 = dz1; }
-      let tx = dx1 + dx2, tz = dz1 + dz2;
-      const tl = Math.hypot(tx, tz) || 1;
-      tx /= tl; tz /= tl;
-      let nx = -tz, nz = tx;
-      const dot = nx * -dz1 + nz * dx1;
-      const scale = 1 / Math.max(0.5, Math.abs(dot) || 1);
-      nx *= scale; nz *= scale;
-      for (const s of [-1, 1]) {
-        pos[v * 3] = x;
-        pos[v * 3 + 1] = y;
-        pos[v * 3 + 2] = z;
-        nrm[v * 2] = nx;
-        nrm[v * 2 + 1] = nz;
-        side[v] = s;
-        prov[v * 2] = b.a;
-        prov[v * 2 + 1] = b.b;
-        v++;
-      }
-    }
-    for (let i = 0; i < n - 1; i++) {
-      const a = base + i * 2;
-      // counter-clockwise seen from above
-      index[q++] = a;
-      index[q++] = a + 1;
-      index[q++] = a + 2;
-      index[q++] = a + 1;
-      index[q++] = a + 3;
-      index[q++] = a + 2;
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('aNormal', new THREE.BufferAttribute(nrm, 2));
-  g.setAttribute('aSide', new THREE.BufferAttribute(side, 1));
-  g.setAttribute('aProv', new THREE.BufferAttribute(prov, 2));
-  g.setIndex(new THREE.BufferAttribute(index, 1));
-  return g;
 }

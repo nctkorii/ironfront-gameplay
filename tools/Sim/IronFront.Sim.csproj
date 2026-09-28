@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/IronFront.Core.csproj" />
+    <Compile Include="../Web/WebGame.cs" Link="WebGame.cs" />
   </ItemGroup>
 </Project>
