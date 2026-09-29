@@ -16,7 +16,7 @@ namespace IronFront.Core.Sim
 
         public static int MonthsPerTurnFor(GameState g) => 1;
 
-        static int TagSeed(string tag) => tag.Length >= 3 ? (tag[0] * 31 + tag[1]) * 31 + tag[2] : tag.GetHashCode() & 0xffff;
+        public static int TagSeed(string tag) => tag.Length >= 3 ? (tag[0] * 31 + tag[1]) * 31 + tag[2] : tag.Length > 0 ? tag[0] : 0;
 
         /// <summary>Milliseconds spent in each phase of the day (tools only; null = off).</summary>
         public static Dictionary<string, double> Profile;

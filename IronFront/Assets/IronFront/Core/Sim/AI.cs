@@ -26,7 +26,7 @@ namespace IronFront.Core.Sim
             double reserve = Math.Max(spending * (war ? 1 : 4), 1_000_000);
             if (a.Net > -a.Revenue * 0.05 || war) Production(g, n, a);
             if (!war && n.Treasury > reserve) Construction(g, n, reserve);
-            if (!war && n.Treasury > reserve && g.Turn % 4 == Math.Abs(tag.GetHashCode()) % 4) Railways(g, n, reserve);
+            if (!war && n.Treasury > reserve && g.Turn % 4 == Math.Abs(Turns.TagSeed(tag)) % 4) Railways(g, n, reserve);
             Espionage.AiMonthly(g, n);
             Diplomacy_(g, n);
             Negotiation.AiMonthly(g, n);
@@ -612,7 +612,8 @@ namespace IronFront.Core.Sim
                     if (enemies.Contains(g.Provinces[nb].Controller)) threat += 1 + 0.7 * Q.HostileUnitsIn(g, tag, nb).Count;
                 if (threat > 0) desired[i] = Math.Max(1, Math.Min(Sim.Military.StackLimit(g, p), (int)Math.Round(1 + threat * 0.6)));
             }
-            if (desired.Count == 0) { NavalLanding(g, n, enemies); return; }
+            // no land front: perhaps a landing, and in any case no division left to starve in over-crowded billets
+            if (desired.Count == 0) NavalLanding(g, n, enemies);
             Concentrate(g, tag, enemies, desired);
 
             // divisions already marching there count towards a front's garrison, those leaving it do not
@@ -683,6 +684,9 @@ namespace IronFront.Core.Sim
             var goals = new HashSet<int>();
             foreach (var w in Q.WarsOf(g, tag)) if (w.Goal != null && Q.SideOf(w, tag) == 'A') foreach (int p in w.Goal.Provinces) goals.Add(p);
             foreach (var e in enemies) if (g.Nations.TryGetValue(e, out var en) && en.Capital > 0) goals.Add(en.Capital);
+            // Schwerpunkt: an army that outnumbers the enemy along its front masses opposite his weakest sectors
+            var weak = WeakPoints(g, tag, enemies);
+            foreach (int w in weak) goals.Add(w);
             foreach (int tgt in goals)
             {
                 var q = g.Provinces[tgt];
@@ -691,9 +695,41 @@ namespace IronFront.Core.Sim
                     .OrderByDescending(x => Sim.Military.StackLimit(g, g.Provinces[x])).FirstOrDefault();
                 if (stage == 0) continue;
                 int defenders = Q.HostileUnitsIn(g, tag, tgt).Count;
-                int need = (int)Math.Ceiling(defenders * (1.6 + 0.3 * q.Fort)) + 1;
+                int need = weak.Contains(tgt) ? int.MaxValue : (int)Math.Ceiling(defenders * (1.6 + 0.3 * q.Fort)) + 1;
                 desired[stage] = Math.Max(desired[stage], Math.Min(Sim.Military.StackLimit(g, g.Provinces[stage]), need));
             }
+        }
+
+        /// <summary>
+        /// The enemy border provinces where an offensive has the best chance (few defenders, no forts, open ground), when
+        /// our army along the front outnumbers his: one sector per sixty divisions, at most four.
+        /// </summary>
+        static HashSet<int> WeakPoints(GameState g, string tag, HashSet<string> enemies)
+        {
+            var result = new HashSet<int>();
+            var n = g.Nations[tag];
+            if (n.GetFlag("sitzkrieg") > g.Now) return result;
+            var front = new Dictionary<int, double>();
+            int ours = 0;
+            for (int i = 1; i < g.Provinces.Length; i++)
+            {
+                if (g.Provinces[i].Controller != tag) continue;
+                bool contact = false;
+                foreach (int nb in Links(g, i))
+                {
+                    var q = g.Provinces[nb];
+                    if (!enemies.Contains(q.Controller) || front.ContainsKey(nb)) { contact |= front.ContainsKey(nb); continue; }
+                    contact = true;
+                    int def = Q.HostileUnitsIn(g, tag, nb).Count;
+                    front[nb] = (def + 1) * (1 + q.Fort * 0.3) * UnitData.TerrainDef[q.Terrain] * (Sim.Military.Urban(q) ? 1.25 : 1);
+                }
+                if (contact) ours += Q.UnitsIn(g, i).Count(u => u.Owner == tag);
+            }
+            int theirs = front.Keys.Sum(x => Q.HostileUnitsIn(g, tag, x).Count);
+            if (front.Count == 0 || ours < theirs * 1.1) return result;
+            int k = Math.Max(1, Math.Min(4, Q.UnitsOf(g, tag).Count() / 60));
+            foreach (var kv in front.OrderBy(kv => kv.Value).Take(k)) result.Add(kv.Key);
+            return result;
         }
 
         static void NavalLanding(GameState g, Nation n, HashSet<string> enemies)

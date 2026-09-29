@@ -418,6 +418,10 @@ namespace IronFront.Core.Sim
                 else Naval.Repulsed(g, landed);
             }
             int retreatedTo = -1, destroyed = 0;
+            // a breakthrough: armour and lorried infantry pour through the gap, the beaten defenders are routed, not withdrawn
+            int mobile = attackers.Count(u => UnitData.Land[u.Type].Motor);
+            bool rout = won && b.Ratio >= 1.3 && mobile > 0 && mobile * 5 >= attackers.Count;
+            if (rout) foreach (var u in attackers) if (UnitData.Land[u.Type].Motor) u.Org = Math.Min(100, u.Org + 20);
             if (won)
             {
                 var defenders = Q.HostileUnitsIn(g, b.Attacker, b.Prov);
@@ -427,7 +431,8 @@ namespace IronFront.Core.Sim
                     foreach (var u in defenders.Where(u => u.Owner == t))
                     {
                         if (r < 0) { g.Units.Remove(u.Id); destroyed++; continue; }
-                        u.Str = Math.Max(1, u.Str - 6);
+                        u.Str = Math.Max(1, u.Str - (rout ? 14 : 6));
+                        if (rout) u.Org = Math.Min(u.Org, 5);
                         u.Prov = r;
                         u.Entrench = 0;
                         u.Stance = Stance.Idle;
@@ -451,7 +456,7 @@ namespace IronFront.Core.Sim
             g.LastBattles.Add(report);
             bool involvesPlayer = b.AttackerTags.Contains(g.Player) || b.DefenderTags.Contains(g.Player);
             string atkAdj = g.Nations.TryGetValue(b.Attacker, out var an) ? an.Adj : b.Attacker;
-            GameLog.Add(g, $"Battle of {p.Name} ({b.Days} days): {atkAdj} {(won ? "victory — " + how : "attack " + how)} (casualties {Util.Fmt.People(b.AtkLoss)} vs {Util.Fmt.People(b.DefLoss)}).",
+            GameLog.Add(g, $"Battle of {p.Name} ({b.Days} days): {atkAdj} {(won ? "victory — " + how + (rout ? ", a breakthrough" : "") : "attack " + how)} (casualties {Util.Fmt.People(b.AtkLoss)} vs {Util.Fmt.People(b.DefLoss)}).",
                 involvesPlayer ? (won == b.AttackerTags.Contains(g.Player) ? LogKind.Good : LogKind.Bad) : LogKind.Battle, b.Prov, b.AttackerTags.Concat(b.DefenderTags).ToArray());
         }
 

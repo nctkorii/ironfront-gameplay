@@ -206,7 +206,7 @@ namespace IronFront.Tools
             var map = LoadMap();
             PrepareGeo(map);
             var sw = Stopwatch.StartNew();
-            var g = Setup.NewGame(map, player);
+            var g = Setup.NewGame(map, player, int.TryParse(Environment.GetEnvironmentVariable("SIM_SEED"), out int seed) ? seed : 1900);
             Console.WriteLine($"setup {sw.ElapsedMilliseconds} ms, {g.Roads.Count} road links ({g.Roads.Count(e => e.Rail > 0)} railway), {g.Units.Count} divisions");
             Report(g);
             sw.Restart();
@@ -232,6 +232,15 @@ namespace IronFront.Tools
                 foreach (var tt in (Environment.GetEnvironmentVariable("SIM_TRACE") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
                     if (g.Nations.TryGetValue(tt, out var tn) && tn.Alive)
                         Console.WriteLine($"   {Fmt.Date(g.Date.Y, g.Date.M)}  [{tt}] war support {tn.WarSupport:0} (target {tn.Last.WarSupportTarget:0}) · stability {tn.Stability:0} (target {tn.Last.StabilityTarget:0}) · exhaustion {tn.WarExhaustion:0} · occupied {Negotiation.OccupiedShare(g, tt):P0} · divisions {g.Units.Values.Count(u => u.Owner == tt)}{UnitStats(g, tt)}");
+                if (Environment.GetEnvironmentVariable("SIM_ECON") == "1" && g.Date.M == 1 && (g.Date.Y == 1900 || g.Date.Y == 1914 || g.Date.Y == 1925 || g.Date.Y == 1938))
+                    foreach (var tt in new[] { "GBR", "FRA", "GER", "RUS", "ITA", "JAP" })
+                    {
+                        var ps = g.Provinces.Where(p => p != null && p.Owner == tt).ToList();
+                        var core = ps.Where(p => p.Cores.Contains(tt)).ToList();
+                        var mm = ModsCalc.Get(g, tt);
+                        double popGdp(Province p) => p.Pop * Economy.PerCapita(p.Dev) * (1 + mm.Gdp) * Roads.Connectivity(g, p) * p.Prod;
+                        Console.WriteLine($"   ECON {g.Date.Y} {tt}: core pop {core.Sum(p => p.Pop) / 1e6:0.0}M dev {core.Sum(p => p.Dev * p.Pop) / Math.Max(1, core.Sum(p => p.Pop)):0.0} popGDP {core.Sum(p => popGdp(p)) / 1e9:0.0}B ind {core.Sum(p => p.Ind)} ({core.Sum(p => p.Ind) * History.FactoryOutput / 1e9:0.0}B) conn {core.Average(p => Roads.Connectivity(g, p)):0.00} prod {core.Average(p => p.Prod):0.00} | colonies pop {ps.Where(p => p.Colony).Sum(p => p.Pop) / 1e6:0}M gdp {ps.Where(p => !p.Cores.Contains(tt)).Sum(p => p.GdpReal) / 1e9:0.0}B | modGdp {mm.Gdp:0.00} tax {g.Nations[tt].TaxShare:0.00} cpi {Economy.Cpi(g):0.00}");
+                    }
                 var front = Environment.GetEnvironmentVariable("SIM_FRONT");
                 if (front != null && (g.Date.Y * 12 + g.Date.M) % 3 == 0 && g.Date.Y >= 1939 && g.Date.Y <= 1941 && g.Nations[front].Alive)
                 {

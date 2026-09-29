@@ -140,7 +140,7 @@ namespace IronFront.Core.Sim
                     return idx > now ? idx : MonthIndex(ey + 4, 5);
                 }
             }
-            int h = Math.Abs(n.Tag.GetHashCode()) % 12;
+            int h = Math.Abs(Turns.TagSeed(n.Tag)) % 12;
             return now + 48 - (now % 12) + h;
         }
 

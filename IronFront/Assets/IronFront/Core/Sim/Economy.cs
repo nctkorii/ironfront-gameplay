@@ -561,7 +561,8 @@ namespace IronFront.Core.Sim
                 case ConstructionKind.Airfield: baseCost = BuildCosts.AirfieldPerLevel * (p.Airfield + 1); break;
                 default:
                     double dpc = PerCapita(p.Dev + 1) - PerCapita(p.Dev);
-                    baseCost = BuildCosts.DevelopBase + p.Pop * dpc * 1.0;
+                    // about two and a half years of the extra output: schools, drains and tramways pay back slowly
+                    baseCost = BuildCosts.DevelopBase + p.Pop * dpc * 2.5;
                     break;
             }
             return baseCost * F * colonial;
