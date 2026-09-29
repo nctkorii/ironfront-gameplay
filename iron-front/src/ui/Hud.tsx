@@ -144,13 +144,17 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { id: 'government', icon: 'cabinet', label: 'Government', tip: 'Head of government, ministers, generals and elections' },
+  { id: 'council', icon: 'politics', label: 'Council', tip: 'The government\'s institutions, councillors and policies; the annual session' },
   { id: 'laws', icon: 'laws', label: 'Laws', tip: 'Laws, stability and war support' },
   { id: 'economy', icon: 'economy', label: 'Economy', tip: 'Budget, debt, oil and construction' },
   { id: 'trade', icon: 'trade', label: 'Trade', tip: 'Contracts for oil, coal, iron and manufactures with other nations' },
   { id: 'military', icon: 'army', label: 'Military', tip: 'Raise divisions, build ships and aircraft; our armies' },
-  { id: 'research', icon: 'research', label: 'Research', tip: 'Technology' },
-  { id: 'diplomacy', icon: 'diplomacy', label: 'Diplomacy', tip: 'Relations, alliances, intelligence sharing and war' },
+  { id: 'forces', icon: 'navy', label: 'Navy & Air', tip: 'Our fleets and air wings, harbours and airfields' },
+  { id: 'research', icon: 'research', label: 'Research', tip: 'The research tree' },
+  { id: 'diplomacy', icon: 'diplomacy', label: 'Diplomacy', tip: 'Negotiate treaties, alliances, peace and surrender; the diplomatic history' },
+  { id: 'spies', icon: 'locate', label: 'Intelligence', tip: 'Agents abroad, their networks and missions; counter-intelligence at home' },
   { id: 'wars', icon: 'wars', label: 'Wars', tip: 'Our wars, battles and peace' },
+  { id: 'occupation', icon: 'fort', label: 'Occupation', tip: 'Occupied territory: how it is ruled, and the resistance' },
   { id: 'ledger', icon: 'ledger', label: 'World', tip: 'The powers of the world ranked' },
   { id: 'log', icon: 'log', label: 'Log', tip: 'Everything that has happened' },
   { id: 'roads', icon: 'rail', label: 'Roads', tip: 'Roads and railways (R): the network, its traffic, and new construction' },
@@ -167,6 +171,9 @@ export function SideNav() {
     economy: me && (me.acc.net < 0 || me.acc.oilShortage) ? 'alarm' : undefined,
     trade: me && me.acc.oilShortage ? 'alarm' : undefined,
     government: me?.nextElection && me.nextElection.y === v.date.y && me.nextElection.m - v.date.m <= 2 && me.nextElection.m >= v.date.m ? 'info' : undefined,
+    diplomacy: v.proposals?.some((p) => p.to === player && p.status === 'Pending') ? 'alarm' : undefined,
+    council: v.pending.some((p) => p.kind === 'Council') ? 'alarm' : undefined,
+    occupation: (v.occupied ?? 0) > 0 ? 'info' : undefined,
   };
   return (
     <nav class="rail">
@@ -252,13 +259,16 @@ export function HoverPreview() {
 export function TooltipLayer() {
   const ref = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<string | null>(null);
+  const [tipx, setTipx] = useState<{ t: string; r: [string, string, string?][]; n?: string } | null>(null);
   useEffect(() => {
     let current: Element | null = null;
     const over = (e: MouseEvent) => {
-      const el = (e.target as Element)?.closest?.('[data-tip]');
+      const el = (e.target as Element)?.closest?.('[data-tip],[data-tipx]');
       if (el !== current) {
         current = el;
-        setTip(el ? el.getAttribute('data-tip') : null);
+        const x = el?.getAttribute('data-tipx');
+        if (x) { try { setTipx(JSON.parse(x)); } catch { setTipx(null); } setTip(null); }
+        else { setTipx(null); setTip(el ? el.getAttribute('data-tip') : null); }
       }
       if (ref.current) {
         const w = ref.current.offsetWidth, h = ref.current.offsetHeight;
@@ -270,6 +280,7 @@ export function TooltipLayer() {
     const out = () => {
       current = null;
       setTip(null);
+      setTipx(null);
     };
     document.addEventListener('mousemove', over);
     document.addEventListener('mouseleave', out);
@@ -279,8 +290,17 @@ export function TooltipLayer() {
     };
   }, []);
   return (
-    <div ref={ref} class={`tooltip ${tip ? 'on' : ''}`}>
+    <div ref={ref} class={`tooltip ${tip || tipx ? 'on' : ''}`}>
       {tip?.split('\n').map((line, i) => <div class={i === 0 ? 'tt-head' : ''}>{line}</div>)}
+      {tipx && (
+        <>
+          <div class="tt-head">{tipx.t}</div>
+          <table class="tt-table">
+            {tipx.r.map(([l, val, tone]) => <tr class={tone ?? ''}><td>{l}</td><td>{val}</td></tr>)}
+          </table>
+          {tipx.n && <div class="tt-note">{tipx.n}</div>}
+        </>
+      )}
     </div>
   );
 }

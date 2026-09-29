@@ -35,6 +35,7 @@ namespace IronFront.Core.Sim
         {
             if (g.IsOver) return;
             g.LastBattles.Clear();
+            Time("weather", () => Weather.Update(g));
             // computer generals review their orders every third day at war and once a month in peace (staggered by nation)
             Time("ai", () =>
             {
@@ -46,10 +47,14 @@ namespace IronFront.Core.Sim
                 }
             });
             Time("march", () => Military.MarchDay(g));
+            Time("navy", () => Naval.Day(g));
             Time("sail", () => Military.SailDay(g));
+            Time("air", () => Air.Day(g));
             Time("battle", () => Military.FightBattles(g));
             Time("upkeep", () => Military.UpkeepDay(g));
             Time("production", () => Economy.ProductionDay(g));
+            Time("spies", () => Espionage.Day(g));
+            Time("intel", () => Intel.Day(g));
             g.Day++;
             var d = g.Date;
             if (d.Day >= GameDate.DaysIn(d.Y, d.M)) Time("month", () => NewMonth(g));
@@ -60,10 +65,12 @@ namespace IronFront.Core.Sim
         /// <summary>The first of the month: the AI's strategy, then the month's economy, politics and events.</summary>
         static void NewMonth(GameState g)
         {
+            Cache.TouchDiplo(g);
             AiPhase(g);
             MonthTick(g);
-            Diplomacy.CheckCapitulations(g);
+            Negotiation.CheckSurrenders(g);
             Diplomacy.CheckDeaths(g);
+            Formations.Validate(g);
             Military.EvictUnits(g);
             g.Turn++;
             Cache.TouchMods(g);
@@ -83,16 +90,22 @@ namespace IronFront.Core.Sim
                 Clamp(n);
             }
             Events.Run(g);
+            Cache.TouchDiplo(g);
             Disasters.CheckHistorical(g);
             Disasters.SpanishFlu(g);
             Disasters.Monthly(g);
             CheckWarGoals(g);
             AI.Peace(g);
-            Diplomacy.CheckCapitulations(g);
+            Negotiation.Monthly(g);
+            Negotiation.CheckSurrenders(g);
             Diplomacy.CheckDeaths(g);
             Roads.CheckHistoricalLines(g);
             Trade.Monthly(g);
             Leaders.Monthly(g);
+            Naval.Monthly(g);
+            Occupation.Monthly(g);
+            Council.Monthly(g);
+            SeaLanes.ClearCache();
             if (g.Date.M == 12 || g.Date.M == 6) Diplomacy.RelationsDrift(g);
             var d = g.Date;
             d.M++;
@@ -120,7 +133,10 @@ namespace IronFront.Core.Sim
                 // with historical AI, small scripted wars reach their historical outcome if the attackers are holding their own
                 bool scripted = g.HistoricalAI && goal.Provinces.Count <= 3 && g.Now - war.Started >= 18 && Diplomacy.WarScore(g, war) >= -30
                     && !war.Attackers.Contains(g.Player) && !war.Defenders.Contains(g.Player);
-                if (held >= Math.Ceiling(goal.Provinces.Count * goal.Threshold) || scripted)
+                // a limited war that stalls with the attackers ahead ends in a mediated settlement on their terms (Portsmouth, 1905)
+                bool mediated = goal.MediateAfter > 0 && !war.Total && g.Now - war.Started >= goal.MediateAfter && Diplomacy.WarScore(g, war) >= 15
+                    && !war.Attackers.Contains(g.Player) && !war.Defenders.Contains(g.Player);
+                if (held >= Math.Ceiling(goal.Provinces.Count * goal.Threshold) || scripted || mediated)
                 {
                     goal.Fired = true;
                     string tag = goal.EventTag != null && war.Defenders.Contains(goal.EventTag) ? goal.EventTag : Diplomacy.SideLeader(g, war, 'D');
@@ -171,6 +187,18 @@ namespace IronFront.Core.Sim
                 case PendingKind.Election:
                     Leaders.ResolveElectionNotice(g, p, option);
                     break;
+                case PendingKind.Proposal:
+                {
+                    // 0 accept, 1 reject (the review screen sends counters separately)
+                    var prop = Negotiation.Find(g, p.Ref);
+                    if (prop != null && prop.Status == ProposalStatus.Pending)
+                    {
+                        if (option == 0) Negotiation.Accept(g, prop);
+                        else if (option == 1) Negotiation.Reject(g, prop, g.Player);
+                        else g.Pending.Add(p); // still under review
+                    }
+                    break;
+                }
                 case PendingKind.CallToArms:
                 {
                     var war = g.Wars.FirstOrDefault(w => w.Id == p.WarId);

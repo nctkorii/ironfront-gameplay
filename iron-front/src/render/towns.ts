@@ -1,8 +1,11 @@
-// Every province's seat as a settlement: a village of a few houses, a market town, or a city of blocks around its
-// landmark, in the building style of its region; the capital's palace; factory halls and smoking chimneys for each
-// factory level; star-fort ramparts for its fortifications. Settlements keep a size well above an army's figure at
-// every zoom, so a city always reads bigger than the troops beside it. All towns are merged into a few chunk meshes
-// (each vertex scaled about its own town's centre in the shader), so drawing the world's towns costs a handful of calls.
+// Every province's seat as a settlement where people can live: a village of a few houses, a market town, or a city of
+// blocks around its landmark, in the building style of its region; the capital's palace; factory halls and smoking
+// chimneys for each factory level; star-fort ramparts for its fortifications. In the open desert, the ice and the high
+// mountains there is no town — only a small post by an oasis, a river or a harbour, or nothing at all. Towns keep a
+// fixed physical size (they do not grow as the camera rises; from afar the place names carry them). Foreign cities
+// are hidden except the capitals and great cities everyone knows; war and invasion half-reveal them (their industry
+// and defences unknown until reconnaissance aircraft photograph them). All towns are merged into a few chunk meshes,
+// so drawing the world's towns costs a handful of calls.
 import * as THREE from 'three';
 import type { View } from '../types';
 import { MAP_W, nearestCopy, pxToWorld, type MapData } from '../map/world';
@@ -10,6 +13,22 @@ import { groundY } from './ground';
 import type { MapRenderer } from './MapRenderer';
 
 const CHUNK = 256; // map pixels per chunk side
+
+/** World units per town metre: a market town (~40 m across in its own frame) is ~0.14 world units, about 14 km. */
+export const TOWN_SCALE = 0.0035;
+
+/**
+ * Can a town stand here? 0 = no settlement (open desert, ice, high mountains), 1 = a small post (an oasis, a river
+ * crossing, a harbour, a mine), 2 = a village at most, 3 = anything. From the terrain, the coast, rivers and people.
+ */
+export function habitability(terrain: string, coastal: boolean, river: boolean, popK: number, meanHeight: number, res: string): number {
+  const harsh = terrain === 'D' || terrain === 'T' || (terrain === 'M' && meanHeight > 2600);
+  if (!harsh) return 3;
+  if (popK >= 400) return 3;
+  if (coastal || river || popK >= 120) return 2;
+  if (res !== 'None' || popK >= 30) return 1;
+  return 0;
+}
 
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -65,7 +84,9 @@ interface TownGeo {
  * A town in its own frame, in "town metres" (a house is 4–8 across). Size follows the population and development:
  * a village (dev 1–2) is a handful of houses, a city (dev 7+) a dense core of taller blocks.
  */
-function buildTown(id: number, popK: number, dev: number, ind: number, fort: number, capital: boolean, style: TownStyle): TownGeo {
+function buildTown(id: number, popK: number, dev: number, ind: number, fort: number, capital: boolean, style: TownStyle, hab = 3): TownGeo {
+  if (hab <= 1) return buildPost(id, fort, style);
+  if (hab === 2) { popK = Math.min(popK, 60); dev = Math.min(dev, 3); }
   const chimneys: number[] = [];
   const r = rng(id * 7919 + 13);
   const pos: number[] = [], nrm: number[] = [], col: number[] = [];
@@ -187,6 +208,33 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
   return { pos, nrm, col, chimneys, radius: Math.max(radius, fort > 0 ? radius + 7 + fort * 2.4 : radius) };
 }
 
+/** A frontier post: a walled caravanserai or blockhouse with a well, a flag and a few huts. */
+function buildPost(id: number, fort: number, style: TownStyle): TownGeo {
+  const r = rng(id * 131 + 7);
+  const pos: number[] = [], nrm: number[] = [], col: number[] = [];
+  const c = new THREE.Color();
+  const quad = (a: number[], b: number[], d: number[], e: number[], hex: string) => {
+    const n = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).cross(new THREE.Vector3(d[0] - a[0], d[1] - a[1], d[2] - a[2])).normalize();
+    c.set(hex).convertSRGBToLinear();
+    for (const v of [a, b, d, a, d, e]) { pos.push(v[0], v[1], v[2]); nrm.push(n.x, n.y, n.z); col.push(c.r, c.g, c.b); }
+  };
+  const box = (x: number, z: number, w: number, d: number, h: number, hex: string) => {
+    const hw = w / 2, hd = d / 2;
+    quad([x - hw, h, z - hd], [x - hw, h, z + hd], [x + hw, h, z + hd], [x + hw, h, z - hd], hex);
+    quad([x - hw, 0, z + hd], [x + hw, 0, z + hd], [x + hw, h, z + hd], [x - hw, h, z + hd], hex);
+    quad([x + hw, 0, z - hd], [x - hw, 0, z - hd], [x - hw, h, z - hd], [x + hw, h, z - hd], hex);
+    quad([x + hw, 0, z + hd], [x + hw, 0, z - hd], [x + hw, h, z - hd], [x + hw, h, z + hd], hex);
+    quad([x - hw, 0, z - hd], [x - hw, 0, z + hd], [x - hw, h, z + hd], [x - hw, h, z - hd], hex);
+  };
+  const wall = style === 'mideast' ? '#d8c49c' : '#8a8274';
+  const s = 9 + fort * 2;
+  box(0, -s / 2, s, 1.2, 3, wall); box(0, s / 2, s, 1.2, 3, wall); box(-s / 2, 0, 1.2, s, 3, wall); box(s / 2, 0, 1.2, s, 3, wall);
+  box(0, 0, 4, 4, 4.5, style === 'mideast' ? '#e2d2ae' : '#9a8e7a');
+  for (let i = 0; i < 3; i++) box(-s / 2 - 4 - r() * 4, (r() - 0.5) * s, 3, 3, 2.2, wall);
+  box(s / 2 - 1.5, -s / 2 + 1.5, 0.3, 0.3, 8, '#3a3a3a');
+  return { pos, nrm, col, chimneys: [], radius: s };
+}
+
 interface Chunk {
   cx: number;
   cy: number;
@@ -201,10 +249,17 @@ export class TownLayer {
   group = new THREE.Group();
   private material: THREE.MeshStandardMaterial;
   private smokeMat: THREE.ShaderMaterial;
-  private uniforms = { uTownScale: { value: 0.01 } };
+  private uniforms = { uTownScale: { value: TOWN_SCALE } };
   private chunks = new Map<number, Chunk>();
-  /** World units per town metre this frame. */
-  scale = 0.01;
+  /** World units per town metre (fixed). */
+  scale = TOWN_SCALE;
+  /** Each town's centre and radius in world units (for picking), by province. */
+  private sites = new Map<number, { x: number; z: number; y: number; r: number }>();
+  private rivers: Set<number> | null = null;
+  private ring: THREE.Mesh;
+  selected = 0;
+  private cat: { provinces: ({ terrain: string; res: string } | null)[] } | null = null;
+  setCatalog(cat: { provinces: ({ terrain: string; res: string } | null)[] }) { this.cat = cat; }
 
   constructor(private r: MapRenderer, private map: MapData) {
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
@@ -243,18 +298,69 @@ export class TownLayer {
         }`,
     });
     r.scene.add(this.group);
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffd76a', transparent: true, opacity: 0.9, depthWrite: false }));
+    this.ring.renderOrder = 6;
+    this.ring.visible = false;
+    this.group.add(this.ring);
   }
 
-  /** Rebuild the chunks whose towns changed (development, industry, forts, capitals). */
+  /** Provinces a major river runs through (towns grow on rivers even in the desert). */
+  private riverProvinces() {
+    if (this.rivers) return this.rivers;
+    const s = new Set<number>();
+    for (const rv of this.map.rivers) {
+      if (rv.rank > 7) continue;
+      for (let i = 0; i < rv.pts.length; i += 6) {
+        const x = Math.floor(((rv.pts[i] % MAP_W) + MAP_W) % MAP_W), y = Math.floor(rv.pts[i + 1]);
+        const id = this.map.ids[y * MAP_W + x];
+        if (id) s.add(id);
+      }
+    }
+    return (this.rivers = s);
+  }
+
+  habitabilityOf(id: number, popK: number) {
+    const gp = this.map.provinces[id];
+    const d = this.cat?.provinces[id];
+    if (!gp || !d) return 3;
+    return habitability(d.terrain, gp.coastal, this.riverProvinces().has(id), popK, gp.meanHeight, d.res);
+  }
+
+  /** The town under a screen point, if any (its footprint, at least 10 px across). */
+  pick(clientX: number, clientY: number, canvas: HTMLCanvasElement): number {
+    if (this.r.rig.height > 44) return 0;
+    const rect = canvas.getBoundingClientRect();
+    const mx = clientX - rect.left, my = clientY - rect.top;
+    const camX = this.r.rig.target.x;
+    const pxw = this.r.pxWorld();
+    let best = 0, bd = Infinity;
+    for (const [id, s] of this.sites) {
+      const x = nearestCopy(s.x, camX);
+      if (Math.abs(x - camX) > this.r.rig.height * 2) continue;
+      const pr = this.r.project(new THREE.Vector3(x, s.y + s.r * 0.15, s.z));
+      if (!pr.visible) continue;
+      const rpx = Math.max(10, (s.r / pxw) * 0.8);
+      const d = Math.hypot(pr.x - mx, pr.y - my);
+      if (d < rpx && d < bd) { bd = d; best = id; }
+    }
+    return best;
+  }
+
+  setSelected(id: number) {
+    this.selected = id;
+  }
+
+  /** Rebuild the chunks whose towns changed (development, industry, forts, capitals, what we know of them). */
   update(v: View, force = false) {
     const capitals = new Set(Object.values(v.nations).filter((n) => n.alive).map((n) => n.capital));
+    const cityVis = v.city ?? '';
     const byChunk = new Map<number, number[]>();
     const rows: string[] = [];
     for (let id = 1; id < v.prov.length; id++) {
       const row = v.prov[id];
       const gp = this.map.provinces[id];
       if (!row || !gp || !gp.area) continue;
-      rows[id] = `${Math.round(Math.log2(1 + row[2]))}|${row[3]}|${row[4]}|${row[5]}|${capitals.has(id) ? 1 : 0}`;
+      rows[id] = `${Math.round(Math.log2(1 + row[2]))}|${row[3]}|${row[4]}|${row[5]}|${capitals.has(id) ? 1 : 0}|${cityVis[id] ?? '3'}`;
       const k = Math.floor(gp.seedY / CHUNK) * 64 + Math.floor(gp.seedX / CHUNK);
       let l = byChunk.get(k);
       if (!l) byChunk.set(k, (l = []));
@@ -274,18 +380,29 @@ export class TownLayer {
   }
 
   private buildChunk(ch: Chunk, ids: number[], v: View, capitals: Set<number>) {
+    const cityVis = v.city ?? '';
     if (ch.mesh) { this.group.remove(ch.mesh); ch.mesh.geometry.dispose(); }
     if (ch.smoke) { this.group.remove(ch.smoke); ch.smoke.geometry.dispose(); }
     const pos: number[] = [], nrm: number[] = [], col: number[] = [], cen: number[] = [];
     const spos: number[] = [], sph: number[] = [], scen: number[] = [];
     let sx = 0, sz = 0;
+    let built = 0;
     for (const id of ids) {
       const row = v.prov[id]!;
       const gp = this.map.provinces[id]!;
+      // foreign cities we know nothing of are not drawn; half-known ones without their industry and defences
+      const vis = +(cityVis[id] ?? '3');
+      const hab = this.habitabilityOf(id, row[2]);
+      this.sites.delete(id);
+      if (vis === 0 || (hab === 0 && row[5] <= 0)) continue;
+      const ind = vis >= 3 ? row[4] : vis === 2 ? Math.max(0, row[4]) : 0;
+      const fort = vis >= 2 ? Math.max(0, row[5]) : 0;
       const lat = latOf(gp.seedY), lon = (gp.seedX / MAP_W) * 360 - 180;
-      const t = buildTown(id, row[2], row[3], row[4], row[5], capitals.has(id), townStyle(lat, lon));
+      const t = buildTown(id, row[2], row[3], Math.max(0, ind), fort, capitals.has(id), townStyle(lat, lon), hab);
       const [x, z] = pxToWorld(gp.seedX, gp.seedY);
       const y = groundY(gp.seedX, gp.seedY) - 0.002;
+      this.sites.set(id, { x, z, y, r: t.radius * TOWN_SCALE });
+      built++;
       sx += x;
       sz += z;
       for (let i = 0; i < t.pos.length; i += 3) cen.push(x, y, z);
@@ -299,8 +416,9 @@ export class TownLayer {
           scen.push(x, y, z);
         }
     }
-    ch.x = sx / ids.length;
-    ch.z = sz / ids.length;
+    ch.x = sx / Math.max(1, built);
+    ch.z = sz / Math.max(1, built);
+    if (!built) { ch.mesh = null; ch.smoke = null; return; }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
@@ -322,16 +440,13 @@ export class TownLayer {
     } else ch.smoke = null;
   }
 
-  /** Scale the towns with the camera and keep each chunk on the copy of the world nearest the camera. */
-  frame(t: number, h: number, viewportH: number, figure: number) {
-    // a market town (~40 town metres across) is ~95 px wide close up and shrinks to ~22 px from afar (so the towns of a
-    // crowded region never run together), and is always larger than the figure of an army beside it
-    const near = THREE.MathUtils.clamp((Math.log(h) - Math.log(3)) / (Math.log(44) - Math.log(3)), 0, 1);
-    const townPx = THREE.MathUtils.lerp(95, 22, near);
-    this.scale = Math.max((figure * 1.6) / 40, (this.r.pxWorld() * townPx) / 40);
-    this.uniforms.uTownScale.value = this.scale;
+  /** Keep each chunk on the copy of the world nearest the camera; show the towns while they are big enough to see. */
+  frame(t: number, h: number, viewportH: number, _figure: number) {
+    this.scale = TOWN_SCALE;
+    this.uniforms.uTownScale.value = TOWN_SCALE;
+    // a market town is ~0.14 world units: drawn while that is at least ~7 pixels
+    const show = 0.14 / this.r.pxWorld() > 7 && h < 44;
     const camX = this.r.rig.target.x;
-    const show = h < 44;
     for (const ch of this.chunks.values()) {
       if (!ch.mesh) continue;
       const off = nearestCopy(ch.x, camX) - ch.x;
@@ -346,5 +461,11 @@ export class TownLayer {
     }
     this.smokeMat.uniforms.uTime.value = t;
     this.smokeMat.uniforms.uViewH.value = viewportH * 1.1;
+    const site = this.selected ? this.sites.get(this.selected) : undefined;
+    this.ring.visible = !!site && show;
+    if (site) {
+      this.ring.position.set(nearestCopy(site.x, camX), site.y + 0.004, site.z);
+      this.ring.scale.setScalar(site.r * 1.15);
+    }
   }
 }

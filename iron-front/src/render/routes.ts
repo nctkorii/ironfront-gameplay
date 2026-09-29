@@ -37,6 +37,11 @@ export function seat(id: number): [number, number] {
   return p ? [p.seedX, p.seedY] : [0, 0];
 }
 
+/** A route from a flat list of map-pixel points (x, y pairs). */
+export function routeFromPts(src: ArrayLike<number>): Route {
+  return build(src);
+}
+
 function build(src: ArrayLike<number>): Route {
   const n = src.length / 2;
   const pts = new Float32Array(src.length);

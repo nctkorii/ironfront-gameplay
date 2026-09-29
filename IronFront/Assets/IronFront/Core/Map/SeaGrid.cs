@@ -56,11 +56,11 @@ namespace IronFront.Core.Map
 
         static readonly (string name, int year, int month, double[] pts)[] Defs =
         {
-            ("Suez Canal", 1869, 11, new[] { 31.30, 32.32, 30.95, 32.31, 30.60, 32.28, 30.30, 32.40, 29.93, 32.55 }),
+            ("Suez Canal", 1869, 11, new[] { 31.70, 32.34, 31.30, 32.32, 30.95, 32.31, 30.60, 32.28, 30.30, 32.40, 29.93, 32.55, 29.40, 32.75, 28.70, 33.15, 28.00, 33.70, 27.50, 34.10 }),
             ("Kiel Canal", 1895, 6, new[] { 53.89, 9.14, 54.10, 9.40, 54.30, 9.66, 54.37, 10.14 }),
             ("Panama Canal", 1914, 8, new[] { 9.40, -79.92, 9.20, -79.85, 9.05, -79.66, 8.90, -79.52 }),
             ("Strait of Gibraltar", 0, 0, new[] { 36.00, -6.60, 35.95, -5.60, 36.10, -4.60 }),
-            ("Dardanelles", 0, 0, new[] { 39.95, 25.90, 40.10, 26.25, 40.25, 26.50, 40.45, 26.75, 40.65, 27.30 }),
+            ("Dardanelles", 0, 0, new[] { 39.95, 25.90, 40.10, 26.25, 40.25, 26.50, 40.45, 26.75, 40.65, 27.30, 40.75, 27.80, 40.85, 28.35, 40.95, 28.80 }),
             ("Bosporus", 0, 0, new[] { 40.85, 28.70, 41.02, 28.98, 41.20, 29.10, 41.35, 29.25 }),
             ("Øresund", 0, 0, new[] { 55.30, 12.80, 55.70, 12.70, 56.05, 12.60, 56.30, 12.40 }),
             ("Great Belt", 0, 0, new[] { 55.00, 11.00, 55.40, 10.95, 55.75, 10.95, 56.10, 11.10 }),
@@ -101,6 +101,17 @@ namespace IronFront.Core.Map
                     // a cell is navigable when most of it is sea
                     g.Water[cy * g.W + cx] = (byte)(sea * 10 >= step * step * 6 ? 1 : 0);
                 }
+            // the polar ice: the Arctic seas off Siberia and Canada and the high Arctic are closed to shipping
+            for (int cy = 0; cy < g.H; cy++)
+            {
+                Projection.Unproject(0, (cy + 0.5) * step, out _, out double lat);
+                for (int cx = 0; cx < g.W; cx++)
+                {
+                    Projection.Unproject((cx + 0.5) * step, 0, out double lon, out _);
+                    bool ice = lat > 72.5 || (lat > 66 && (lon > 58 || lon < -52)) || (lat > 62 && lon < -60 && lon > -100);
+                    if (ice) g.Water[cy * g.W + cx] = 0;
+                }
+            }
             // passages
             for (int i = 0; i < Defs.Length; i++)
             {
@@ -175,7 +186,7 @@ namespace IronFront.Core.Map
                 int px = bestPx[pid] % MW, py = bestPx[pid] / MW;
                 g.ProvCoast[pid * 2] = px + 0.5f;
                 g.ProvCoast[pid * 2 + 1] = py + 0.5f;
-                g.ProvCell[pid] = g.NearestWater(px, py, 6, true);
+                g.ProvCell[pid] = g.NearestWater(px, py, 6, false);
             }
             return g;
         }

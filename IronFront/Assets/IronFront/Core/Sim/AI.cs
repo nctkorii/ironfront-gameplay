@@ -27,10 +27,39 @@ namespace IronFront.Core.Sim
             if (a.Net > -a.Revenue * 0.05 || war) Production(g, n, a);
             if (!war && n.Treasury > reserve) Construction(g, n, reserve);
             if (!war && n.Treasury > reserve && g.Turn % 4 == Math.Abs(tag.GetHashCode()) % 4) Railways(g, n, reserve);
-            Spies(g, n);
+            Espionage.AiMonthly(g, n);
             Diplomacy_(g, n);
+            Negotiation.AiMonthly(g, n);
             Trade.AiMonthly(g, n);
             Leaders.AiMonthly(g, n);
+            Formations.Organise(g, tag, n.Major && Q.DivisionCount(g, tag) >= 12);
+            Naval.AiMonthly(g, n);
+            Air.AiMonthly(g, n);
+            Occupation.AiMonthly(g, n);
+            if (!war && n.Treasury > reserve) Bases(g, n, reserve);
+        }
+
+        /// <summary>Harbours and airfields: the navy needs a naval base, the air force airfields near the borders.</summary>
+        static void Bases(GameState g, Nation n, double reserve)
+        {
+            if (n.Constructions.Count >= Economy.ConstructionSlots(g, n.Tag)) return;
+            if (Economy.MaxAirfield(n) > 0)
+            {
+                int fields = Q.Owned(g, n.Tag).Count(p => p.Airfield > 0);
+                int want = Math.Min(6, 1 + Q.DivisionCount(g, n.Tag) / 15);
+                if (fields < want)
+                {
+                    var threat = Q.Owned(g, n.Tag).Where(p => p.Controller == n.Tag && p.Airfield == 0 && p.Cores.Contains(n.Tag))
+                        .OrderByDescending(p => (p.Id == n.Capital ? 3 : 0) + p.Neighbors.Count(x => g.Provinces[x].Owner != n.Tag) + p.Dev * 0.3).FirstOrDefault();
+                    if (threat != null && Economy.CanConstruct(g, n.Tag, threat.Id, ConstructionKind.Airfield) == null) { Economy.QueueConstruction(g, n.Tag, threat.Id, ConstructionKind.Airfield); return; }
+                }
+            }
+            if (n.Major && n.Navy[(int)ShipType.BB] > 4)
+            {
+                var yard = Q.Owned(g, n.Tag).Where(p => p.Controller == n.Tag && p.Port > 0 && p.Cores.Contains(n.Tag)).OrderByDescending(p => p.Port * 10 + p.Ind).FirstOrDefault();
+                if (yard != null && yard.Port < Economy.MaxPort(n) && Rand.Next(g) < 0.1 && Economy.CanConstruct(g, n.Tag, yard.Id, ConstructionKind.Port) == null)
+                    Economy.QueueConstruction(g, n.Tag, yard.Id, ConstructionKind.Port);
+            }
         }
 
         // ------------------------------------------------------------------ economy
@@ -39,6 +68,7 @@ namespace IronFront.Core.Sim
         {
             [TechCategory.Industry] = 1.3, [TechCategory.Infantry] = 1.1, [TechCategory.Artillery] = 0.9, [TechCategory.Armor] = 0.8,
             [TechCategory.Air] = 0.7, [TechCategory.Naval] = 0.6, [TechCategory.Doctrine] = 0.9,
+            [TechCategory.Logistics] = 0.85, [TechCategory.Communications] = 0.8, [TechCategory.Intelligence] = 0.55,
         };
 
         static void Research(GameState g, Nation n)
@@ -71,8 +101,9 @@ namespace IronFront.Core.Sim
             {
                 if (econ == "laissez_faire" || econ == "mixed") { if (!TryLaw(g, n, "war_economy")) TryLaw(g, n, "partial_mob"); }
                 else if (econ == "partial_mob") TryLaw(g, n, "war_economy");
-                if (mpShare < 0.15 && (consc == "volunteer" || consc == "limited")) TryLaw(g, n, "extensive");
-                else if (mpShare < 0.08 && consc == "extensive") TryLaw(g, n, "service");
+                if (mpShare < 0.25 && (consc == "volunteer" || consc == "limited")) TryLaw(g, n, "extensive");
+                else if (mpShare < 0.15 && consc == "extensive") TryLaw(g, n, "service");
+                else if (mpShare < 0.06 && consc == "service" && Q.WarsOf(g, n.Tag).Any(w => w.Total)) TryLaw(g, n, "total_mob");
             }
             else if (n.Pp > 150)
             {
@@ -114,8 +145,8 @@ namespace IronFront.Core.Sim
             }
             Cache.TouchUnits(g);
             var cpi = Economy.Cpi(g);
-            while (deficit > 0 && n.Navy[(int)ShipType.CR] > 2) { n.Navy[(int)ShipType.CR]--; deficit -= UnitData.Ships[ShipType.CR].Upkeep * cpi; }
-            while (deficit > 0 && n.Navy[(int)ShipType.BB] > 2 && !n.Major) { n.Navy[(int)ShipType.BB]--; deficit -= UnitData.Ships[ShipType.BB].Upkeep * cpi; }
+            while (deficit > 0 && n.Navy[(int)ShipType.CR] > 2) { Naval.RemoveShips(g, n.Tag, ShipType.CR, 1); deficit -= UnitData.Ships[ShipType.CR].Upkeep * cpi; }
+            while (deficit > 0 && n.Navy[(int)ShipType.BB] > 2 && !n.Major) { Naval.RemoveShips(g, n.Tag, ShipType.BB, 1); deficit -= UnitData.Ships[ShipType.BB].Upkeep * cpi; }
             if (deficit > 0) n.Production.RemoveAll(p => p.Kind == "bb" && p.Days > 180);
             // pay down debt when flush
         }
@@ -273,12 +304,17 @@ namespace IronFront.Core.Sim
                     for (int k = 0; k < 3; k++) Economy.QueueBuild(g, n.Tag, "sub");
             }
             // air
-            if (n.HasTech("fighters"))
-            {
-                int div = units.Count;
-                if (n.Air[0] + n.Production.Count(p => p.Kind == "ftr") < div * 0.3) Economy.QueueBuild(g, n.Tag, "ftr");
-                if (n.HasTech("bombers") && n.Air[1] + n.Production.Count(p => p.Kind == "bmb") < div * 0.12) Economy.QueueBuild(g, n.Tag, "bmb");
-            }
+            int divs = units.Count;
+            int Wings(AirType t, string k) => n.Air[(int)t] + n.Production.Count(p => p.Kind == k);
+            if (n.HasTech("fighters") && Wings(AirType.FTR, "ftr") < divs * 0.3) Economy.QueueBuild(g, n.Tag, "ftr");
+            if (n.HasTech("bombers") && Wings(AirType.BMB, "bmb") < divs * 0.12) Economy.QueueBuild(g, n.Tag, "bmb");
+            if (n.HasTech("aerial_recon") && Wings(AirType.RCN, "rcn") < Math.Max(1, divs / 25)) Economy.QueueBuild(g, n.Tag, "rcn");
+            if (n.HasTech("seaplanes") && n.Major && n.Navy[(int)ShipType.BB] > 3 && Wings(AirType.NAV, "nav") < 2) Economy.QueueBuild(g, n.Tag, "nav");
+            if (n.HasTech("air_transport") && war && Wings(AirType.TRN, "trn") < 1) Economy.QueueBuild(g, n.Tag, "trn");
+            // troopships for an empire or an island power
+            bool overseas = Q.Owned(g, n.Tag).Any(p => p.Controller == n.Tag && !p.Cores.Contains(n.Tag)) || g.Provinces[Math.Max(1, n.Capital)].Coastal;
+            int tr = n.Navy[(int)ShipType.TR] + n.Production.Count(p => p.Kind == "tr");
+            if (overseas && n.Major && tr < Math.Min(30, 4 + divs / 6) && n.Treasury > Economy.BuildCost(g, n.Tag, "tr") * 5) Economy.QueueBuild(g, n.Tag, "tr");
         }
 
         static void Construction(GameState g, Nation n, double reserve)
@@ -336,23 +372,6 @@ namespace IronFront.Core.Sim
             }
         }
 
-        /// <summary>Majors keep spy networks in their rivals; everybody spies on enemies at war.</summary>
-        static void Spies(GameState g, Nation n)
-        {
-            if (g.Turn % 2 != 0) return;
-            var enemies = Q.EnemiesOf(g, n.Tag);
-            var want = new Dictionary<string, int>();
-            foreach (var e in enemies) want[e] = g.Nations[e].Major ? 3 : 2;
-            if (n.Major)
-                foreach (var o in g.Nations.Values.Where(o => o.Alive && o.Tag != n.Tag && o.Major))
-                {
-                    double rel = Relations.Get(g, n.Tag, o.Tag);
-                    if (rel < -20 && !want.ContainsKey(o.Tag)) want[o.Tag] = rel < -50 ? 2 : 1;
-                }
-            foreach (var t in n.IntelBudget.Keys.ToList()) if (!want.ContainsKey(t)) Intel.SetBudget(g, n.Tag, t, 0);
-            foreach (var kv in want) if (Intel.BudgetLevel(g, n, kv.Key) != kv.Value) Intel.SetBudget(g, n.Tag, kv.Key, kv.Value);
-        }
-
         // ------------------------------------------------------------------ diplomacy
 
         static double StrengthOfSide(GameState g, IEnumerable<string> tags) =>
@@ -382,16 +401,7 @@ namespace IronFront.Core.Sim
         static void Diplomacy_(GameState g, Nation n)
         {
             bool war = Q.IsAtWar(g, n.Tag);
-            if (n.Pp > 90 && Rand.Next(g) < 0.3)
-            {
-                var friends = g.Nations.Values.Where(o => o.Alive && o.Tag != n.Tag && Relations.Get(g, n.Tag, o.Tag) > 10 && Relations.Get(g, n.Tag, o.Tag) < 70).ToList();
-                if (friends.Count > 0)
-                {
-                    var f = Rand.Pick(g, friends);
-                    if (Diplomacy.Check(g, n.Tag, f.Tag, DiploAction.Improve) == null) Diplomacy.Do(g, n.Tag, f.Tag, DiploAction.Improve);
-                }
-            }
-            if (war) return;
+            if (war || Negotiation.DirectsForeignPolicy(n)) return;
             int y = g.Date.Y;
             bool radical = n.Gov == Gov.Fascist || n.Gov == Gov.Communist;
             if (y < 1901 || n.WarSupport < 40) return;
@@ -424,72 +434,35 @@ namespace IronFront.Core.Sim
 
         // ------------------------------------------------------------------ peace
 
+        /// <summary>
+        /// Computer-only wars end on the historical pattern (a clear winner dictates terms; a stalemate ends in a white
+        /// peace), signed as treaties. Wars involving the player end only through proposals (see Negotiation).
+        /// </summary>
         public static void Peace(GameState g)
         {
             int now = g.Now;
             foreach (var war in g.Wars.ToList())
             {
                 if (!g.Wars.Contains(war)) continue;
-                int months = now - war.Started;
-                double score = Diplomacy.WarScore(g, war);
-                string aLead = Diplomacy.SideLeader(g, war, 'A'), dLead = Diplomacy.SideLeader(g, war, 'D');
-                char playerSide = Q.SideOf(war, g.Player);
-                if (playerSide != '\0')
-                {
-                    bool playerIsLeader = (playerSide == 'A' ? aLead : dLead) == g.Player;
-                    if (!playerIsLeader) continue;
-                    string key = "peace_offer:" + war.Id;
-                    if (war.Total || (g.Flags.TryGetValue(key, out var last) ? last : -99) > now - 12 || months < 6) continue;
-                    double pScore = playerSide == 'A' ? score : -score;
-                    if (pScore >= 45)
-                    {
-                        string loser = playerSide == 'A' ? dLead : aLead;
-                        var terms = Diplomacy.DefaultCapitulationTerms(g, war, loser);
-                        foreach (var r in terms.Reparations) { r.Share = 0.1; r.Months = 36; }
-                        g.Flags[key] = now;
-                        g.Pending.Add(new Pending
-                        {
-                            Id = g.NextPendingId++, Kind = PendingKind.PeaceOffer, Title = "Peace Offer", WarId = war.Id, Terms = terms,
-                            Desc = $"{g.Nations[loser].Name} sues for peace in the {war.Name}. They offer to cede the territory we hold that we claim, free subject peoples, and pay reparations.",
-                            Options = { new PendingOption { Label = "Accept their surrender" }, new PendingOption { Label = "Fight on to total victory" } },
-                        });
-                    }
-                    else if (pScore <= -55 && months >= 12)
-                    {
-                        string winner = playerSide == 'A' ? dLead : aLead;
-                        var terms = Diplomacy.DefaultCapitulationTerms(g, war, g.Player);
-                        g.Flags[key] = now;
-                        g.Pending.Add(new Pending
-                        {
-                            Id = g.NextPendingId++, Kind = PendingKind.PeaceOffer, Title = "Terms Demanded", WarId = war.Id, Terms = terms,
-                            Desc = $"{g.Nations[winner].Name} demands our surrender in the {war.Name}: we must cede the territory they occupy that they claim, free subject peoples and pay reparations. Refusing means the war goes on.",
-                            Options = { new PendingOption { Label = "Accept their terms" }, new PendingOption { Label = "Never!" } },
-                        });
-                    }
-                    else if (months >= 36 && Math.Abs(pScore) < 15 && g.Nations[playerSide == 'A' ? dLead : aLead].WarExhaustion > 30)
-                    {
-                        g.Flags[key] = now;
-                        g.Pending.Add(new Pending
-                        {
-                            Id = g.NextPendingId++, Kind = PendingKind.PeaceOffer, Title = "White Peace Offered", WarId = war.Id, Terms = new PeaceTerms(),
-                            Desc = $"Exhausted by the {war.Name}, the enemy proposes a return to the status quo.",
-                            Options = { new PendingOption { Label = "Accept white peace" }, new PendingOption { Label = "Continue the war" } },
-                        });
-                    }
-                    continue;
-                }
+                if (Q.SideOf(war, g.Player) != '\0') continue;
                 if (war.Total) continue;
                 if (war.Goal != null && war.Goal.EventOnWin != null && war.Goal.Provinces.All(p => war.Attackers.Contains(g.Provinces[p].Controller))) continue;
+                int months = now - war.Started;
                 if (months < 10) continue;
-                string loserLead = score > 0 ? dLead : aLead;
+                double score = Diplomacy.WarScore(g, war);
+                string aLead = Diplomacy.SideLeader(g, war, 'A'), dLead = Diplomacy.SideLeader(g, war, 'D');
+                string loserLead = score > 0 ? dLead : aLead, winnerLead = score > 0 ? aLead : dLead;
                 double loserWe = g.Nations.TryGetValue(loserLead, out var ln) ? ln.WarExhaustion : 0;
                 if (Math.Abs(score) >= 45 || (months >= 18 && Math.Abs(score) >= 25 && loserWe >= 15))
                 {
-                    var terms = Diplomacy.DefaultCapitulationTerms(g, war, loserLead);
-                    foreach (var r in terms.Reparations) { r.Share = 0.1; r.Months = 36; }
-                    if (Diplomacy.AiAcceptsPeace(g, war, terms, score > 0) || months > 36 || loserWe >= 25) Diplomacy.EndWar(g, war, terms, "peace");
+                    var items = new List<DealItem> { new DealItem { Kind = DealKind.WhitePeace, Giver = loserLead, Receiver = winnerLead } };
+                    items.AddRange(Negotiation.Demands(g, war, loserLead, winnerLead, harsh: false));
+                    var p = new Proposal { From = loserLead, To = winnerLead, Type = ProposalType.Peace, Items = items };
+                    p.Items = p.Items.Where(i => Negotiation.CheckItem(g, p, i) == null).ToList();
+                    if (Negotiation.Evaluate(g, p, loserLead).Accept || months > 36 || loserWe >= 25) Negotiation.Sign(g, p);
                 }
-                else if ((months >= 24 && Math.Abs(score) < 25) || months >= 48) Diplomacy.WhitePeace(g, war);
+                else if ((months >= 24 && Math.Abs(score) < 25) || months >= 48)
+                    Negotiation.Sign(g, new Proposal { From = dLead, To = aLead, Type = ProposalType.Peace, Items = { new DealItem { Kind = DealKind.WhitePeace, Giver = dLead, Receiver = aLead } } });
             }
         }
 
@@ -598,6 +571,8 @@ namespace IronFront.Core.Sim
                     var here = Q.UnitsIn(g, f).Where(u => u.Owner == tag && u.Transit == null && u.Path.Count == 0 && u.Battle == 0 && !double.IsInfinity(StepDays(g, u, f, tgt))).ToList();
                     bool exposed = Links(g, f).Any(x => x != tgt && Q.HostileUnitsIn(g, tag, x).Count > 0);
                     if (exposed) here = here.OrderBy(u => u.Str).Skip(1).ToList();
+                    // never strip the capital bare
+                    if (f == n.Capital) here = here.OrderBy(u => u.Str).Skip(Math.Max(1, Q.UnitsIn(g, f).Count(u => u.Owner == tag) / 2)).ToList();
                     avail.AddRange(here);
                 }
                 if (avail.Count == 0) continue;

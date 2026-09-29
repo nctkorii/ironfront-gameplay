@@ -22,6 +22,45 @@ namespace IronFront.Tools
             if (cmd == "geo") return GeoBuild();
             if (cmd == "webtest") return WebTest.Run(Root);
             if (cmd == "webmodels") return WebModels.Build(Root);
+            if (cmd == "seadebug")
+            {
+                var map = LoadMap();
+                var grid = SeaGrid.FromMap(map);
+                for (int k = 1; k + 1 < args.Length; k += 2)
+                {
+                    double lat = double.Parse(args[k], System.Globalization.CultureInfo.InvariantCulture), lon = double.Parse(args[k + 1], System.Globalization.CultureInfo.InvariantCulture);
+                    Projection.Project(lon, lat, out double x, out double y);
+                    int c0 = grid.CellAt(x, y);
+                    Console.WriteLine($"around {lat},{lon} (cell {grid.X(c0)},{grid.Y(c0)}):");
+                    for (int dy = -7; dy <= 7; dy++)
+                    {
+                        var sb = new System.Text.StringBuilder("  ");
+                        for (int dx = -12; dx <= 12; dx++)
+                        {
+                            int cy = grid.Y(c0) + dy, cx = (grid.X(c0) + dx + grid.W) % grid.W;
+                            if (cy < 0 || cy >= grid.H) { sb.Append(' '); continue; }
+                            int c = cy * grid.W + cx;
+                            char ch = grid.Pass[c] != 0 ? (grid.Water[c] != 0 ? 'S' : 'C') : grid.Water[c] != 0 ? '~' : '#';
+                            if (dx == 0 && dy == 0) ch = ch == '#' ? 'X' : '@';
+                            sb.Append(ch);
+                        }
+                        Console.WriteLine(sb.ToString());
+                    }
+                }
+                if (args.Length >= 5)
+                {
+                    SeaLanes.Init(grid);
+                    var gs = new GameState { Date = new GameDate(1915, 1), Provinces = new Province[1], Nations = new System.Collections.Generic.Dictionary<string, Nation>() };
+                    double la = double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), lo = double.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture);
+                    double lb = double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture), lob = double.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture);
+                    Projection.Project(lo, la, out double ax, out double ay);
+                    Projection.Project(lob, lb, out double bx, out double by);
+                    int ca = grid.NearestWater(ax, ay, 4), cb = grid.NearestWater(bx, by, 4);
+                    var course = SeaLanes.Course(gs, null, ca, cb);
+                    Console.WriteLine($"course {grid.X(ca)},{grid.Y(ca)} -> {grid.X(cb)},{grid.Y(cb)}: {(course == null ? "none" : Math.Round(SeaLanes.Length(course)) + " km, " + course.Length / 2 + " points")}");
+                }
+                return 0;
+            }
             if (cmd == "webmap")
             {
                 // bake the world map for the web game (the browser never runs the generator)
@@ -34,6 +73,12 @@ namespace IronFront.Tools
                 psw.Restart();
                 WebExport.Routes = RouteBaker.Bake(map);
                 Console.WriteLine($"  surveyed {WebExport.Routes.Count} road routes in {psw.ElapsedMilliseconds} ms ({WebExport.Routes.Average(r => r.pts.Length / 2.0):0.0} points each)");
+                psw.Restart();
+                WebExport.Sea = SeaGrid.FromMap(map);
+                Console.WriteLine($"  {WebExport.Sea.Describe()} ({psw.ElapsedMilliseconds} ms)");
+                WebExport.RiverCrossings = RiverCross.Find(map, WebExport.Rivers, WebExport.Routes);
+                Console.WriteLine($"  {WebExport.RiverCrossings.Count} road links cross a major river");
+                SeaCheck(map, WebExport.Sea);
                 {
                     // preview of the paint with simple hill shading (tools/out/paint.png)
                     int HW = map.HeightW, HH = map.HeightH;
@@ -98,6 +143,34 @@ namespace IronFront.Tools
             return 0;
         }
 
+        /// <summary>Sea lanes and river crossings for the native simulation (the web build loads them from the baked metadata).</summary>
+        static void PrepareGeo(MapData map)
+        {
+            SeaLanes.Init(SeaGrid.FromMap(map));
+            var rivers = WorldRivers.Load(Path.Combine(Root, "tools/data/raw/ne_10m_rivers_lake_centerlines.geojson"));
+            Roads.RiverPairs = new System.Collections.Generic.HashSet<int>(RiverCross.Find(map, rivers, RiverCross.SeatLinks(map)).Select(p => MapData.PairKey(p.a, p.b)));
+        }
+
+        /// <summary>Sailing distances on some historical routes (the canals and straits must be open).</summary>
+        static void SeaCheck(MapData map, SeaGrid grid)
+        {
+            SeaLanes.Init(grid);
+            var g = new GameState { Date = new GameDate(1915, 1), Provinces = new Province[map.Provinces.Length], Nations = new System.Collections.Generic.Dictionary<string, Nation>() };
+            var defs = ProvinceData.All;
+            g.Provinces[0] = new Province { Name = "", Owner = "", Controller = "" };
+            for (int i = 1; i < map.Provinces.Length; i++) g.Provinces[i] = new Province { Id = i, Name = defs[i - 1].Name, Owner = defs[i - 1].Owner, Controller = defs[i - 1].Owner };
+            Setup.AttachGeometry(g, map);
+            int P(string n) => Array.FindIndex(g.Provinces, p => p != null && p.Name == n);
+            foreach (var (a, b) in new[] { ("London", "Bombay"), ("Hamburg", "Dar es Salaam"), ("New York", "San Francisco"), ("Kiel", "Königsberg"), ("Constantinople", "Odessa"), ("Marseille", "Algiers"), ("Tokyo", "Port Arthur"), ("London", "Sydney"), ("St. Petersburg", "Vladivostok"), ("Hamburg", "Königsberg"), ("Marseille", "Bombay"), ("Odessa", "Marseille"), ("Liverpool", "New York") })
+            {
+                int pa = P(a), pb = P(b);
+                if (pa <= 0 || pb <= 0) { Console.WriteLine($"  sea check: {a} or {b} not found"); continue; }
+                var sw = Stopwatch.StartNew();
+                double km = Military.SeaKm(g, pa, pb);
+                Console.WriteLine($"  sea lane {a} → {b}: {(km < 0 ? "none" : Math.Round(km) + " km")} ({sw.ElapsedMilliseconds} ms)");
+            }
+        }
+
         static MapData LoadMap()
         {
             if (File.Exists(ElevationFile) && MapGenerator.Elevation == null) MapGenerator.Elevation = WorldElevation.Load(File.ReadAllBytes(ElevationFile));
@@ -131,14 +204,17 @@ namespace IronFront.Tools
             int endYear = args.Length > 1 ? int.Parse(args[1]) : 1946;
             string player = args.Length > 2 ? args[2] : null;
             var map = LoadMap();
+            PrepareGeo(map);
             var sw = Stopwatch.StartNew();
             var g = Setup.NewGame(map, player);
             Console.WriteLine($"setup {sw.ElapsedMilliseconds} ms, {g.Roads.Count} road links ({g.Roads.Count(e => e.Rail > 0)} railway), {g.Units.Count} divisions");
             Report(g);
             sw.Restart();
             int lastYear = 1900, turns = 0;
+            bool verbose = Environment.GetEnvironmentVariable("SIM_VERBOSE") == "1";
             GameLog.Added += (gs, e) =>
             {
+                if (verbose && (e.Kind == LogKind.Battle || e.Kind == LogKind.War || e.Kind == LogKind.Good || e.Kind == LogKind.Bad)) { Console.WriteLine($"   {Fmt.Date(e.Date.Y, e.Date.M)}  {e.Text}"); return; }
                 if (e.Kind == LogKind.Event || e.Kind == LogKind.Diplo || e.Text.Contains("declares war") || e.Text.Contains("capitulat") || e.Text.Contains("peace") || e.Text.Contains("annexed") || e.Text.Contains("independence"))
                     Console.WriteLine($"   {Fmt.Date(e.Date.Y, e.Date.M)}  {e.Text}");
             };
@@ -152,6 +228,10 @@ namespace IronFront.Tools
                 worst = Math.Max(worst, sw.ElapsedMilliseconds - t0);
                 turns++;
                 g.Pending.RemoveAll(p => p.Kind == PendingKind.Notice);
+                // SIM_TRACE=TRA,ORA: a line a month on each nation's morale, losses and occupation
+                foreach (var tt in (Environment.GetEnvironmentVariable("SIM_TRACE") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    if (g.Nations.TryGetValue(tt, out var tn) && tn.Alive)
+                        Console.WriteLine($"   {Fmt.Date(g.Date.Y, g.Date.M)}  [{tt}] war support {tn.WarSupport:0} (target {tn.Last.WarSupportTarget:0}) · stability {tn.Stability:0} (target {tn.Last.StabilityTarget:0}) · exhaustion {tn.WarExhaustion:0} · occupied {Negotiation.OccupiedShare(g, tt):P0} · divisions {g.Units.Values.Count(u => u.Owner == tt)}{UnitStats(g, tt)}");
                 if (g.Date.Y != lastYear && (g.Date.Y % 2 == 0 || g.Date.Y >= 1914 && g.Date.Y <= 1919))
                 {
                     lastYear = g.Date.Y;
@@ -169,6 +249,16 @@ namespace IronFront.Tools
             Console.WriteLine($"{turns} turns in {sw.ElapsedMilliseconds} ms (worst turn {worst} ms). {g.GameOverReason}");
             Report(g);
             return 0;
+        }
+
+        static string UnitStats(GameState g, string tag)
+        {
+            var us = g.Units.Values.Where(u => u.Owner == tag).ToList();
+            if (us.Count == 0) return "";
+            int starving = us.Count(u => u.Supply < 0.3), abroad = us.Count(u => g.Provinces[u.Prov].Owner != tag);
+            double pp = g.Nations[tag].Last.Pp, prod = g.Nations[tag].Production.Count;
+            var nn = g.Nations[tag];
+            return $" · str {us.Average(u => u.Str):0} · org {us.Average(u => u.Org):0} · supply {us.Average(u => u.Supply) * 100:0}% ({starving} starving) · abroad {abroad} · queue {prod} · manpower {nn.Manpower / 1000:0}k · treasury {nn.Treasury / 1e6:0}M · build: {Economy.CanBuild(g, tag, "inf") ?? "ok"} · {nn.Law(LawCategory.Conscription)} (pp {nn.Pp:0}; service: {Politics.CanChangeLaw(g, tag, "service") ?? "ok"}) · price {nn.PriceLevel:0.00}";
         }
 
         static int ArtPreview(string[] args)

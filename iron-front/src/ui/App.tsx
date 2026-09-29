@@ -3,7 +3,10 @@ import { useStore } from '../app/store';
 import { boot } from '../app/controller';
 import { Loading, MainMenu, NationSelect } from './Menu';
 import { Feed, GameOver, HoverPreview, MapModes, SideNav, Toasts, TooltipLayer, TopBar } from './Hud';
-import { ProvincePanel, UnitsPanel } from './ProvincePanel';
+import { ProvincePanel } from './ProvincePanel';
+import { ArmyPanel } from './ArmyPanel';
+import { FleetPanel, WingPanel } from './NavalAirPanels';
+import { ContextMenuView, TransferDialog } from './Popups';
 import { Panels } from './Panels';
 import { EventModal } from './EventModal';
 
@@ -32,8 +35,12 @@ export function App() {
           <Panels />
           <div class="selection-dock">
             <ProvincePanel />
-            <UnitsPanel />
+            {s.ui.selectedUnits.length > 0 && <ArmyPanel />}
+            <FleetPanel />
+            <WingPanel />
           </div>
+          <ContextMenuView />
+          <TransferDialog />
           <Feed />
           <MapModes />
           <EventModal />

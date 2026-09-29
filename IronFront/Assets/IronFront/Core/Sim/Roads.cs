@@ -16,6 +16,9 @@ namespace IronFront.Core.Sim
     {
         // ---- network construction ---------------------------------------------------------------
 
+        /// <summary>Province pairs whose link crosses a major river (from the map baker), key = MapData.PairKey.</summary>
+        public static HashSet<int> RiverPairs = new HashSet<int>();
+
         public static void BuildIndex(GameState g)
         {
             g.RoadIndex = new Dictionary<int, int>();
@@ -25,6 +28,7 @@ namespace IronFront.Core.Sim
             {
                 var e = g.Roads[i];
                 g.RoadIndex[MapData.PairKey(e.A, e.B)] = i;
+                e.River = RiverPairs.Contains(MapData.PairKey(e.A, e.B));
                 g.RoadsOf[e.A].Add(i);
                 g.RoadsOf[e.B].Add(i);
             }
@@ -233,24 +237,34 @@ namespace IronFront.Core.Sim
         {
             var d = UnitData.Land[u.Type];
             double s = d.Speed * (1 + ModsCalc.Get(g, u.Owner).Speed);
+            // the weather at either end of the link (the worse counts); starved columns crawl
+            var wa = (Wx)g.Provinces[e.A].Wx;
+            var wb = (Wx)g.Provinces[e.B].Wx;
+            bool paved = mode == 'r' || e.Road >= RoadLevel.Road;
+            double wx = Math.Min(Weather.Move(wa, paved), Weather.Move(wb, paved));
+            double sup = 0.75 + 0.25 * Math.Max(0, Math.Min(1, u.Supply));
             switch (mode)
             {
-                case 'r': return RailKmPerDay;
-                case 'f': return FerryKmPerDay;
-                case 'o': return s * (d.Motor ? 0.35 : 0.5) / e.Rough;
+                case 'r': return RailKmPerDay * (wa == Wx.Blizzard || wb == Wx.Blizzard ? 0.7 : 1);
+                case 'f': return FerryKmPerDay * Math.Min(Weather.Sea(wa), Weather.Sea(wb));
+                case 'o': return s * (d.Motor ? 0.35 : 0.5) / e.Rough * wx * sup;
                 default:
                     switch (e.Road)
                     {
-                        case RoadLevel.Track: return s * (d.Motor ? 0.55 : 0.75) / Math.Sqrt(e.Rough);
-                        case RoadLevel.Road: return s * (d.Motor ? 1.2 : 1.0) / Math.Pow(e.Rough, 0.25);
-                        default: return s * (d.Motor ? 1.8 : 1.1);
+                        case RoadLevel.Track: return s * (d.Motor ? 0.55 : 0.75) / Math.Sqrt(e.Rough) * wx * sup;
+                        case RoadLevel.Road: return s * (d.Motor ? 1.2 : 1.0) / Math.Pow(e.Rough, 0.25) * wx * sup;
+                        default: return s * (d.Motor ? 1.8 : 1.1) * wx * sup;
                     }
             }
         }
 
+        /// <summary>Crossing a major river: bridges on the roads, fords and pontoons elsewhere.</summary>
+        public static double RiverDays(RoadEdge e, char mode) => !e.River || mode == 'r' || mode == 'f' ? 0 : e.Road >= RoadLevel.Road ? 0.1 : 0.6;
+
         public static double EdgeDays(GameState g, Unit u, RoadEdge e, char mode, double kmDone = 0)
         {
             double extra = mode == 'r' && kmDone <= 0 ? RailLoadDays : mode == 'f' && kmDone <= 0 ? FerryLoadDays : 0;
+            if (kmDone <= 0) extra += RiverDays(e, mode);
             return extra + Math.Max(0, e.Km - kmDone) / Math.Max(1, Speed(g, u, e, mode));
         }
 

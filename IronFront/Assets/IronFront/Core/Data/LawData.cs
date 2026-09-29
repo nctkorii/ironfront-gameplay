@@ -36,7 +36,7 @@ namespace IronFront.Core.Data
         {
             new LawDef { Id = "volunteer", Cat = LawCategory.Conscription, Name = "Volunteer Army", Desc = "A small professional force. Soldiers must be paid well.", Conscription = 0.015, Effects = new Mods { Industry = 0.05 }, Cost = 50 },
             new LawDef { Id = "limited", Cat = LawCategory.Conscription, Name = "Limited Conscription", Desc = "Short service for some young men.", Conscription = 0.03, Cost = 50 },
-            new LawDef { Id = "extensive", Cat = LawCategory.Conscription, Name = "Extensive Conscription", Desc = "Every able young man serves.", Conscription = 0.05, Effects = new Mods { Industry = -0.05, Gdp = -0.01 }, Req = Ws(40), Cost = 75 },
+            new LawDef { Id = "extensive", Cat = LawCategory.Conscription, Name = "Extensive Conscription", Desc = "Every able young man serves.", Conscription = 0.05, Effects = new Mods { Industry = -0.05, Gdp = -0.01 }, Cost = 75 },
             new LawDef { Id = "service", Cat = LawCategory.Conscription, Name = "Service by Requirement", Desc = "Older cohorts and reservists called up.", Conscription = 0.08, Effects = new Mods { Industry = -0.1, Gdp = -0.03 }, Req = Ws(60), Cost = 100 },
             new LawDef { Id = "total_mob", Cat = LawCategory.Conscription, Name = "Total Mobilisation", Desc = "The whole nation in arms.", Conscription = 0.12, Effects = new Mods { Industry = -0.2, Stability = -10, Gdp = -0.08 }, Cost = 125,
                 Req = (n, atWar) => atWar && n.WarSupport >= 70 ? null : "Needs war and 70% war support" },

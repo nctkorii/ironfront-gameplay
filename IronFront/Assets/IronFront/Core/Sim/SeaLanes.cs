@@ -142,8 +142,9 @@ namespace IronFront.Core.Sim
                         int ni = ny * W + nx;
                         if (ni != t && !Passable(ni, mask)) continue;
                         // no cutting diagonally between two land cells
-                        if (dx != 0 && dy != 0)
+                        if (dx != 0 && dy != 0 && Grid.Pass[cur] == 0 && Grid.Pass[ni] == 0)
                         {
+                            // (narrow straits and canals may be entered diagonally)
                             int a = cy * W + nx, b = ny * W + cx;
                             if (!Passable(a, mask) && !Passable(b, mask)) continue;
                         }

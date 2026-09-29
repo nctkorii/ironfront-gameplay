@@ -32,6 +32,10 @@ namespace IronFront.Core.Data
         public double Cost, Upkeep, Power, Raid, Crew;
         public int Months;
         public double OilPeace, OilWar;
+        /// <summary>Cruising speed, km a day (the slowest ship sets a fleet's pace).</summary>
+        public double Speed;
+        /// <summary>Port level needed to build the class (battleships and carriers need a naval base).</summary>
+        public int Yard;
     }
 
     public sealed class AirDef
@@ -41,6 +45,8 @@ namespace IronFront.Core.Data
         public double Cost, Upkeep, Power, Aircraft, Crew;
         public int Months;
         public double OilPeace, OilWar;
+        /// <summary>Combat radius in km before the range technologies (see <see cref="Sim.Air.Range"/>).</summary>
+        public double Range;
     }
 
     public static class UnitData
@@ -78,16 +84,20 @@ namespace IronFront.Core.Data
 
         public static readonly Dictionary<ShipType, ShipDef> Ships = new Dictionary<ShipType, ShipDef>
         {
-            [ShipType.BB] = new ShipDef { Type = ShipType.BB, Id = "bb", Name = "Battleship", Cost = 5_000_000, Upkeep = 100_000, Power = 10, Raid = 0, Crew = 750, Months = 24, OilPeace = 5_000, OilWar = 15_000, Desc = "Capital ships decide who rules the waves — and who gets blockaded." },
-            [ShipType.CR] = new ShipDef { Type = ShipType.CR, Id = "cr", Name = "Cruiser", Cost = 1_800_000, Upkeep = 35_000, Power = 3, Raid = 1, Crew = 450, Months = 12, OilPeace = 2_000, OilWar = 6_000, Desc = "Escorts convoys, hunts raiders and protects troop transports." },
-            [ShipType.SUB] = new ShipDef { Type = ShipType.SUB, Id = "sub", Name = "Submarine", Cost = 350_000, Upkeep = 7_000, Power = 0.5, Raid = 3, Crew = 35, Months = 8, OilPeace = 250, OilWar = 900, Tech = "submarines", Desc = "Strangles enemy trade. Does little against battle fleets." },
-            [ShipType.CV] = new ShipDef { Type = ShipType.CV, Id = "cv", Name = "Aircraft Carrier", Cost = 14_000_000, Upkeep = 170_000, Power = 14, Raid = 1, Crew = 2_000, Months = 30, OilPeace = 8_000, OilWar = 24_000, Tech = "naval_aviation", Desc = "Projects air power across the oceans." },
+            [ShipType.BB] = new ShipDef { Type = ShipType.BB, Id = "bb", Name = "Battleship", Cost = 5_000_000, Upkeep = 100_000, Power = 10, Raid = 0, Crew = 750, Months = 24, OilPeace = 5_000, OilWar = 15_000, Speed = 700, Yard = 2, Desc = "Capital ships decide who rules the waves — and who gets blockaded. Built only at a naval base." },
+            [ShipType.CR] = new ShipDef { Type = ShipType.CR, Id = "cr", Name = "Cruiser", Cost = 1_800_000, Upkeep = 35_000, Power = 3, Raid = 1, Crew = 450, Months = 12, OilPeace = 2_000, OilWar = 6_000, Speed = 850, Yard = 1, Desc = "Escorts convoys, hunts raiders and protects troop transports." },
+            [ShipType.SUB] = new ShipDef { Type = ShipType.SUB, Id = "sub", Name = "Submarine", Cost = 350_000, Upkeep = 7_000, Power = 0.5, Raid = 3, Crew = 35, Months = 8, OilPeace = 250, OilWar = 900, Speed = 450, Yard = 1, Tech = "submarines", Desc = "Strangles enemy trade. Does little against battle fleets." },
+            [ShipType.CV] = new ShipDef { Type = ShipType.CV, Id = "cv", Name = "Aircraft Carrier", Cost = 14_000_000, Upkeep = 170_000, Power = 14, Raid = 1, Crew = 2_000, Months = 30, OilPeace = 8_000, OilWar = 24_000, Speed = 750, Yard = 3, Tech = "naval_aviation", Desc = "Projects air power across the oceans. Built only at a major naval base." },
+            [ShipType.TR] = new ShipDef { Type = ShipType.TR, Id = "tr", Name = "Troopship Flotilla", Cost = 600_000, Upkeep = 8_000, Power = 0, Raid = 0, Crew = 300, Months = 6, OilPeace = 300, OilWar = 900, Speed = 400, Yard = 1, Desc = "Liners and freighters taken up for trooping: each flotilla carries one division across the sea." },
         };
 
         public static readonly Dictionary<AirType, AirDef> Air = new Dictionary<AirType, AirDef>
         {
-            [AirType.FTR] = new AirDef { Type = AirType.FTR, Id = "ftr", Name = "Fighter Wing", Cost = 500_000, Upkeep = 30_000, Power = 1, Aircraft = 50, Crew = 400, Months = 3, OilPeace = 1_000, OilWar = 3_000, Tech = "fighters", Desc = "Fifty fighters. Air superiority boosts every battle your armies fight." },
-            [AirType.BMB] = new AirDef { Type = AirType.BMB, Id = "bmb", Name = "Bomber Wing", Cost = 900_000, Upkeep = 50_000, Power = 1.5, Aircraft = 25, Crew = 500, Months = 4, OilPeace = 1_500, OilWar = 5_000, Tech = "bombers", Desc = "Twenty-five bombers. Add weight to air superiority and bomb enemy industry." },
+            [AirType.FTR] = new AirDef { Type = AirType.FTR, Id = "ftr", Name = "Fighter Wing", Cost = 500_000, Upkeep = 30_000, Power = 1, Aircraft = 50, Crew = 400, Months = 3, OilPeace = 1_000, OilWar = 3_000, Range = 250, Tech = "fighters", Desc = "Fifty fighters: win the sky over the front, escort bombers, intercept raids." },
+            [AirType.BMB] = new AirDef { Type = AirType.BMB, Id = "bmb", Name = "Bomber Wing", Cost = 900_000, Upkeep = 50_000, Power = 1.5, Aircraft = 25, Crew = 500, Months = 4, OilPeace = 1_500, OilWar = 5_000, Range = 450, Tech = "bombers", Desc = "Twenty-five bombers: bomb industry and railways, or support the troops in battle." },
+            [AirType.RCN] = new AirDef { Type = AirType.RCN, Id = "rcn", Name = "Reconnaissance Wing", Cost = 300_000, Upkeep = 18_000, Power = 0.2, Aircraft = 24, Crew = 150, Months = 2, OilPeace = 400, OilWar = 1_200, Range = 350, Tech = "aerial_recon", Desc = "Two dozen observation aircraft with cameras: survey enemy cities, bases and troop concentrations in full detail." },
+            [AirType.NAV] = new AirDef { Type = AirType.NAV, Id = "nav", Name = "Maritime Patrol Wing", Cost = 700_000, Upkeep = 40_000, Power = 0.8, Aircraft = 18, Crew = 300, Months = 4, OilPeace = 900, OilWar = 3_000, Range = 700, Tech = "seaplanes", Desc = "Flying boats and patrol bombers: find fleets and convoys at sea, and hunt submarines." },
+            [AirType.TRN] = new AirDef { Type = AirType.TRN, Id = "trn", Name = "Air Transport Wing", Cost = 600_000, Upkeep = 35_000, Power = 0, Aircraft = 30, Crew = 250, Months = 3, OilPeace = 800, OilWar = 2_500, Range = 800, Tech = "air_transport", Desc = "Transport aircraft: fly supplies to cut-off or distant troops." },
         };
 
         public static readonly Dictionary<char, double> TerrainDef = new Dictionary<char, double>
@@ -123,6 +133,12 @@ namespace IronFront.Core.Data
         public const int DevelopMonths = 18;
         public const double FortPerLevel = 8_000_000;
         public const int FortMonths = 12;
+        /// <summary>Harbours: quays, cranes, dry docks (level 2 = naval base, 3 = major naval base with building slips).</summary>
+        public const double PortPerLevel = 12_000_000;
+        public const int PortMonths = 18;
+        /// <summary>Airfields: a grass strip and hangars at level 1, concrete runways and workshops at 3.</summary>
+        public const double AirfieldPerLevel = 2_500_000;
+        public const int AirfieldMonths = 6;
 
         /// <summary>Cost per km by road level (index = RoadLevel) and for railways.</summary>
         public static readonly double[] RoadPerKm = { 0, 3_000, 10_000, 45_000 };

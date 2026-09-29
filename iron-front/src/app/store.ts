@@ -4,7 +4,29 @@ import type { MapData } from '../map/world';
 
 export type Screen = 'loading' | 'menu' | 'select' | 'game';
 export type MapMode = 'political' | 'diplomatic' | 'industry' | 'terrain' | 'government' | 'resources';
-export type Panel = null | 'politics' | 'laws' | 'government' | 'economy' | 'trade' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'roads' | 'battle' | 'settings' | 'help';
+export type Panel = null | 'politics' | 'laws' | 'government' | 'economy' | 'trade' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'roads' | 'battle' | 'settings' | 'help'
+  | 'spies' | 'council' | 'forces' | 'occupation' | 'bench';
+
+/** A clause being drafted in the negotiation screen. */
+export interface DraftItem {
+  kind: string;
+  giver: 'me' | 'them';
+  prov: number;
+  tag: Tag | null;
+  value: number;
+  months: number;
+  provs: number[];
+  text: string;
+  mutual: boolean;
+}
+
+/** A small menu at the cursor (orders for fleets and air wings, the merge choice). */
+export interface ContextMenu {
+  x: number;
+  y: number;
+  title: string;
+  items: { label: string; hint?: string; disabled?: string | null; run: () => void }[];
+}
 /** What the road network view shows. */
 export type RoadView = 'network' | 'people' | 'trade' | 'wealth' | 'military';
 
@@ -48,6 +70,17 @@ export interface UIState {
   clock: { speed: number; last: number };
   /** The battle open in the battle panel. */
   battle: BattleView | null;
+  /** Other things that can be selected on the map: a town (by province), a fleet, an air wing. */
+  selectedCity: number;
+  selectedFleet: number;
+  selectedWing: number;
+  /** The formation shown in the army panel, and how far down the chain it is opened (division, then brigade). */
+  armyFocus: { formation: number; division: number; brigade: number; battalion: number };
+  menu: ContextMenu | null;
+  /** Two corps standing together whose divisions the player is reorganising. */
+  transfer: { a: number; b: number; prov: number } | null;
+  /** The negotiation table: partner, the clauses on it, and a proposal under review. */
+  negotiation: { partner: Tag | null; items: DraftItem[]; review: number | null; type: string };
 }
 
 type Listener = () => void;
@@ -76,6 +109,13 @@ class Store {
     roads: { on: false, view: 'network', build: null, mode: 'route', curve: true, from: 0, to: 0, quote: null, draw: null },
     clock: { speed: 0, last: 2 },
     battle: null,
+    selectedCity: 0,
+    selectedFleet: 0,
+    selectedWing: 0,
+    armyFocus: { formation: 0, division: 0, brigade: -1, battalion: -1 },
+    menu: null,
+    transfer: null,
+    negotiation: { partner: null, items: [], review: null, type: 'Treaty' },
   };
   private subs = new Set<Listener>();
   private toastId = 1;
@@ -114,6 +154,8 @@ export function useStore() {
 // ---- small lookups over the view ----------------------------------------------------------------
 
 export const nation = (tag: Tag | null | undefined) => (tag ? store.v?.nations[tag] : undefined);
+export const formation = (id: number) => (id ? store.v?.formations?.find((f) => f.id === id) : undefined);
+export const leader = (id: string | null | undefined) => (id ? store.v?.leaders?.[id] ?? null : null);
 export const provName = (id: number) => store.cat?.provinces[id]?.name ?? `#${id}`;
 export const unitDef = (id: string) => store.cat?.units.find((u) => u.id === id);
 

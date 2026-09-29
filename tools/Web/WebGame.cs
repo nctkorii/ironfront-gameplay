@@ -13,7 +13,7 @@ namespace IronFront.Web
     /// Iron Front as the browser sees it: one C# GameState driven through JSON calls. The web UI reads "views"
     /// (plain JSON trees built here) and sends orders; every rule stays in the shared C# core.
     /// </summary>
-    public static class WebGame
+    public static partial class WebGame
     {
         static MapData _map;
         static GameState _g;
@@ -21,7 +21,10 @@ namespace IronFront.Web
 
         // ---- JSON helpers --------------------------------------------------------------------------
 
-        sealed class D : Dictionary<string, object> { }
+        sealed class D : Dictionary<string, object>
+        {
+            public D Also(Action<D> f) { f(this); return this; }
+        }
         static List<object> L<T>(IEnumerable<T> items, Func<T, object> f) => items.Select(f).ToList();
         static double R(double v, int d = 1) => Math.Round(v, d);
         static object Arg(Dictionary<string, object> a, string k) => a != null && a.TryGetValue(k, out var v) ? v : null;
@@ -113,6 +116,8 @@ namespace IronFront.Web
                     case "ledger": return Ok(Ledger());
                     case "roads": return Ok(RoadNetwork());
                 }
+                var more = Dispatch2(method, a);
+                if (more != null) return more;
                 return Fail("Unknown call: " + method);
             }
             catch (Exception e)
@@ -146,6 +151,9 @@ namespace IronFront.Web
                     MeanHeight = (float)Json.Num(p["meanHeight"]),
                 };
             }
+            if (meta.TryGetValue("sea", out var sea) && sea is Dictionary<string, object> seaObj) SeaLanes.Init(SeaGrid.Decode(seaObj));
+            if (meta.TryGetValue("riverCross", out var rc) && rc is List<object> rcl)
+                Roads.RiverPairs = new HashSet<int>(rcl.Select(o => { var l = (List<object>)o; return MapData.PairKey((int)Json.Num(l[0]), (int)Json.Num(l[1])); }));
             Setup.RegisterContent();
             return Catalog();
         }
@@ -187,7 +195,7 @@ namespace IronFront.Web
                 ["traits"] = LeaderData.TraitNames.ToDictionary(kv => kv.Key, kv => (object)kv.Value),
                 ["parties"] = LeaderData.PartyNames.Cast<object>().ToList(),
                 ["factoryLevels"] = Economy.FactoryLevelNames.Cast<object>().ToList(),
-            };
+            }.Also(CatalogMore);
         }
 
         // ---- the view: everything the UI draws each turn ----------------------------------------------
@@ -209,6 +217,7 @@ namespace IronFront.Web
                 {
                     ["tag"] = n.Tag, ["name"] = n.Name, ["adj"] = n.Adj, ["color"] = n.Color, ["flag"] = n.Flag, ["gov"] = n.Gov.ToString(), ["alive"] = n.Alive,
                     ["major"] = n.Major, ["capital"] = n.Capital, ["faction"] = n.Faction, ["stability"] = R(n.Stability, 0), ["warSupport"] = R(n.WarSupport, 0),
+                    ["overlord"] = n.Overlord, ["subject"] = n.Subject.ToString(), ["sphere"] = n.Sphere, ["infamy"] = R(n.Infamy, 0),
                 };
             }
             var units = Units();
@@ -242,7 +251,7 @@ namespace IronFront.Web
                     ["deaths"] = R(d.Deaths, 0), ["damage"] = R(d.Damage, 0),
                 }),
                 ["me"] = me != null && g.Nations[me].Alive ? MeView() : null,
-            };
+            }.Also(d => ViewMore(d, true));
         }
 
         // ---- the daily clock ----------------------------------------------------------------------------
@@ -273,7 +282,9 @@ namespace IronFront.Web
             {
                 int h = 17;
                 var ps = _g.Provinces;
-                for (int i = 1; i < ps.Length; i++) h = h * 31 + (ps[i].Controller?.GetHashCode() ?? 0) + ps[i].Owner.GetHashCode() * 7;
+                for (int i = 1; i < ps.Length; i++) h = h * 31 + (ps[i].Controller?.GetHashCode() ?? 0) + ps[i].Owner.GetHashCode() * 7 + ps[i].Ind * 131 + ps[i].Fort * 17 + ps[i].Port * 7 + ps[i].Airfield * 3;
+                // what the player knows of the cities changes too (surveys, invasion)
+                if (_g.Player != null) h = h * 31 + IntelStrings().city.GetHashCode();
                 return h;
             }
         }
@@ -282,10 +293,21 @@ namespace IronFront.Web
         {
             var g = _g;
             var prov = new List<object> { null };
+            string me = g.Player;
             for (int i = 1; i < g.Provinces.Length; i++)
             {
                 var p = g.Provinces[i];
-                prov.Add(new List<object> { p.Owner, p.Controller, R(p.Pop / 1000, 0), p.Dev, p.Ind, p.Fort, R(p.Devastation * 100, 0) });
+                // foreign industry and defences only as far as they are known (-1 = unknown)
+                int ind = p.Ind, fort = p.Fort, port = p.Port, air = p.Airfield;
+                if (me != null)
+                {
+                    int cv = Intel.CityVis(g, me, i);
+                    g.Intel.TryGetValue(i, out var rec);
+                    if (cv < 3) ind = rec != null && rec.Ind >= 0 ? rec.Ind : -1;
+                    if (cv < 2) { fort = rec != null && rec.Fort >= 0 ? rec.Fort : -1; air = rec != null && rec.Airfield >= 0 ? rec.Airfield : -1; }
+                    if (cv < 1) port = rec != null && rec.Port >= 0 ? rec.Port : -1;
+                }
+                prov.Add(new List<object> { p.Owner, p.Controller, R(p.Pop / 1000, 0), p.Dev, ind, fort, R(p.Devastation * 100, 0), port, air });
             }
             return prov;
         }
@@ -308,7 +330,7 @@ namespace IronFront.Web
         static List<object> PendingRows() => L(_g.Pending, p => new D
         {
             ["id"] = p.Id, ["kind"] = p.Kind.ToString(), ["title"] = p.Title, ["desc"] = p.Desc, ["pic"] = p.Pic, ["subject"] = p.Subject, ["news"] = p.News,
-            ["eventId"] = p.EventId, ["options"] = L(p.Options, o => new D { ["label"] = o.Label, ["tooltip"] = o.Tooltip }),
+            ["eventId"] = p.EventId, ["options"] = L(p.Options, o => new D { ["label"] = o.Label, ["tooltip"] = o.Tooltip }), ["ref"] = p.Ref,
         });
 
         static List<object> BattleReports() => L(_g.LastBattles, b => new D
@@ -336,7 +358,7 @@ namespace IronFront.Web
                     ["treasury"] = R(n.Treasury, 0), ["manpower"] = R(n.Manpower, 0), ["pp"] = R(n.Pp, 1), ["stability"] = R(n.Stability, 1), ["warSupport"] = R(n.WarSupport, 1),
                     ["production"] = L(n.Production, p => new D { ["kind"] = p.Kind, ["name"] = Economy.BuildName(p.Kind), ["prov"] = p.Prov, ["days"] = R(p.Days, 1), ["total"] = R(p.TotalDays, 1) }),
                 },
-            };
+            }.Also(d => ViewMore(d, false));
         }
 
         static List<object> Units()
@@ -375,8 +397,9 @@ namespace IronFront.Web
                 ["next"] = next, ["prog"] = R(prog, 3), ["mode"] = mode, ["stance"] = u.Stance.ToString(), ["prep"] = R(u.Prep, 1), ["battle"] = u.Battle,
                 ["ent"] = u.Entrench, ["exp"] = R(u.Exp, 2), ["oos"] = u.Oos, ["rail"] = u.Rail,
                 ["path"] = own ? u.Path.Cast<object>().ToList() : null,
-                ["general"] = own && u.General != null ? Leaders.Get(u.General)?.Name : null,
-                ["transit"] = u.Transit == null ? null : new D { ["from"] = u.Transit.From, ["to"] = u.Transit.To, ["km"] = R(u.Transit.Km, 0), ["done"] = R(u.Transit.Done, 0), ["wait"] = R(u.Transit.Wait, 1) },
+                ["general"] = own ? Formations.CommanderOf(g, u) : null,
+                ["f"] = u.Formation, ["org"] = R(u.Org, 0), ["sup"] = R(u.Supply, 2), ["city"] = u.InCity,
+                ["transit"] = u.Transit == null ? null : TransitRow(u),
             };
             return d;
         }
@@ -386,6 +409,7 @@ namespace IronFront.Web
             var g = _g;
             return new D
             {
+                ["notes"] = b.Notes.Cast<object>().ToList(), ["amphibious"] = b.Amphibious, ["river"] = b.River,
                 ["id"] = b.Id, ["prov"] = b.Prov, ["attacker"] = b.Attacker, ["atk"] = b.AttackerTags.Cast<object>().ToList(), ["def"] = b.DefenderTags.Cast<object>().ToList(),
                 ["progress"] = R(b.Progress, 0), ["ratio"] = R(b.Ratio, 2), ["days"] = b.Days, ["atkLoss"] = R(b.AtkLoss, 0), ["defLoss"] = R(b.DefLoss, 0),
                 ["fronts"] = g.Units.Values.Where(u => u.Battle == b.Id).Select(u => u.Prov).Distinct().Cast<object>().ToList(),
@@ -570,11 +594,11 @@ namespace IronFront.Web
                 {
                     ["id"] = t.Id, ["name"] = t.Name, ["cat"] = t.Cat.ToString(), ["year"] = t.Year, ["desc"] = t.Desc, ["unlock"] = t.Unlock,
                     ["req"] = (t.Req ?? new string[0]).Cast<object>().ToList(), ["done"] = n.Techs.Contains(t.Id), ["can"] = Economy.CanResearch(n, t.Id),
-                    ["cost"] = R(Economy.TechCost(g, n, t.Id), 0), ["fx"] = ModsText(t.Effects),
+                    ["cost"] = R(Economy.TechCost(g, n, t.Id), 0), ["fx"] = ModsText(t.Effects), ["grants"] = t.Grants,
                 }),
                 ["lawList"] = L(LawData.All, l => new D
                 {
-                    ["id"] = l.Id, ["name"] = l.Name, ["cat"] = l.Cat.ToString(), ["desc"] = l.Desc, ["cost"] = l.Cost,
+                    ["id"] = l.Id, ["name"] = l.Name, ["cat"] = l.Cat.ToString(), ["desc"] = l.Desc, ["cost"] = R(Politics.LawCost(g, n, l), 0),
                     ["active"] = n.Law(l.Cat) == l.Id, ["err"] = n.Law(l.Cat) == l.Id ? null : Politics.CanChangeLaw(g, n.Tag, l.Id), ["fx"] = ModsText(l.Effects),
                 }),
                 ["intel"] = n.Intel.ToDictionary(kv => kv.Key, kv => (object)new D { ["net"] = R(kv.Value, 0), ["level"] = Intel.BudgetLevel(g, n, kv.Key) }),
@@ -603,7 +627,7 @@ namespace IronFront.Web
             var g = _g;
             var p = g.Provinces[id];
             string me = g.Player;
-            var lvl = me != null ? Intel.LevelAt(g, me, id) : IntelLevel.Exact;
+            var lvl = me != null ? Intel.LevelAt(g, me, id) : IntelLevel.Confirmed;
             var here = Q.UnitsIn(g, id).Where(u => me == null || Intel.CanSee(g, me, u)).GroupBy(u => u.Owner)
                 .Select(grp => (object)new D { ["owner"] = grp.Key, ["count"] = grp.Count(), ["units"] = grp.Select(u => (object)u.Id).ToList() }).ToList();
             var battle = g.Battles.FirstOrDefault(b => b.Prov == id);
@@ -619,10 +643,24 @@ namespace IronFront.Web
             {
                 ["to"] = e.Other(id), ["km"] = R(e.Km, 0), ["road"] = (int)e.Road, ["rail"] = (int)e.Rail, ["ferry"] = e.Ferry,
             }).ToList();
+            // what the player may know of the city: exact, estimated (half-revealed), or nothing
+            int cv = me == null ? 3 : Intel.CityVis(g, me, id);
+            g.Intel.TryGetValue(id, out var rec);
+            int Known(int actual, int remembered) => cv >= 3 ? actual : cv == 2 ? (remembered >= 0 ? remembered : actual) : remembered;
+            bool ownOrOcc = me != null && (p.Controller == me || p.Owner == me);
             return new D
             {
+                ["cityVis"] = cv, ["port"] = Known(p.Port, rec?.Port ?? -1), ["airfield"] = Known(p.Airfield, rec?.Airfield ?? -1),
+                ["resistance"] = Occupation.Occupied(p) ? R(p.Resistance, 0) : 0, ["compliance"] = Occupation.Occupied(p) ? R(p.Compliance, 0) : 0,
+                ["occPolicy"] = Occupation.Occupied(p) ? Occupation.PolicyOf(g, p.Controller, p.Owner).ToString() : null,
+                ["extract"] = Occupation.Occupied(p) ? R(Occupation.Extraction(g, p) * 100, 0) : 0,
+                ["supply"] = me != null && (Q.Friendly(g, me, p.Controller)) ? R(Supply.At(g, me, id), 2) : -1,
+                ["weather"] = Weather.Names[p.Wx], ["urban"] = Military.Urban(p), ["dmz"] = p.Dmz > g.Now,
+                ["rivers"] = g.RoadsOf[id].Select(ei => g.Roads[ei]).Where(e => e.River).Select(e => (object)e.Other(id)).ToList(),
+                ["seen"] = rec == null || rec.Seen < 0 ? -1 : g.Day - rec.Seen, ["source"] = rec?.Source, ["surveyed"] = rec == null || rec.Surveyed < 0 ? -1 : g.Day - rec.Surveyed,
+                ["garrison"] = me == null ? 0 : Q.UnitsIn(g, id).Count(u => u.InCity && (u.Owner == me || Intel.CanSee(g, me, u))),
                 ["id"] = id, ["owner"] = p.Owner, ["controller"] = p.Controller, ["cores"] = p.Cores.Cast<object>().ToList(), ["claims"] = p.Claims.Cast<object>().ToList(),
-                ["pop"] = me == null || lvl != IntelLevel.Hidden ? R(p.Pop, 0) : -1, ["dev"] = p.Dev, ["factories"] = p.Ind, ["fort"] = p.Fort, ["vp"] = p.Vp,
+                ["pop"] = me == null || lvl != IntelLevel.Unknown || cv >= 1 ? R(p.Pop, 0) : -1, ["dev"] = p.Dev, ["factories"] = ownOrOcc || cv >= 3 ? p.Ind : Known(p.Ind, rec?.Ind ?? -1), ["fort"] = Known(p.Fort, rec?.Fort ?? -1), ["vp"] = p.Vp,
                 ["maxFactories"] = Economy.MaxFactories(p), ["factoryLevel"] = Economy.FactoryLevelNames[Math.Min(Economy.FactoryLevelNames.Length - 1, p.Ind)],
                 ["devastation"] = R(p.Devastation, 2), ["gdp"] = R(p.GdpReal * Economy.Cpi(g) * g.Nations[p.Owner].PriceLevel, 0),
                 ["res"] = p.Res.ToString(), ["resActive"] = Economy.ResourceActive(p, g.Date.Y), ["coastal"] = p.Coastal,
@@ -656,6 +694,11 @@ namespace IronFront.Web
                 ["guaranteedByUs"] = me != null && g.Nations[me].Guarantees.Contains(tag), ["guaranteesUs"] = me != null && n.Guarantees.Contains(me),
                 ["actions"] = actions, ["intel"] = me != null && g.Nations[me].Intel.TryGetValue(tag, out var net) ? R(net, 0) : 0,
                 ["intelLevel"] = me == null ? 0 : Intel.BudgetLevel(g, g.Nations[me], tag),
+                ["overlord"] = n.Overlord, ["subject"] = n.Subject.ToString(), ["sphere"] = n.Sphere, ["infamy"] = R(n.Infamy, 0),
+                ["subjects"] = g.Nations.Values.Where(o => o.Alive && o.Overlord == tag).Select(o => (object)new D { ["tag"] = o.Tag, ["kind"] = o.Subject.ToString() }).ToList(),
+                ["coalition"] = Negotiation.CoalitionAgainst(g, tag)?.Members.Cast<object>().ToList(),
+                ["treaties"] = me == null ? 0 : g.Treaties.Count(t => t.Parties.Contains(me) && t.Parties.Contains(tag)),
+                ["polIntel"] = me != null && (g.Nations[me].GetFlag("polintel:" + tag) > g.Day || Intel.Network(g, me, tag) >= Intel.ExactThreshold),
             };
         }
 
@@ -717,36 +760,43 @@ namespace IronFront.Web
             return new D { ["atk"] = R(pv.Atk, 1), ["def"] = R(pv.Def, 1), ["ratio"] = R(pv.Ratio, 2), ["notes"] = pv.Notes.Cast<object>().ToList() };
         }
 
-        static object Move(List<int> ids, int target)
+        static object Move(List<int> ids, int target, int join = 0, byte mode = 0, bool city = false)
         {
             var g = _g;
-            var sel = ids.Where(g.Units.ContainsKey).Select(i => g.Units[i]).Where(u => u.Owner == g.Player && u.Transit == null).ToList();
+            var sel = ids.Where(g.Units.ContainsKey).Select(i => g.Units[i]).Where(u => u.Owner == g.Player).ToList();
             string msg = null;
-            BattleReport battle = null;
+            // troops at sea change course for the target
+            var atSea = sel.Where(u => u.Transit != null).ToList();
+            if (atSea.Count > 0)
+            {
+                msg = Naval.Redirect(g, atSea, target, -1) ?? $"The convoy changes course for {g.Provinces[target].Name}.";
+                sel = sel.Where(u => u.Transit == null).ToList();
+            }
             foreach (var grp in sel.GroupBy(u => u.Prov).ToList())
             {
-                if (grp.Key == target) continue;
                 var list = grp.ToList();
+                if (grp.Key == target)
+                {
+                    var r0 = Military.MoveUnits(g, list, target, join, mode, city);
+                    msg = r0.Reason ?? (city ? $"The troops enter {g.Provinces[target].Name}." : join > 0 ? "Merged." : null);
+                    continue;
+                }
                 var path = Roads.FindPath(g, list, grp.Key, target, out double days);
                 if (path == null)
                 {
-                    string err = Military.CanTransport(g, g.Player, grp.Key, target);
-                    if (err == null) { Military.OrderTransport(g, list, target); msg = $"The troops embark for {g.Provinces[target].Name}: about {Military.TransportDays(g, grp.Key, target)} days at sea."; }
+                    // no road: across the sea, if there is a way
+                    string err = Military.CanTransport(g, g.Player, grp.Key, target, list.Count);
+                    if (err == null) { Naval.Sail(g, list, target, -1); msg = $"The troops embark for {g.Provinces[target].Name}: about {Military.TransportDays(g, grp.Key, target, g.Player)} days at sea."; }
                     else msg = err;
                     continue;
                 }
-                var res = Military.MoveUnits(g, list, target);
+                var res = Military.MoveUnits(g, list, target, join, mode, city);
                 if (!res.Moved && res.Reason != null) msg = res.Reason;
                 else if (Q.HostileUnitsIn(g, g.Player, target).Count > 0 && path.Count == 1) msg = $"Advancing to attack {g.Provinces[target].Name}: contact in about {Math.Max(1, Math.Ceiling(res.Days * 0.45))} days.";
                 else msg = $"On the march: {Math.Max(1, Math.Ceiling(res.Days))} days to {g.Provinces[target].Name}.";
             }
             Cache.TouchUnits(g);
-            return new D
-            {
-                ["msg"] = msg,
-                ["battle"] = battle == null ? null : new D { ["prov"] = battle.Prov, ["won"] = battle.Won, ["atkLoss"] = R(battle.AtkLoss, 0), ["defLoss"] = R(battle.DefLoss, 0) },
-                ["view"] = Lite(false),
-            };
+            return new D { ["msg"] = msg, ["battle"] = null, ["view"] = Lite(false) };
         }
 
         static object PeaceQuote(Dictionary<string, object> a, bool send)

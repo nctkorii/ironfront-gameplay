@@ -1,6 +1,7 @@
 // Decisions and news: a telegram for matters of state, a newspaper front page for news from abroad.
-import { useStore } from '../app/store';
+import { store, useStore } from '../app/store';
 import { resolvePending } from '../app/controller';
+import { openNegotiation } from './panels/negotiation';
 import { Icon } from './icons';
 import { fmtDay } from './fmt';
 import { flagURL } from './flags';
@@ -25,11 +26,15 @@ export function EventModal() {
   const v = s.v!;
   const p = v.pending[0];
   if (!p || s.ui.screen !== 'game') return null;
+  // proposals are answered at the negotiating table, the council's session in its chamber
+  if (p.kind === 'Proposal' && s.ui.panel === 'diplomacy') return null;
+  if (p.kind === 'Council' && s.ui.panel === 'council') return null;
+  const proposal = p.kind === 'Proposal' ? v.proposals?.find((x) => x.id === p.ref) : null;
   const picKey = p.pic ?? (p.kind === 'PeaceOffer' ? 'peace' : p.kind === 'CallToArms' ? 'war' : p.kind === 'TradeOffer' ? 'trade' : p.kind === 'Election' ? 'politics' : 'politics');
   const [icon, color] = PIC[picKey] ?? PIC.politics;
   const subject = p.subject ? v.nations[p.subject] : null;
   const news = p.news;
-  const kind = news ? 'News from abroad' : p.kind === 'Event' ? 'Most secret — decision required' : p.kind === 'PeaceOffer' ? 'Diplomatic cable' : p.kind === 'CallToArms' ? 'Call to arms' : p.kind === 'TradeOffer' ? 'Trade proposal' : p.kind === 'Election' ? 'Election results' : 'Report';
+  const kind = news ? 'News from abroad' : p.kind === 'Event' ? 'Most secret — decision required' : p.kind === 'PeaceOffer' || p.kind === 'Proposal' ? 'Diplomatic cable' : p.kind === 'CallToArms' ? 'Call to arms' : p.kind === 'TradeOffer' ? 'Trade proposal' : p.kind === 'Election' ? 'Election results' : p.kind === 'Council' ? 'The councils assemble' : 'Report';
   return (
     <div class="modal-back event-back">
       <div class={`modal ${news ? 'newspaper' : 'telegram'} event-modal`}>
@@ -48,7 +53,20 @@ export function EventModal() {
         )}
         <div class="ev-title">{p.title}</div>
         <div class="ev-desc">{p.desc.split('\n').map((para) => (para.trim() ? <p>{para}</p> : null))}</div>
-        <div class="ev-options">
+        {proposal && (
+          <div class="ev-options">
+            <button class="btn ev-opt primary" onClick={() => resolvePending(p.id, 0)}><span class="ev-opt-label">Accept</span></button>
+            <button class="btn ev-opt" onClick={() => resolvePending(p.id, 1)}><span class="ev-opt-label">Reject</span></button>
+            <button class="btn ev-opt" onClick={() => openNegotiation(proposal.from, proposal.id)}><span class="ev-opt-label">Review at the table…</span><span class="ev-tip">See how it weighs, or answer with a counter-proposal</span></button>
+          </div>
+        )}
+        {p.kind === 'Council' && (
+          <div class="ev-options">
+            <button class="btn ev-opt primary" onClick={() => store.set({ panel: 'council' })}><span class="ev-opt-label">{p.options[0]?.label}</span></button>
+            <button class="btn ev-opt" onClick={() => resolvePending(p.id, 1)}><span class="ev-opt-label">{p.options[1]?.label ?? 'Postpone'}</span></button>
+          </div>
+        )}
+        <div class="ev-options" style={{ display: proposal || p.kind === 'Council' ? 'none' : undefined }}>
           {p.options.map((o, i) => (
             <button class={`btn ev-opt ${i === 0 ? 'primary' : ''}`} onClick={() => resolvePending(p.id, i)} data-tip={o.tooltip ?? undefined}>
               <span class="ev-opt-label">{o.label}</span>

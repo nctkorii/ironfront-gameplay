@@ -7,7 +7,42 @@ import { MAP_H, MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, type MapData } from '../m
 import { initGround, STEP, V_SCALE } from './ground';
 
 export const PROV_TEX_W = 2048;
-export const FLAG_STRIPES = 1, FLAG_MOVE = 2, FLAG_ATTACK = 4, FLAG_FOG = 8;
+export const FLAG_STRIPES = 1, FLAG_MOVE = 2, FLAG_ATTACK = 4, FLAG_FOG = 8, FLAG_SUBJECT = 16, FLAG_OUTDATED = 32, FLAG_UNKNOWN = 64;
+
+/**
+ * A tileable noise texture (four octaves in the four channels) baked once on the CPU: the shader samples it instead of
+ * hashing value noise per pixel — the same look for a fraction of the GPU time (low-end integrated GPUs spent most of
+ * the frame on the procedural noise).
+ */
+function noiseTexture(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const lattice = (period: number, seed: number) => {
+    const g = new Float32Array(period * period);
+    let a = seed;
+    for (let i = 0; i < g.length; i++) { a = (a * 1664525 + 1013904223) >>> 0; g[i] = a / 4294967296; }
+    return g;
+  };
+  const octaves = [4, 8, 16, 32].map((p, i) => ({ p, g: lattice(p, 1234 + i * 777) }));
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++)
+      octaves.forEach(({ p, g }, c) => {
+        const fx = (x / size) * p, fy = (y / size) * p;
+        const x0 = Math.floor(fx), y0 = Math.floor(fy);
+        let tx = fx - x0, ty = fy - y0;
+        tx = tx * tx * (3 - 2 * tx);
+        ty = ty * ty * (3 - 2 * ty);
+        const v = (xx: number, yy: number) => g[(((yy % p) + p) % p) * p + (((xx % p) + p) % p)];
+        const a = v(x0, y0), b = v(x0 + 1, y0), cc = v(x0, y0 + 1), d = v(x0 + 1, y0 + 1);
+        data[(y * size + x) * 4 + c] = Math.round(((a + (b - a) * tx) * (1 - ty) + (cc + (d - cc) * tx) * ty) * 255);
+      });
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
 
 const HEADER = /* glsl */ `
 precision highp usampler2D;
@@ -17,6 +52,8 @@ uniform sampler2D uPaint;
 uniform sampler2D uNormals;
 uniform sampler2D uProvA;
 uniform sampler2D uProvB;
+uniform sampler2D uProvC;
+uniform sampler2D uNoise;
 uniform sampler2D uBorder;
 uniform vec2 uMapSize;
 uniform float uSelected;
@@ -38,19 +75,15 @@ uint ihash(uvec2 q) {
   return h;
 }
 float hash21(vec2 p) { return float(ihash(uvec2(ivec2(floor(p)))) & 0xffffffu) / 16777216.0; }
-float vnoise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
+// value noise and fbm from the baked texture (one fetch each instead of 4–16 hashes)
+float vnoise(vec2 p) { return texture(uNoise, p * (1.0 / 32.0)).a; }
 float fbm(vec2 p) {
-  float v = 0.0, a = 0.5;
-  for (int i = 0; i < 4; i++) { v += a * vnoise(p); p *= 2.03; a *= 0.5; }
-  return v;
+  vec4 n = texture(uNoise, p * (1.0 / 4.0));
+  return dot(n, vec4(0.5, 0.25, 0.125, 0.0625)) / 0.9375 * 0.9375;
 }
 vec4 provA(uint id) { return texelFetch(uProvA, ivec2(int(id) % ${PROV_TEX_W}, int(id) / ${PROV_TEX_W}), 0); }
 vec4 provB(uint id) { return texelFetch(uProvB, ivec2(int(id) % ${PROV_TEX_W}, int(id) / ${PROV_TEX_W}), 0); }
+vec4 provC(uint id) { return texelFetch(uProvC, ivec2(int(id) % ${PROV_TEX_W}, int(id) / ${PROV_TEX_W}), 0); }
 `;
 
 const COLOUR = /* glsl */ `
@@ -115,7 +148,27 @@ const COLOUR = /* glsl */ `
   if ((flags & 4) != 0) col = mix(col, vec3(0.95, 0.12, 0.06), 0.42);
   // a paper-like grain at the strategic zoom
   col *= mix(1.0, 0.92 + 0.14 * fbm(wp * 0.45), uFar);
-  if ((flags & 8) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.5, 0.52, 0.56), 0.62);
+  if ((flags & 16) != 0) {
+    // a subject state: fine diagonal hatching in its overlord's colour
+    vec4 B2 = provB(id);
+    float st2 = step(0.82, fract((wp.x - wp.y) * (2.2 + 4.0 * near)));
+    col = mix(col, B2.rgb, st2 * 0.55 * max(pol, 0.4));
+  }
+  // weather on the land: snow cover, rain-dark fields, mud, heat haze
+  {
+    vec4 C = provC(id);
+    int wx = int(C.r * 255.0 + 0.5);
+    float wn = fbm(wp * 0.8 + vec2(uTime * 0.02, 0.0));
+    if (wx == 4 || wx == 5) col = mix(col, vec3(0.93, 0.95, 0.97), (wx == 5 ? 0.7 : 0.5) * smoothstep(0.3, 0.6, wn + 0.2));
+    else if (wx == 2 || wx == 3 || wx == 8) col *= mix(1.0, wx == 3 ? 0.72 : 0.84, smoothstep(0.35, 0.65, wn));
+    else if (wx == 6) col = mix(col, vec3(0.36, 0.29, 0.2), 0.35 * smoothstep(0.3, 0.6, wn));
+    else if (wx == 7) col = mix(col, vec3(0.95, 0.85, 0.6), 0.12);
+    else if (wx == 9) col = mix(col, vec3(0.78, 0.8, 0.82), 0.35 * near * smoothstep(0.35, 0.7, wn));
+  }
+  // intelligence: unknown ground is dark and grey, outdated knowledge faded
+  if ((flags & 64) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.42, 0.44, 0.48), 0.72);
+  else if ((flags & 32) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.55, 0.57, 0.6), 0.45);
+  else if ((flags & 8) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.5, 0.52, 0.56), 0.35);
   if (id != 0u && abs(float(id) - uSelected) < 0.5) col = mix(col, vec3(1.0, 0.85, 0.45), 0.22 + 0.06 * sin(uTime * 3.0));
   else if (id != 0u && abs(float(id) - uHover) < 0.5) col = mix(col, vec3(1.0), 0.1);
   // beaches, then the dark line of the coast
@@ -139,8 +192,11 @@ export class Terrain {
   uniforms: Record<string, THREE.IUniform>;
   provA: THREE.DataTexture;
   provB: THREE.DataTexture;
+  provC: THREE.DataTexture;
   provAData: Uint8Array;
   provBData: Uint8Array;
+  /** Per province: weather code (R). */
+  provCData: Uint8Array;
   private border: THREE.DataTexture;
   private borderData: Uint8Array;
   private borderKey = '';
@@ -188,6 +244,11 @@ export class Terrain {
     this.provBData = new Uint8Array(PROV_TEX_W * rows * 4);
     this.provA = new THREE.DataTexture(this.provAData, PROV_TEX_W, rows, THREE.RGBAFormat, THREE.UnsignedByteType);
     this.provB = new THREE.DataTexture(this.provBData, PROV_TEX_W, rows, THREE.RGBAFormat, THREE.UnsignedByteType);
+    this.provCData = new Uint8Array(PROV_TEX_W * rows * 4);
+    this.provC = new THREE.DataTexture(this.provCData, PROV_TEX_W, rows, THREE.RGBAFormat, THREE.UnsignedByteType);
+    this.provC.magFilter = this.provC.minFilter = THREE.NearestFilter;
+    this.provC.generateMipmaps = false;
+    this.provC.needsUpdate = true;
     for (const t of [this.provA, this.provB]) {
       t.colorSpace = THREE.SRGBColorSpace;
       t.magFilter = t.minFilter = THREE.NearestFilter;
@@ -207,6 +268,8 @@ export class Terrain {
       uNormals: { value: normals },
       uProvA: { value: this.provA },
       uProvB: { value: this.provB },
+      uProvC: { value: this.provC },
+      uNoise: { value: noiseTexture() },
       uBorder: { value: this.border },
       uMapSize: { value: new THREE.Vector2(W, H) },
       uSelected: { value: 0 },
@@ -377,6 +440,16 @@ export class Terrain {
   upload() {
     this.provA.needsUpdate = true;
     this.provB.needsUpdate = true;
+  }
+
+  /** Today's weather, one code per province (see the engine's Weather). */
+  setWeather(wx: string) {
+    let changed = false;
+    for (let i = 1; i < wx.length && i * 4 < this.provCData.length; i++) {
+      const c = wx.charCodeAt(i) - 48;
+      if (this.provCData[i * 4] !== c) { this.provCData[i * 4] = c; changed = true; }
+    }
+    if (changed) this.provC.needsUpdate = true;
   }
 
   /**

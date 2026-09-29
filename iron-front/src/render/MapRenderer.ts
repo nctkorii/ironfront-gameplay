@@ -138,6 +138,12 @@ export class MapRenderer {
   quality: Quality;
   /** Frames per second over the last second (for the status bar). */
   fps = 60;
+  /** Draw every frame regardless (the benchmark). */
+  forceBusy = false;
+  /** The last frame: CPU milliseconds, draw calls, triangles; GPU milliseconds of recent frames where measurable. */
+  stats = { cpu: 0, calls: 0, tris: 0, gpuSamples: [] as number[] };
+  private timerExt: any = null;
+  private queries: { q: WebGLQuery; used: boolean }[] = [];
   private raycaster = new THREE.Raycaster();
   private timer = new THREE.Timer();
   private frameHooks: ((dt: number, t: number) => void)[] = [];
@@ -186,6 +192,33 @@ export class MapRenderer {
     this.rig.apply();
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    try {
+      this.timerExt = this.renderer.getContext().getExtension('EXT_disjoint_timer_query_webgl2');
+    } catch {
+      this.timerExt = null;
+    }
+  }
+
+  /** Render with a GPU timer query around it (results are read back a few frames later). */
+  private renderTimed() {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const ext = this.timerExt;
+    if (!ext || !this.forceBusy) { this.renderer.render(this.scene, this.camera); return; }
+    // collect finished queries
+    for (const item of this.queries) {
+      if (!item.used) continue;
+      const ready = gl.getQueryParameter(item.q, gl.QUERY_RESULT_AVAILABLE);
+      const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+      if (ready) {
+        if (!disjoint) this.stats.gpuSamples.push(gl.getQueryParameter(item.q, gl.QUERY_RESULT) / 1e6);
+        item.used = false;
+      }
+    }
+    let slot = this.queries.find((x) => !x.used);
+    if (!slot && this.queries.length < 8) { slot = { q: gl.createQuery()!, used: false }; this.queries.push(slot); }
+    if (slot) gl.beginQuery(ext.TIME_ELAPSED_EXT, slot.q);
+    this.renderer.render(this.scene, this.camera);
+    if (slot) { gl.endQuery(ext.TIME_ELAPSED_EXT); slot.used = true; }
   }
 
   resize() {
@@ -298,7 +331,7 @@ export class MapRenderer {
       const now = performance.now();
       const moving = this.rig.moving();
       this.rig.update(dt);
-      const busy = moving || this.busyChecks.some((f) => f());
+      const busy = this.forceBusy || moving || this.busyChecks.some((f) => f());
       // idle: redraw at a gentle pace (the sea still moves); busy: every frame
       if (!busy && this.dirty <= 0 && now - this.lastRender < 66) return;
       if (this.dirty > 0) this.dirty--;
@@ -332,8 +365,11 @@ export class MapRenderer {
         this.sun.shadow.needsUpdate = true;
       }
       for (const f of this.frameHooks) f(dt, t);
-      this.renderer.render(this.scene, this.camera);
+      this.renderTimed();
       const ms = performance.now() - now;
+      this.stats.cpu = ms;
+      this.stats.calls = this.renderer.info.render.calls;
+      this.stats.tris = this.renderer.info.render.triangles;
       if (busy) this.govern(Math.max(ms, now - lastFrame), now);
       lastFrame = now;
       fpsCount++;

@@ -80,7 +80,7 @@ namespace IronFront.Core.Sim
             double F = Cpi(g);
             var a = new Accounts();
             bool atWar = Q.IsAtWar(g, tag);
-            double coreGdp = 0, colGdp = 0, nonCoreGdp = 0, occGdp = 0, gold = 0, factories = 0, oil = 0, devSum = 0;
+            double coreGdp = 0, colGdp = 0, nonCoreGdp = 0, occGdp = 0, occExtract = 0, gold = 0, factories = 0, oil = 0, devSum = 0;
             int coal = 0, iron = 0;
             double corePop = 0, colPop = 0;
             for (int i = 1; i < g.Provinces.Length; i++)
@@ -90,7 +90,7 @@ namespace IronFront.Core.Sim
                 var ownerMods = p.Owner == tag ? m : ModsCalc.Get(g, p.Owner);
                 double gdp = ProvinceGdpReal(g, p, ownerMods);
                 p.GdpReal = gdp;
-                if (p.Owner != tag) { occGdp += gdp; continue; }
+                if (p.Owner != tag) { occGdp += gdp; occExtract += gdp * Occupation.Extraction(g, p); continue; }
                 bool core = p.Cores.Contains(tag);
                 if (core) coreGdp += gdp; else if (p.Colony) colGdp += gdp; else nonCoreGdp += gdp;
                 factories += p.Ind * (core ? 1 : 0.6) * (1 - p.Devastation);
@@ -110,11 +110,11 @@ namespace IronFront.Core.Sim
 
             // taxes (colonial revenue is mostly spent locally; only a remittance reaches the treasury)
             double taxRate = n.TaxShare * History.FiscalTrend(g.Date.YearFrac) * Math.Max(0.2, 1 + m.Tax) * (0.75 + 0.5 * n.Stability / 100) / (1 + Math.Log(Math.Max(1, n.PriceLevel)) * 0.3);
-            a.Tax = (coreGdp + nonCoreGdp * 0.6 + colGdp * 0.12) * taxRate * F / 12 + occGdp * 0.1 * F / 12;
+            a.Tax = (coreGdp + nonCoreGdp * 0.6 + colGdp * 0.12) * taxRate * F / 12 + occExtract * F / 12;
 
             // trade & tariffs
             var trade = LawData.ById.TryGetValue(n.Law(LawCategory.Trade) ?? "export_focus", out var tl) ? tl : LawData.ById["export_focus"];
-            double openness = trade.Openness * (a.Blockaded ? 0.25 : 1) * (atWar ? 0.8 : 1);
+            double openness = trade.Openness * (a.Blockaded ? 0.25 : 1) * (atWar ? 0.8 : 1) * (1 - n.GetFlag("raided"));
             a.Exports = a.Gdp * openness * 0.5 / 12;
             a.Tariffs = a.Exports * trade.Tariff;
 
@@ -163,7 +163,7 @@ namespace IronFront.Core.Sim
             foreach (var d in UnitData.Air.Values) a.Air += n.Air[(int)d.Type] * d.Upkeep * F * (1 + (d.Type == AirType.FTR ? m.AirFtr : m.AirBmb));
             a.Interest = n.Debt * InterestRate(g, n, a.Gdp) / 12;
             a.ReparationsOut = n.Reparations.Sum(r => r.Share) * Math.Max(0, a.Revenue);
-            a.Intel = n.IntelBudget.Values.Sum();
+            a.Intel = Espionage.Upkeep(g, n);
             a.Net = a.Revenue - a.Civil - a.Army - a.Navy - a.Air - a.Interest - a.ReparationsOut - a.OilImports - a.Intel - a.TradeOut;
 
             // industry: military production capacity in dollars per month
@@ -288,17 +288,7 @@ namespace IronFront.Core.Sim
             double cap = Math.Max(0, a.ManpowerMax - inService);
             n.Manpower = n.Manpower < cap ? Math.Min(cap, n.Manpower + a.ManpowerRegen) : Math.Max(cap, n.Manpower - a.ManpowerRegen * 2);
 
-            // reinforce units in supply (costs men and a little money)
-            foreach (var u in g.Units.Values)
-            {
-                if (u.Owner != tag || u.Str >= 100 || u.Transit != null || u.Oos) continue;
-                double need = Math.Min(100 - u.Str, 20);
-                double men = need / 100 * UnitData.Land[u.Type].Men;
-                if (n.Manpower < men) continue;
-                n.Manpower -= men;
-                u.Str += need;
-                n.Treasury -= need / 100 * UnitData.Land[u.Type].Cost * 0.3 * Cpi(g);
-            }
+            // (replacements reach the divisions day by day through the supply lines: see Supply.Day)
 
             // research
             if (n.Research != null)
@@ -359,6 +349,12 @@ namespace IronFront.Core.Sim
             a.ReparationsIn = n.Last.ReparationsIn;
             n.Last = a;
         }
+
+        /// <summary>
+        /// In wartime the arsenals are paid on credit: a government at war may overdraw its treasury by some 4% of a year's
+        /// output. The month's accounts then cover the overdraft with war loans, and failing those with the printing press.
+        /// </summary>
+        public static double WarCredit(GameState g, Nation n) => Q.IsAtWar(g, n.Tag) ? Math.Max(0, n.Last.Gdp) * 0.04 : 0;
 
         /// <summary>Borrow if lenders allow it, otherwise print money (inflation, instability).</summary>
         static void CoverDeficit(GameState g, Nation n, double deficit, double gdpYear)
@@ -460,9 +456,12 @@ namespace IronFront.Core.Sim
             var n = g.Nations[tag];
             string tech = BuildTech(kind);
             if (tech != null && !n.HasTech(tech)) return "Requires " + (TechData.ById.TryGetValue(tech, out var t) ? t.Name : tech);
-            if (UnitData.IsShip(kind) && !Q.Owned(g, tag).Any(p => p.Coastal)) return "No coastline";
+            var shipDef = UnitData.ShipById(kind);
+            if (shipDef != null && !Q.Owned(g, tag).Any(p => p.Controller == tag && p.Port >= shipDef.Yard))
+                return shipDef.Yard >= 3 ? "Needs a major naval base (harbour level 3)" : shipDef.Yard == 2 ? "Needs a naval base (harbour level 2)" : "Needs a harbour";
+            if (UnitData.IsAir(kind) && Air.BestAirfield(g, tag) == 0) return "Needs an airfield";
             double cost = BuildCost(g, tag, kind);
-            if (n.Treasury < cost) return "Needs " + Fmt.Money(cost);
+            if (n.Treasury + WarCredit(g, n) < cost) return "Needs " + Fmt.Money(cost);
             double men = BuildMen(kind);
             if (n.Manpower < men) return "Needs " + Fmt.People(men) + " men";
             return null;
@@ -475,6 +474,10 @@ namespace IronFront.Core.Sim
             n.Treasury -= BuildCost(g, tag, kind);
             n.Manpower -= BuildMen(kind);
             int days = BuildDays(kind);
+            var ship = UnitData.ShipById(kind);
+            if (ship != null && (prov <= 0 || g.Provinces[prov].Port < ship.Yard || g.Provinces[prov].Controller != tag))
+                prov = Q.Owned(g, tag).Where(p => p.Controller == tag && p.Port >= ship.Yard).OrderByDescending(p => p.Port * 10 + p.Ind).Select(p => p.Id).FirstOrDefault();
+            if (UnitData.IsAir(kind) && (prov <= 0 || g.Provinces[prov].Airfield <= 0)) prov = Air.BestAirfield(g, tag, prov > 0 ? prov : 0);
             n.Production.Add(new ProductionItem { Kind = kind, Prov = prov, Days = days, TotalDays = days });
             return true;
         }
@@ -495,7 +498,9 @@ namespace IronFront.Core.Sim
                     target = any.Id;
                 }
                 int id = g.NextUnitId++;
-                g.Units[id] = new Unit { Id = id, Owner = tag, Type = land.Type, Prov = target, Name = DivisionNames.Next(g, tag, land.Type), Days = 1 };
+                var nu = new Unit { Id = id, Owner = tag, Type = land.Type, Prov = target, Name = DivisionNames.Next(g, tag, land.Type), Days = 1, Org = 70 };
+                g.Units[id] = nu;
+                Formations.AssignNew(g, nu);
                 Cache.TouchUnits(g);
                 if (tag == g.Player) GameLog.Add(g, $"The {g.Units[id].Name} has assembled in {g.Provinces[target].Name}.", LogKind.Good, target, tag);
                 return;
@@ -503,15 +508,15 @@ namespace IronFront.Core.Sim
             var ship = UnitData.ShipById(kind);
             if (ship != null)
             {
-                n.Navy[(int)ship.Type]++;
-                if (tag == g.Player) GameLog.Add(g, $"A new {ship.Name} joins the fleet.", LogKind.Good, 0, tag);
+                Naval.AddShip(g, tag, ship.Type, prov);
+                if (tag == g.Player) GameLog.Add(g, ship.Type == ShipType.TR ? "A new troopship flotilla is ready." : $"A new {ship.Name} joins the fleet{(prov > 0 ? " at " + g.Provinces[prov].Name : "")}.", LogKind.Good, prov, tag);
                 return;
             }
             var air = UnitData.AirById(kind);
             if (air != null)
             {
-                n.Air[(int)air.Type]++;
-                if (tag == g.Player) GameLog.Add(g, $"A new {air.Name} is operational.", LogKind.Good, 0, tag);
+                var w = Air.AddWing(g, tag, air.Type, prov);
+                if (tag == g.Player && w != null) GameLog.Add(g, $"The {w.Name} is operational at {g.Provinces[w.Base].Name}.", LogKind.Good, w.Base, tag);
             }
         }
 
@@ -522,7 +527,13 @@ namespace IronFront.Core.Sim
             [ConstructionKind.Factory] = ("Factory complex", "+1 factory: more GDP and more military production capacity."),
             [ConstructionKind.Develop] = ("Urban development", "+1 development: higher output per head, taxes and research."),
             [ConstructionKind.Fort] = ("Fortifications", "+1 fort level: +15% defence per level."),
+            [ConstructionKind.Port] = ("Harbour works", "+1 harbour level: quays for shipping (faster embarkation, supply by sea), naval bases for building and basing warships."),
+            [ConstructionKind.Airfield] = ("Airfield", "+1 airfield level: base and build air wings here (three wings per level)."),
         };
+
+        /// <summary>The highest harbour and airfield levels a nation's engineers can build.</summary>
+        public static int MaxPort(Nation n) => n.HasTech("harbour_engineering") ? 3 : 2;
+        public static int MaxAirfield(Nation n) => !n.HasTech("aviation") ? 0 : n.HasTech("airfield_construction") ? 3 : 1;
 
         public static double ConstructionCost(GameState g, string tag, int prov, ConstructionKind kind)
         {
@@ -534,6 +545,8 @@ namespace IronFront.Core.Sim
             {
                 case ConstructionKind.Factory: baseCost = BuildCosts.FactoryBase + BuildCosts.FactoryPerLevel * p.Ind; break;
                 case ConstructionKind.Fort: baseCost = BuildCosts.FortPerLevel * (p.Fort + 1); break;
+                case ConstructionKind.Port: baseCost = BuildCosts.PortPerLevel * (p.Port + 1); break;
+                case ConstructionKind.Airfield: baseCost = BuildCosts.AirfieldPerLevel * (p.Airfield + 1); break;
                 default:
                     double dpc = PerCapita(p.Dev + 1) - PerCapita(p.Dev);
                     baseCost = BuildCosts.DevelopBase + p.Pop * dpc * 1.0;
@@ -559,7 +572,14 @@ namespace IronFront.Core.Sim
             "Industrial city", "Industrial centre", "Industrial region", "Heavy-industry region", "Industrial heartland", "Arsenal of the nation", "Arsenal of the nation",
         };
 
-        public static int ConstructionMonths(ConstructionKind k) => k == ConstructionKind.Factory ? BuildCosts.FactoryMonths : k == ConstructionKind.Fort ? BuildCosts.FortMonths : BuildCosts.DevelopMonths;
+        public static int ConstructionMonths(ConstructionKind k) => k switch
+        {
+            ConstructionKind.Factory => BuildCosts.FactoryMonths,
+            ConstructionKind.Fort => BuildCosts.FortMonths,
+            ConstructionKind.Port => BuildCosts.PortMonths,
+            ConstructionKind.Airfield => BuildCosts.AirfieldMonths,
+            _ => BuildCosts.DevelopMonths,
+        };
 
         public static int ConstructionSlots(GameState g, string tag)
         {
@@ -576,9 +596,21 @@ namespace IronFront.Core.Sim
             if (n.Constructions.Any(c => c.Prov == prov && c.Kind == kind)) return "Already under construction";
             if (kind == ConstructionKind.Factory && p.Ind >= MaxFactories(p)) return $"Factory level {p.Ind}/{MaxFactories(p)} — the province can hold no more industry (raise its development)";
             if (kind == ConstructionKind.Fort && p.Fort >= 3) return "Maximum reached";
+            if (kind == ConstructionKind.Fort && p.Dmz > g.Now) return "Demilitarised by treaty";
+            if (kind == ConstructionKind.Port)
+            {
+                if (!p.Coastal || (SeaLanes.Ready && p.SeaCell < 0)) return "Harbours can only be built on the coast";
+                if (p.Port >= MaxPort(n)) return p.Port >= 3 ? "Maximum reached" : "Level 3 needs Harbour Engineering";
+            }
+            if (kind == ConstructionKind.Airfield)
+            {
+                int max = MaxAirfield(n);
+                if (max == 0) return "Requires Powered Flight";
+                if (p.Airfield >= max) return p.Airfield >= 3 ? "Maximum reached" : "Higher levels need Airfield Construction";
+            }
             if (kind == ConstructionKind.Develop && p.Dev >= 10) return "Maximum reached";
             double cost = ConstructionCost(g, tag, prov, kind);
-            if (n.Treasury < cost) return "Needs " + Fmt.Money(cost);
+            if (n.Treasury + WarCredit(g, n) < cost) return "Needs " + Fmt.Money(cost);
             return null;
         }
 
@@ -598,6 +630,8 @@ namespace IronFront.Core.Sim
             if (p.Owner != tag) return;
             if (kind == ConstructionKind.Factory) p.Ind++;
             else if (kind == ConstructionKind.Fort) p.Fort = Math.Min(3, p.Fort + 1);
+            else if (kind == ConstructionKind.Port) p.Port = Math.Min(3, p.Port + 1);
+            else if (kind == ConstructionKind.Airfield) p.Airfield = Math.Min(3, p.Airfield + 1);
             else p.Dev = Math.Min(10, p.Dev + 1);
             if (tag == g.Player) GameLog.Add(g, $"{ConstructionInfo[kind].name} completed in {p.Name}.", LogKind.Econ, prov, tag);
             g.Flags["mapDirty"] = 1;
@@ -655,6 +689,7 @@ namespace IronFront.Core.Sim
             if (id != null && !CanResearch(n, id)) return;
             if (n.Research != null && n.Research != id) n.ResearchProgress *= 0.5;
             n.Research = id;
+            if (id != null && n.Flags.TryGetValue("stolen:" + id, out double stolen)) { n.ResearchProgress += stolen; n.Flags.Remove("stolen:" + id); }
         }
     }
 }

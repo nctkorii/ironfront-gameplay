@@ -25,6 +25,10 @@ namespace IronFront.Tools
         /// <summary>Surveyed road routes between neighbouring provinces, added by the caller.</summary>
         public static List<(int a, int b, float[] pts)> Routes;
 
+        /// <summary>The sea-lane grid (canals, straits, harbours) and the road links that cross major rivers.</summary>
+        public static SeaGrid Sea;
+        public static List<(int a, int b)> RiverCrossings;
+
         public static void Write(MapData map, string dir)
         {
             Directory.CreateDirectory(dir);
@@ -142,6 +146,8 @@ namespace IronFront.Tools
                 ["width"] = map.Width, ["height"] = map.Height, ["worldPerPx"] = (double)Projection.WorldPerPx, ["oceanBody"] = map.OceanBody,
                 ["provinces"] = provs, ["borders"] = borders, ["rivers"] = Rivers ?? new List<object>(),
                 ["routes"] = (Routes ?? new List<(int, int, float[])>()).Select(r => (object)new List<object> { r.a, r.b }.Concat(Nums(r.pts)).ToList()).ToList(),
+                ["sea"] = Sea?.Encode(),
+                ["riverCross"] = (RiverCrossings ?? new List<(int, int)>()).Select(r => (object)new List<object> { r.a, r.b }).ToList(),
             };
             using var fs = File.Create(file);
             using var gz = new GZipStream(fs, CompressionLevel.Optimal);

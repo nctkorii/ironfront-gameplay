@@ -3,7 +3,13 @@ import { HelpModal } from './Menu';
 import { GovernmentPanel, LawsPanel } from './panels/state';
 import { EconomyPanel, TradePanel } from './panels/economy';
 import { BattlePanel, MilitaryPanel, WarsPanel } from './panels/war';
-import { DiplomacyPanel, LedgerPanel, LogPanel, ResearchPanel, RoadsPanel, SettingsPanel } from './panels/world';
+import { LedgerPanel, LogPanel, RoadsPanel, SettingsPanel } from './panels/world';
+import { NegotiationPanel } from './panels/negotiation';
+import { ResearchTree } from './panels/research';
+import { SpiesPanel } from './panels/spies';
+import { CouncilPanel } from './panels/council';
+import { BenchPanel, OccupationPanel } from './panels/occupation';
+import { ForcesPanel } from './NavalAirPanels';
 
 export function Panels() {
   const s = useStore();
@@ -21,9 +27,19 @@ export function Panels() {
     case 'military':
       return <MilitaryPanel />;
     case 'research':
-      return <ResearchPanel />;
+      return <ResearchTree />;
     case 'diplomacy':
-      return <DiplomacyPanel />;
+      return <NegotiationPanel />;
+    case 'spies':
+      return <SpiesPanel />;
+    case 'council':
+      return <CouncilPanel />;
+    case 'forces':
+      return <ForcesPanel />;
+    case 'occupation':
+      return <OccupationPanel />;
+    case 'bench':
+      return <BenchPanel />;
     case 'wars':
       return <WarsPanel />;
     case 'battle':

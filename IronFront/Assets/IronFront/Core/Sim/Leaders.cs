@@ -295,11 +295,12 @@ namespace IronFront.Core.Sim
                 if (dem) list = list.Where(d => d.Party == null || d.Party == n.Ruling).ToList();
                 else if (regime != null) list = list.Where(d => d.Party == null || d.Party == regime).ToList();
             }
-            if (list.Count < (office == "general" ? 3 : 2))
+            int need = office == "general" ? Math.Max(3, Math.Min(60, MaxGenerals(g, tag) + 4)) : 2;
+            if (list.Count < need)
             {
                 // fill out with generated officers and officials
                 var parties = office == "general" || office == "army" || office == "navy" ? new[] { n.Ruling } : new[] { n.Ruling, regime ?? n.Ruling };
-                for (int k = 0; k < (office == "general" ? 4 : 2); k++)
+                for (int k = 0; k < need * 2 && list.Count < need + (office == "general" ? n.Generals.Count : 0); k++)
                 {
                     var d = LeaderData.Generated(tag + (k > 0 ? k.ToString() : ""), office, year, parties[k % parties.Length]);
                     d.Tag = tag;
@@ -334,14 +335,15 @@ namespace IronFront.Core.Sim
             return null;
         }
 
-        public static int MaxGenerals(GameState g, string tag) => 2 + Q.DivisionCount(g, tag) / 10;
+        /// <summary>Generals on active command: enough to staff the corps, armies and army groups.</summary>
+        public static int MaxGenerals(GameState g, string tag) => 3 + Q.DivisionCount(g, tag) / 5 + g.Formations.Values.Count(f => f.Owner == tag && f.Level != FormationLevel.Corps);
 
         public static string HireGeneral(GameState g, string tag, string id)
         {
             var n = g.Nations[tag];
             if (n.Generals.Contains(id)) return "Already on active command";
             if (!Candidates(g, tag, "general").Any(c => c.Id == id)) return "Not available";
-            if (n.Generals.Count >= MaxGenerals(g, tag)) return "No army needs another commander (one per ten divisions)";
+            if (n.Generals.Count >= MaxGenerals(g, tag)) return "No formation needs another general (raise more divisions or armies)";
             if (n.Pp < HireGeneralPp) return $"Needs {HireGeneralPp} political power";
             n.Pp -= HireGeneralPp;
             n.Generals.Add(id);
@@ -353,6 +355,7 @@ namespace IronFront.Core.Sim
             var n = g.Nations[tag];
             n.Generals.Remove(id);
             foreach (var u in g.Units.Values) if (u.Owner == tag && u.General == id) u.General = null;
+            foreach (var f in g.Formations.Values) if (f.Owner == tag) f.Commanders.Remove(id);
         }
 
         public static string AssignGeneral(GameState g, string tag, string id, int unitId)
@@ -360,13 +363,19 @@ namespace IronFront.Core.Sim
             var n = g.Nations[tag];
             if (id != null && !n.Generals.Contains(id)) return "Hire the general first";
             if (!g.Units.TryGetValue(unitId, out var u) || u.Owner != tag) return "No such division";
-            foreach (var o in g.Units.Values) if (o.Owner == tag && o.General == id) o.General = null;
-            u.General = id;
+            // generals command formations: give the division's corps (raising one if need be) this general
+            var f = Formations.Get(g, u.Formation) ?? Formations.Merge(g, new List<Unit> { u }, 0);
+            if (id == null) { f.Commanders.Clear(); return null; }
+            var err = Formations.AddCommander(g, tag, f.Id, id);
+            if (err != null) return err;
+            Formations.Appoint(g, f.Id, id);
             return null;
         }
 
-        /// <summary>A general's bonus to a division: his own, or that of a general commanding troops in the same province.</summary>
-        public static double CommandBonus(GameState g, Unit u, bool attacking)
+        /// <summary>A general's bonus to a division (through its chain of command).</summary>
+        public static double CommandBonus(GameState g, Unit u, bool attacking) => Formations.CommandBonus(g, u, attacking);
+
+        static double OldCommandBonus(GameState g, Unit u, bool attacking)
         {
             string gid = u.General;
             if (gid == null)
@@ -388,21 +397,46 @@ namespace IronFront.Core.Sim
             return b;
         }
 
+        /// <summary>
+        /// The generals of 1900 take their commands: every army and army group gets a commander, and the largest corps
+        /// too (the historical names first, then officers of the period).
+        /// </summary>
+        public static void InitGenerals(GameState g)
+        {
+            foreach (var n in Q.Alive(g).ToList())
+            {
+                var forms = g.Formations.Values.Where(f => f.Owner == n.Tag)
+                    .OrderByDescending(f => (int)f.Level * 100 + Formations.AllDivisions(g, f.Id).Count).ToList();
+                if (forms.Count == 0) continue;
+                int armies = forms.Count(f => f.Level != FormationLevel.Corps);
+                int want = Math.Min(forms.Count, armies + (n.Major ? Math.Max(2, (forms.Count - armies) / 2) : 1));
+                var cands = Candidates(g, n.Tag, "general").Where(c => !n.Generals.Contains(c.Id)).OrderByDescending(c => c.Skill).ToList();
+                for (int i = 0; i < want && i < cands.Count; i++)
+                {
+                    n.Generals.Add(cands[i].Id);
+                    Formations.AddCommander(g, n.Tag, forms[i].Id, cands[i].Id);
+                }
+            }
+        }
+
         /// <summary>Computer nations hire generals when war threatens and give them the largest stacks.</summary>
         public static void AiMonthly(GameState g, Nation n)
         {
             bool war = Q.IsAtWar(g, n.Tag);
-            if (!war && n.Generals.Count >= 1) return;
-            if (n.Generals.Count < Math.Min(3, MaxGenerals(g, n.Tag)) && n.Pp >= HireGeneralPp + 20)
+            int forms = g.Formations.Values.Count(f => f.Owner == n.Tag);
+            int armies = g.Formations.Values.Count(f => f.Owner == n.Tag && f.Level != FormationLevel.Corps);
+            int want = Math.Min(MaxGenerals(g, n.Tag), war ? 2 + armies + forms / 3 : Math.Max(1, armies));
+            for (int k = 0; k < 2 && n.Generals.Count < want && n.Pp >= HireGeneralPp + 20; k++)
             {
                 var best = Candidates(g, n.Tag, "general").Where(c => !n.Generals.Contains(c.Id)).OrderByDescending(c => c.Skill).FirstOrDefault();
-                if (best != null) HireGeneral(g, n.Tag, best.Id);
+                if (best == null || HireGeneral(g, n.Tag, best.Id) != null) break;
             }
-            var free = n.Generals.Where(id => !g.Units.Values.Any(u => u.Owner == n.Tag && u.General == id)).ToList();
+            var free = n.Generals.Where(id => Formations.StaffOf(g, id) == null).ToList();
             if (free.Count == 0) return;
-            var stacks = g.Units.Values.Where(u => u.Owner == n.Tag && u.Transit == null).GroupBy(u => u.Prov)
-                .Where(s => !s.Any(u => u.General != null)).OrderByDescending(s => s.Count()).ToList();
-            for (int i = 0; i < free.Count && i < stacks.Count; i++) stacks[i].First().General = free[i];
+            // the highest formations and the biggest corps get commanders first
+            var need = g.Formations.Values.Where(f => f.Owner == n.Tag && f.Commanders.Count == 0)
+                .OrderByDescending(f => (int)f.Level * 100 + Formations.AllDivisions(g, f.Id).Count).ToList();
+            for (int i = 0; i < free.Count && i < need.Count; i++) Formations.AddCommander(g, n.Tag, need[i].Id, free[i]);
         }
     }
 }

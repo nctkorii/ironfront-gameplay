@@ -73,12 +73,42 @@ export interface Catalog {
   traits: Record<string, string>;
   parties: string[];
   factoryLevels: string[];
+  shipDefs: { id: string; type: string; name: string; speed: number; yard: number; power: number; raid: number; desc: string; tech: string | null }[];
+  airDefs: { id: string; type: string; name: string; range: number; planes: number; desc: string; tech: string | null }[];
+  policies: PolicyDef[];
+  councilTraits: Record<string, string>;
+  spyTraits: Record<string, { name: string; desc: string }>;
+  spyMissions: Record<string, { name: string; days: number; desc: string }>;
+  dealKinds: Record<string, string>;
+  subjectNames: string[];
+  weather: string[];
+  armNames: Record<string, string>;
+  levels: string[];
+  eras: { from: number; name: string }[];
+  occPolicies: Record<string, { name: string; desc: string; extract: number; resist: number }>;
+  passages: { name: string; year: number; month: number; prov: number; cells: number[] }[];
+  seaStep: number;
+  seaW: number;
+}
+
+export interface PolicyDef {
+  id: string;
+  name: string;
+  cat: string;
+  desc: string;
+  pp: number;
+  fx: string[];
+  /** Support by ideology: liberal, conservative, socialist, nationalist (−1..1). */
+  support: number[];
+  war: boolean;
+  peace: boolean;
+  tech: string | null;
 }
 
 // ---- dynamic view ----------------------------------------------------------------------------
 
-/** owner, controller, population (thousands), development, factories, fort, devastation % */
-export type ProvRow = [Tag, Tag, number, number, number, number, number];
+/** owner, controller, population (thousands), development, factories, fort, devastation %, harbour, airfield (−1 = unknown to us) */
+export type ProvRow = [Tag, Tag, number, number, number, number, number, number, number];
 
 export interface NationView {
   tag: Tag;
@@ -93,9 +123,30 @@ export interface NationView {
   faction: string | null;
   stability: number;
   warSupport: number;
+  overlord?: Tag | null;
+  subject?: string;
+  sphere?: Tag | null;
+  infamy?: number;
 }
 
-export type Stance = 'Idle' | 'March' | 'Entrench';
+export type Stance = 'Idle' | 'March' | 'Entrench' | 'Encamp';
+
+export interface TransitView {
+  from: number;
+  to: number;
+  km: number;
+  done: number;
+  wait: number;
+  /** Position now (map px). */
+  x: number;
+  y: number;
+  days: number;
+  unload: number;
+  assault: boolean;
+  cell: number;
+  /** The sea lane (x, y pairs in map px, unwrapped) from the start of this leg. */
+  route: number[] | null;
+}
 
 export interface UnitView {
   id: number;
@@ -121,7 +172,125 @@ export interface UnitView {
   ent: number;
   exp: number;
   general: string | null;
-  transit: { from: number; to: number; km: number; done: number; wait: number } | null;
+  transit: TransitView | null;
+  /** The corps it belongs to (0 = none), organisation 0–100, supply 0–1, garrisoned in the town. */
+  f: number;
+  org: number;
+  sup: number;
+  city: boolean;
+}
+
+export interface FleetView {
+  id: number;
+  owner: Tag;
+  name: string;
+  /** Battleships, cruisers, submarines, carriers. */
+  ships: number[];
+  str: number;
+  org: number;
+  base: number;
+  x: number;
+  y: number;
+  mission: FleetMission;
+  tx: number;
+  ty: number;
+  target: number;
+  returning: boolean;
+  radius: number;
+  power: number;
+  admiral: string | null;
+  route: number[] | null;
+  done: number;
+  km: number;
+  days: number;
+}
+
+export type FleetMission = 'Port' | 'Patrol' | 'Intercept' | 'Escort' | 'Raid' | 'Bombard' | 'Blockade';
+export type AirMission = 'Idle' | 'Superiority' | 'Intercept' | 'Recon' | 'Bombing' | 'Support' | 'NavalPatrol' | 'Airlift';
+
+export interface WingView {
+  id: number;
+  owner: Tag;
+  name: string;
+  type: 'FTR' | 'BMB' | 'RCN' | 'NAV' | 'TRN';
+  planes: number;
+  max: number;
+  org: number;
+  base: number;
+  mission: AirMission;
+  target: number;
+  /** Where it is working (map px). */
+  ax: number;
+  ay: number;
+  sorties: number;
+  range: number;
+  kills: number;
+  losses: number;
+}
+
+export interface FormationView {
+  id: number;
+  owner: Tag;
+  name: string;
+  /** 0 corps, 1 army, 2 army group. */
+  level: number;
+  parent: number;
+  /** The commanding general (a leader id). */
+  cmd: string | null;
+  staff: string[] | null;
+  divs: number;
+}
+
+export interface LeaderMini {
+  id: string;
+  name: string;
+  trait: string;
+  traitName: string;
+  skill: number;
+  tag: Tag;
+  from: number;
+  fx: string[];
+}
+
+/** Troops out of sight: [province, owner, divisions, arm, age in days, source, estimated]. */
+export type Ghost = [number, Tag, number, string, number, string, boolean];
+
+export interface DealItemView {
+  kind: string;
+  giver: Tag;
+  receiver: Tag;
+  prov: number;
+  tag: Tag | null;
+  value: number;
+  months: number;
+  provs: number[];
+  text: string;
+  mutual: boolean;
+}
+
+export interface AssessmentView {
+  score: number | null;
+  known: number;
+  hidden: number;
+  verdict: string;
+  accept: boolean | null;
+  factors: { label: string; value: number | null; private: boolean }[];
+}
+
+export interface ProposalView {
+  id: number;
+  from: Tag;
+  to: Tag;
+  type: string;
+  war: number;
+  status: string;
+  items: DealItemView[];
+  created: number;
+  expires: number;
+  counterOf: number;
+  note: string | null;
+  title: string;
+  assessment: AssessmentView | null;
 }
 
 export interface BattleView {
@@ -140,6 +309,9 @@ export interface BattleView {
   fronts: number[];
   units: number;
   defenders: number;
+  notes?: string[];
+  amphibious?: boolean;
+  river?: boolean;
 }
 
 export interface WarView {
@@ -156,7 +328,7 @@ export interface WarView {
 
 export interface PendingView {
   id: number;
-  kind: 'Event' | 'PeaceOffer' | 'CallToArms' | 'Notice' | 'TradeOffer' | 'Election';
+  kind: 'Event' | 'PeaceOffer' | 'CallToArms' | 'Notice' | 'TradeOffer' | 'Election' | 'Proposal' | 'Council';
   title: string;
   desc: string;
   pic: string | null;
@@ -164,6 +336,7 @@ export interface PendingView {
   news: boolean;
   eventId?: string | null;
   options: { label: string; tooltip: string | null }[];
+  ref?: number;
 }
 
 export interface LogView {
@@ -263,6 +436,7 @@ export interface TechView {
   can: boolean;
   cost: number;
   fx: string[];
+  grants?: string | null;
 }
 
 export interface LawView {
@@ -345,6 +519,23 @@ export interface View {
   battles: { prov: number; attackers: Tag[]; defenders: Tag[]; atkLoss: number; defLoss: number; won: boolean }[];
   disasters: { id: number; kind: string; name: string; tag: Tag; provs: number[]; deaths: number; damage: number }[];
   me: MeView | null;
+  fleets: FleetView[];
+  wings: WingView[];
+  /** Naval battles, air combats, bombings of the day: [x, y, kind]. */
+  clashes: [number, number, number][];
+  /** One character per province: the player's intelligence level ('0' unknown … '3' confirmed), and what is known of its city. */
+  intel: string;
+  city: string;
+  ghosts: Ghost[];
+  /** One character per province: today's weather (index into the catalog's names). */
+  wx: string;
+  formations: FormationView[];
+  leaders: Record<string, LeaderMini | null>;
+  /** [our corps, the other corps, province]: transfers asked for, ready now the two stand together. */
+  transferReady: number[][];
+  proposals: ProposalView[];
+  migrated?: boolean;
+  occupied?: number;
 }
 
 /** A day's update from the clock: armies and battles, plus whatever changed. */
@@ -360,6 +551,17 @@ export interface LiteView {
   pending: PendingView[];
   over: View['over'];
   meLite: { treasury: number; manpower: number; pp: number; stability: number; warSupport: number; production: MeView['production'] } | null;
+  fleets: FleetView[];
+  wings: WingView[];
+  clashes: [number, number, number][];
+  intel: string;
+  city: string;
+  ghosts: Ghost[];
+  wx: string;
+  formations: FormationView[];
+  leaders: Record<string, LeaderMini | null>;
+  transferReady: number[][];
+  proposals: ProposalView[];
 }
 
 export type Update = View | LiteView;
@@ -419,6 +621,22 @@ export interface ProvinceDetail {
   building: { kind: string; months: number; total: number }[];
   intel: string;
   battle: BattleView | null;
+  cityVis: number;
+  port: number;
+  airfield: number;
+  resistance: number;
+  compliance: number;
+  occPolicy: string | null;
+  extract: number;
+  supply: number;
+  weather: string;
+  urban: boolean;
+  dmz: boolean;
+  rivers: number[];
+  seen: number;
+  source: string | null;
+  surveyed: number;
+  garrison: number;
 }
 
 export interface NationDetail {
@@ -448,6 +666,176 @@ export interface NationDetail {
   actions: Record<string, string | null>;
   intel: number;
   intelLevel: number;
+  overlord: Tag | null;
+  subject: string;
+  sphere: Tag | null;
+  infamy: number;
+  subjects: { tag: Tag; kind: string }[];
+  coalition: Tag[] | null;
+  treaties: number;
+  polIntel: boolean;
+}
+
+// ---- the chain of command, negotiation, espionage, councils ---------------------------------------------
+
+export interface BrigadeCard {
+  arm: string;
+  name: string;
+  str: number;
+  battalions: number;
+  companies: number[];
+  batStr: number[];
+}
+
+export interface DivisionCard {
+  id: number;
+  name: string;
+  type: string;
+  str: number;
+  org: number;
+  sup: number;
+  exp: number;
+  ent: number;
+  stance: Stance;
+  prov: number;
+  men: number;
+  battle: number;
+  city: boolean;
+  moving: boolean;
+  brigades: BrigadeCard[];
+}
+
+export interface FormationDetail {
+  id: number;
+  name: string;
+  owner: Tag;
+  level: number;
+  levelName: string;
+  parent: { id: number; name: string; level: number } | null;
+  staff: (LeaderMini | null)[];
+  children: FormationView[] | null;
+  divisions: DivisionCard[] | null;
+  free: { leader: LeaderMini | null; on: string | null }[] | null;
+  parents: { id: number; name: string }[] | null;
+  bonus: number;
+}
+
+export interface DealOption {
+  kind: string;
+  giver: 'me' | 'them';
+  prov: number;
+  tag: Tag | null;
+  value: number;
+  months: number;
+  provs: number[];
+  err: string | null;
+  text: string;
+  mutual: boolean;
+}
+
+export interface DealOptions {
+  partner: Tag;
+  war: { id: number; name: string; score: number; ceasefire: number; armistice: boolean } | null;
+  options: DealOption[];
+  relation: number;
+  pp: number;
+  treaties: TreatyView[];
+  open: ProposalView[];
+}
+
+export interface TreatyView {
+  id: number;
+  name: string;
+  date: GameDate;
+  type: string;
+  parties: Tag[];
+  broken: boolean;
+  items: string[];
+}
+
+export interface SpyView {
+  id: number;
+  name: string;
+  codename: string;
+  skill: number;
+  loyalty: number;
+  exp: number;
+  specialty: string;
+  traits: string[];
+  cover: string;
+  coverQ: number;
+  cost: number;
+  status: string;
+  target: Tag | null;
+  position: string | null;
+  level: number;
+  network: number;
+  mission: string;
+  days: number;
+  total: number;
+  prov: number;
+  arg: string | null;
+  risk: number;
+  missionRisks: Record<string, number> | null;
+}
+
+export interface SpiesView {
+  agents: SpyView[];
+  lost: SpyView[];
+  pool: { name: string; codename: string; skill: number; loyalty: number; specialty: string; traits: string[]; cover: string; coverQ: number; cost: number; days: number }[];
+  max: number;
+  counterIntel: number;
+  security: number;
+  networks: Record<Tag, number>;
+  targets: { tag: Tag; security: number; net: number; enemy: boolean }[];
+  upkeep: number;
+  treasury: number;
+}
+
+export interface CouncilMember {
+  id: string;
+  name: string;
+  office: string;
+  ideology: number;
+  influence: number;
+  loyalty: number;
+  traits: string[];
+  favours: string[];
+  opposes: string[];
+  friends: string[];
+  rivals: string[];
+  age: number;
+}
+
+export interface CouncilView {
+  bodies: { name: string; short: string; rule: string; seats: number; desc: string; proposes: boolean; members: CouncilMember[]; seatShares: number[] | null }[];
+  enacted: string[];
+  available: { id: string; enacted: boolean; err: string | null; prediction: { pass: boolean; why: string | null; votes: { body: string; rule: string; yes: number; pass: boolean; why: string[] }[] } }[];
+  session: boolean;
+  nextSession: GameDate;
+  pp: number;
+  lobbyCost: number;
+  maxAgenda: number;
+  gov: string;
+  ruling: number;
+  agendaErr: string | null;
+}
+
+export interface OccupationView {
+  owner: Tag;
+  policy: string;
+  provinces: { id: number; resistance: number; compliance: number; extract: number; garrison: number; core: boolean }[];
+}
+
+export interface SeaQuote {
+  error: string | null;
+  days: number;
+  route: number[] | null;
+  free: number;
+  threats: { fleet: string; owner: Tag; power: number }[];
+  hostile: boolean;
+  defended: boolean;
+  port: number;
 }
 
 /** move: [province, days, within a month's march, how the last leg is travelled: 'r' rail, 'd' road, 'o' open country (war zone), 'f' ferry] */

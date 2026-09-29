@@ -1,5 +1,7 @@
 ## Session Log
 
+- 2026-09-29 — Netlify web republish: verified the 10:51 AM Netlify Drop deploy matched the current `iron-front/dist/index.html`, confirmed it became the published production deploy, and checked the public HTML, JS, CSS, engine loader, and map against local files (all HTTP 200 and byte-identical). No mistakes or user corrections. The already uploaded deploy worked; no second upload was needed. Next time, check recent deploys before uploading and verify the published files against `dist`.
+- 2026-09-29 — Web republish preparation: rebuilt the current C# WebAssembly engine and Vite site, passed the gameplay API smoke test, and verified the production preview and key assets return HTTP 200. No mistakes or user corrections. The previous public site is not linked in this workspace, so identifying the live deployment remains necessary. Next time, record the site ID or URL after publishing to make updates direct.
 - 2026-09-29 — GitHub folder upload: pushed the top-level repo, including `IronFront/`, `iron-front/`, and `tools/`, to private `nctkorii/ironfront-gameplay`; backed up the nested web `.git` under the root `.git/backups/` so future commands use one repo. A new C# source appeared during the push and compiled successfully. Small mistake: left a `?` unquoted in a `gh api` path under zsh; corrected by quoting the path. No user corrections. Next time, quote shell arguments containing glob characters and push from the top level.
 - 2026-09-29 — Unity folder dependency question: traced the web WebAssembly build to C# under `IronFront/Assets/IronFront/Core/` and map generation to `IronFront/Assets/IronFront/Resources/`. No mistakes or user corrections. Project references showed why web development edits Unity-folder files. Next time, warn that deleting the whole Unity folder breaks engine and map rebuilds; only separate it after relocating shared sources and updating paths.
 - 2026-09-28 16:55 EDT — Folder roles: confirmed `iron-front/` is the playable Vite/Preact web and Electron app, while `IronFront/` is the Unity project and source of the shared C# rules compiled into browser WebAssembly. No mistakes or user corrections. Project references made the dependency clear. Next time, describe both as parts of the game and specify which folder to edit for UI versus rules.
@@ -15,6 +17,7 @@
 
 ## What Worked / What Didn’t
 
+- Netlify project `lustrous-buttercream-a9f5df` hosts the public web game at https://lustrous-buttercream-a9f5df.netlify.app/; the 2026-09-29 10:51 AM Drop deploy (`6abbd08e1dc6dd07f8cac82b`) is published.
 - The `tools/Sim` `webtest` command exercises the web API through 12 turns and save/load; it passed on 2026-09-28.
 - Menu copy says play continues beyond 1945, but `Turns.EndYear` is 1946.
 - `iron-front/` contains the Vite/Preact web source; `IronFront/` is the Unity project, and `web/` contains generated assets.
@@ -36,4 +39,4 @@
 
 ## Open Questions / Next Time
 
-- Confirm whether future “host” requests mean local preview or a public URL.
+- Future web updates: build from `iron-front/`, publish to the existing Netlify project `lustrous-buttercream-a9f5df`, then compare representative live files with `dist`.

@@ -307,8 +307,8 @@ namespace IronFront.Core.Sim
         public List<string> Techs = new List<string>();
         public string Research;
         public double ResearchProgress;
-        public int[] Navy = new int[4];
-        public int[] Air = new int[2];
+        public int[] Navy = new int[5];
+        public int[] Air = new int[5];
         public List<Construction> Constructions = new List<Construction>();
         public List<ProductionItem> Production = new List<ProductionItem>();
         public List<RoadProject> RoadProjects = new List<RoadProject>();
@@ -387,6 +387,8 @@ namespace IronFront.Core.Sim
         public double Threshold = 1;
         public string EventOnWin, EventTag;
         public bool Fired;
+        /// <summary>Months after which the great powers impose a settlement if the attackers are clearly ahead (0 = never).</summary>
+        public int MediateAfter = 12;
     }
 
     public sealed class War

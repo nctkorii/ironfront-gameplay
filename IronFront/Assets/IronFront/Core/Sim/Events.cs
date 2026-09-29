@@ -126,6 +126,7 @@ namespace IronFront.Core.Sim
         {
             if (!ById.TryGetValue(id, out var e) || !g.Nations.TryGetValue(tag, out var n) || !n.Alive) return;
             Fire(g, e, tag);
+            Cache.TouchDiplo(g);
         }
 
         public static void Resolve(GameState g, string eventId, string tag, int option, int reference = 0)
@@ -133,6 +134,7 @@ namespace IronFront.Core.Sim
             if (eventId == Disasters.EventId) { Disasters.Resolve(g, reference, option); return; }
             if (!ById.TryGetValue(eventId, out var e) || option < 0 || option >= e.Options.Count) return;
             e.Options[option].Effect?.Invoke(g, tag);
+            Cache.TouchDiplo(g);
             GameLog.Add(g, $"{e.Title}: {e.Options[option].Label}", LogKind.Event, 0, tag);
         }
     }
@@ -190,6 +192,7 @@ namespace IronFront.Core.Sim
             {
                 int uid = g.NextUnitId++;
                 g.Units[uid] = new Unit { Id = uid, Owner = tag, Type = type, Prov = id, Str = str, Exp = 0.1, Name = DivisionNames.Next(g, tag, type) };
+                Formations.AssignNew(g, g.Units[uid]);
             }
             Cache.TouchUnits(g);
         }

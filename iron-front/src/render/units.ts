@@ -1,8 +1,10 @@
 // Armies on the map. Every division moves along the actual roads and railways between the engine's daily updates
 // (smoothly, never hopping from province to province), by train on the railways, by lorry on the roads, on foot or on
-// horseback, and by troopship at sea. Each stack is one period figure (its heaviest arm) that grows as the camera rises,
-// dug-in stacks sit in trench works, battles flash and smoke, and a counter carries the division's designation, a NATO
-// symbol for its arm, its strength and what it is doing. Counters that crowd together when zoomed out merge into one.
+// horseback, and by troopship along the sea lanes. Each corps is one period figure (its heaviest arm) at a fixed
+// physical size — it does not swell as the camera rises; from afar the counters carry the army — dug-in corps sit in
+// trench works, battles flash and smoke, and a counter carries the corps' designation, its commander's portrait, a
+// NATO symbol for its arm, strength, cohesion and what it is doing. Counters that crowd together when zoomed out
+// merge into one. Troops out of sight leave faded counters where they were last seen, or estimates from our agents.
 import * as THREE from 'three';
 import type { BattleView, Tag, UnitView, View } from '../types';
 import type { MapRenderer } from './MapRenderer';
@@ -11,9 +13,35 @@ import { MAP_W, nearestCopy, pxToWorld } from '../map/world';
 import { groundAt } from './ground';
 import { geometry } from './models';
 import { flagCanvas } from '../ui/flags';
-import { along, route, seat, seaRoute, type Route } from './routes';
+import { along, route, seat, type Route } from './routes';
 import { natoSvg } from '../ui/nato';
 import { procGeometry } from './vehicles';
+import { portraitUrl } from '../ui/portrait';
+
+/** A division's figure height in world units: fixed, whatever the zoom (about 8 km: exaggerated so it reads close up). */
+export const FIGURE = 0.075;
+
+/** A sea lane from the engine as a route (unwrapped map px). */
+const seaRoutes = new Map<string, Route>();
+function seaRouteOf(t: { route: number[] | null; x: number; y: number }): Route {
+  const pts = t.route && t.route.length >= 4 ? t.route : [t.x, t.y, t.x, t.y];
+  const key = pts.length + ':' + pts[0] + ':' + pts[1] + ':' + pts[pts.length - 2] + ':' + pts[pts.length - 1];
+  let r = seaRoutes.get(key);
+  if (r) return r;
+  const n = pts.length / 2;
+  const P = new Float32Array(pts.length), C = new Float32Array(n);
+  let len = 0;
+  for (let i = 0; i < n; i++) {
+    P[i * 2] = pts[i * 2];
+    P[i * 2 + 1] = pts[i * 2 + 1];
+    if (i) len += Math.hypot(P[i * 2] - P[i * 2 - 2], P[i * 2 + 1] - P[i * 2 - 1]);
+    C[i] = len;
+  }
+  r = { pts: P, cum: C, len: Math.max(len, 1e-3) };
+  if (seaRoutes.size > 400) seaRoutes.clear();
+  seaRoutes.set(key, r);
+  return r;
+}
 
 export const TYPE_CODE: Record<string, string> = { inf: 'INF', cav: 'CAV', art: 'ART', tank: 'ARM', mot: 'MOT' };
 
@@ -65,11 +93,13 @@ interface Stack {
   wx: number;
   wz: number;
   merged: string[];
+  formation: number;
+  ghost: boolean;
 }
 
 export interface UnitLayerCallbacks {
-  onStackClick: (units: number[], owner: Tag, prov: number, ev: MouseEvent) => void;
-  onStackContext: (prov: number, ev: MouseEvent) => void;
+  onStackClick: (units: number[], owner: Tag, prov: number, ev: MouseEvent, formation: number) => void;
+  onStackContext: (prov: number, ev: MouseEvent, formation: number, owner: Tag) => void;
   onBattleClick: (battle: BattleView) => void;
   onClusterClick: (x: number, z: number) => void;
 }
@@ -133,6 +163,7 @@ const STANCE_ICON: Record<string, string> = {
   Battle: '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8"/></svg>',
   Rail: '<svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3 10l1.5-2M9 10l-1.5-2" stroke="currentColor" stroke-width="1.2"/></svg>',
   Sea: '<svg viewBox="0 0 12 12"><path d="M6 1v8M3 4h6M2 7c1 3 7 3 8 0" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
+  Encamp: '<svg viewBox="0 0 12 12"><path d="M1 10L6 2l5 8zM6 2v8M4 10l2-3 2 3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
 };
 
 export class UnitLayer {
@@ -188,16 +219,20 @@ export class UnitLayer {
     for (const u of units) this.plan(u, now, ms);
     for (const [id, a] of this.anims) if (!a.seen) this.anims.delete(id);
 
-    // stacks: divisions of one owner standing together, marching together on the same stretch, or sailing together
+    // stacks: the divisions of one corps standing together, marching together on the same stretch, or sailing together
+    // (garrisons inside a town are shown by the town, not as field forces)
     const groups = new Map<string, UnitView[]>();
     for (const u of units) {
+      if (u.city && !u.transit && u.next <= 0 && !u.battle) continue;
       const state = u.transit ? `T${u.transit.from}-${u.transit.to}-${Math.round((u.transit.done / Math.max(1, u.transit.km)) * 6)}`
         : u.next > 0 ? `M${u.prov}-${u.next}-${Math.round(u.prog * 8)}-${u.battle}` : `S${u.prov}`;
-      const key = `${u.owner}|${state}`;
+      const key = `${u.owner}|${u.f ?? 0}|${state}`;
       let l = groups.get(key);
       if (!l) groups.set(key, (l = []));
       l.push(u);
     }
+    // what we cannot see: estimates from our agents, and where enemy troops were last seen
+    this.ghosts = (v.ghosts ?? []).filter((gh) => !units.some((u) => u.prov === gh[0] && u.owner === gh[1]));
     // standing stacks of several owners in one province sit side by side
     const slots = new Map<number, string[]>();
     for (const [key, l] of groups) {
@@ -222,18 +257,18 @@ export class UnitLayer {
             this.cb.onClusterClick(x, z);
             return;
           }
-          this.cb.onStackClick(s.units.map((u) => u.id), s.owner, s.prov, ev);
+          this.cb.onStackClick(s.units.map((u) => u.id), s.owner, s.prov, ev, s.formation);
         });
         badge.addEventListener('contextmenu', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
           const s = this.stacks.get(key);
-          if (s && !s.transit) this.cb.onStackContext(s.prov, ev);
+          if (s && !s.transit) this.cb.onStackContext(s.prov, ev, s.formation, s.owner);
         });
         this.overlay.appendChild(badge);
         st = {
           key, owner: l[0].owner, prov: l[0].prov, units: l, lead: l[0].id, dominant: 'inf', moving: false, mode: '', transit: false, entrenched: 0, battle: 0,
-          stance: 'Idle', slot: 0, slots: 1, badge, html: '', selected: false, sx: 0, sy: 0, shown: false, wx: 0, wz: 0, merged: [],
+          stance: 'Idle', slot: 0, slots: 1, badge, html: '', selected: false, sx: 0, sy: 0, shown: false, wx: 0, wz: 0, merged: [], formation: l[0].f ?? 0, ghost: false,
         };
         this.stacks.set(key, st);
       }
@@ -248,7 +283,8 @@ export class UnitLayer {
       st.mode = l[0].mode;
       st.battle = l.find((u) => u.battle)?.battle ?? 0;
       st.entrenched = Math.max(...l.map((u) => (u.stance === 'Entrench' && !st!.moving ? Math.max(1, u.ent) : 0)));
-      st.stance = st.battle ? 'Battle' : st.transit ? 'Sea' : st.moving && st.mode === 'r' ? 'Rail' : l.some((u) => u.stance === 'Entrench') ? 'Entrench' : st.moving ? 'March' : 'Idle';
+      st.formation = l[0].f ?? 0;
+      st.stance = st.battle ? 'Battle' : st.transit ? 'Sea' : st.moving && st.mode === 'r' ? 'Rail' : l.some((u) => u.stance === 'Entrench') ? 'Entrench' : l.every((u) => u.stance === 'Encamp') ? 'Encamp' : st.moving ? 'March' : 'Idle';
       st.selected = l.some((u) => selected.has(u.id));
       const sl = slots.get(st.prov);
       st.slot = sl && !st.moving && !st.transit ? sl.indexOf(key) : 0;
@@ -260,6 +296,37 @@ export class UnitLayer {
       s.badge.remove();
       this.stacks.delete(key);
     }
+    this.syncGhosts(v);
+  }
+
+  private ghosts: import('../types').Ghost[] = [];
+  private ghostEls = new Map<string, HTMLDivElement>();
+
+  /** Faded counters for troops out of sight: last seen (with how long ago), or estimated by our agents. */
+  private syncGhosts(v: View) {
+    const keep = new Set<string>();
+    for (const g of this.ghosts) {
+      const [prov, owner, count, arm, age, source, est] = g;
+      const key = `${prov}|${owner}`;
+      keep.add(key);
+      let el = this.ghostEls.get(key);
+      if (!el) {
+        el = document.createElement('div');
+        el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        this.overlay.appendChild(el);
+        this.ghostEls.set(key, el);
+      }
+      const n = v.nations[owner];
+      const src = source === 'spy' ? 'agents' : source === 'spy?' ? 'agents (doubtful)' : source === 'recon' ? 'aerial reconnaissance' : source === 'naval' ? 'naval patrols' : source === 'contact' ? 'the front line' : source;
+      el.className = `counter ghost ${est ? 'estimated' : 'lastseen'}`;
+      el.style.setProperty('--nation', n?.color ?? '#888');
+      const html = `<img class="c-flag" src="${flagUrl(owner, n?.flag ?? '')}" alt=""><span class="c-nato">${natoSvg(arm)}</span><span class="c-body"><span class="c-name">${est ? '≈' : ''}${count} div.</span><span class="c-age">${age > 0 ? `${age}d ago` : 'estimate'}</span></span>`;
+      if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+      el.dataset.tip = `${n?.name ?? owner}: ${est ? 'about' : ''} ${count} division${count === 1 ? '' : 's'} (${arm})
+${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age === 1 ? '' : 's'} ago by ${src} — they may have moved`}`;
+      (el as any).__prov = prov;
+    }
+    for (const [key, el] of this.ghostEls) if (!keep.has(key)) { el.remove(); this.ghostEls.delete(key); }
   }
 
   /** Chain a division's movement since the last update onto the roads it took. */
@@ -278,10 +345,12 @@ export class UnitLayer {
       if (t1 > t0 + 1e-4) segs.push({ kind: 'route', r, t0, t1, len: (t1 - t0) * r.len });
     };
     if (u.transit) {
-      const r = seaRoute(u.transit.from, u.transit.to);
+      const r = seaRouteOf(u.transit);
       const f1 = u.transit.km > 0 ? u.transit.done / u.transit.km : 0;
-      const f0 = a.next === -2 && a.prov === u.transit.from ? a.prog : 0;
-      if (a.next === -2 && a.prov === u.transit.from && f1 > f0) segs.push({ kind: 'route', r, t0: f0, t1: f1, len: (f1 - f0) * r.len });
+      const sameLeg = a.next === -2 && a.prov === u.transit.from && (a as any).leg === r;
+      const f0 = sameLeg ? a.prog : 0;
+      if (sameLeg && f1 > f0) segs.push({ kind: 'route', r, t0: f0, t1: f1, len: (f1 - f0) * r.len });
+      (a as any).leg = r;
       a.prov = u.transit.from;
       a.next = -2;
       a.prog = f1;
@@ -296,10 +365,11 @@ export class UnitLayer {
       a.prog = u.prog;
     } else {
       if (a.next === u.prov && a.next > 0) road(a.prov, a.next, a.prog, 1);
-      else if (a.next === -2 && a.prov !== u.prov) {
-        // landed from the sea
-        const r = seaRoute(a.prov, u.prov);
+      else if (a.next === -2 && (a as any).leg) {
+        // landed from the sea: finish the voyage, then ashore
+        const r = (a as any).leg as Route;
         if (a.prog < 1) segs.push({ kind: 'route', r, t0: a.prog, t1: 1, len: (1 - a.prog) * r.len });
+        (a as any).leg = null;
       }
       a.prov = u.prov;
       a.next = -1;
@@ -322,7 +392,7 @@ export class UnitLayer {
 
   private targetOf(u: UnitView) {
     if (u.transit) {
-      const r = seaRoute(u.transit.from, u.transit.to);
+      const r = seaRouteOf(u.transit);
       return along(r, u.transit.km > 0 ? u.transit.done / u.transit.km : 0);
     }
     if (u.next > 0) return along(route(u.prov, u.next), u.prog);
@@ -395,12 +465,17 @@ export class UnitLayer {
     const avg = st.units.reduce((a, u) => a + u.str, 0) / st.units.length;
     const lead = st.units[0];
     const rel = st.owner === me ? 'mine' : me && v.wars.some((w) => (w.attackers.includes(me) && w.defenders.includes(st.owner)) || (w.defenders.includes(me) && w.attackers.includes(st.owner))) ? 'enemy' : 'other';
-    const title = st.units.length === 1 ? shortName(lead.name) : `${st.units.length} divisions`;
+    const f = st.formation ? v.formations?.find((x) => x.id === st.formation) : undefined;
+    const corpsName = f ? shortCorps(f.name) : '';
+    const title = st.units.length === 1 ? shortName(lead.name) : corpsName || `${st.units.length} divisions`;
     const ent = st.entrenched > 0 && st.stance === 'Entrench' ? `<span class="c-pips">${'▮'.repeat(st.entrenched)}</span>` : '';
-    const html = `<img class="c-flag" src="${flagUrl(st.owner, n?.flag ?? '')}" alt=""><span class="c-nato">${natoSvg(st.transit ? 'sea' : st.dominant)}</span>`
-      + `<span class="c-body"><span class="c-name">${title}</span><span class="c-bar"><i style="width:${Math.round(avg)}%;background:${avg > 66 ? '#9ccf6b' : avg > 33 ? '#e6c14a' : '#e0553b'}"></i></span></span>`
+    const org = st.units.reduce((a, u) => a + (u.org ?? 100), 0) / st.units.length;
+    const cmd = f?.cmd ? v.leaders?.[f.cmd] : null;
+    const face = cmd ? `<img class="c-cmd" src="${portraitUrl(cmd.id, cmd.tag || st.owner, { year: v.date.y })}" alt="">` : '';
+    const html = `<img class="c-flag" src="${flagUrl(st.owner, n?.flag ?? '')}" alt="">${face}<span class="c-nato">${natoSvg(st.transit ? 'sea' : st.dominant)}</span>`
+      + `<span class="c-body"><span class="c-name">${title}${st.units.length > 1 && corpsName ? ` <em>${st.units.length}</em>` : ''}</span><span class="c-bar"><i style="width:${Math.round(avg)}%;background:${avg > 66 ? '#9ccf6b' : avg > 33 ? '#e6c14a' : '#e0553b'}"></i></span><span class="c-org"><i style="width:${Math.round(org)}%"></i></span></span>`
       + (st.stance !== 'Idle' ? `<span class="c-stance s-${st.stance.toLowerCase()}">${STANCE_ICON[st.stance] ?? ''}${ent}</span>` : '')
-      + (st.units.some((u) => u.oos) ? '<span class="c-oos">!</span>' : '');
+      + (st.units.some((u) => u.oos) ? '<span class="c-oos" title="Out of supply">!</span>' : '');
     const cls = `counter ${rel}${st.selected ? ' selected' : ''}${st.stance === 'Battle' ? ' fighting' : ''}`;
     if (html !== st.html) {
       st.badge.innerHTML = html;
@@ -408,8 +483,9 @@ export class UnitLayer {
     }
     if (st.badge.className !== cls) st.badge.className = cls;
     st.badge.style.setProperty('--nation', n?.color ?? '#888');
-    const names = st.units.slice(0, 6).map((u) => `${u.name} (${Math.round(u.str)}%)`).join('\n');
-    st.badge.dataset.tip = `${n?.name ?? st.owner}\n${names}${st.units.length > 6 ? `\n… and ${st.units.length - 6} more` : ''}${lead.general ? `\nGeneral ${lead.general}` : ''}`;
+    const names = st.units.slice(0, 6).map((u) => `${u.name} (${Math.round(u.str)}% · org ${Math.round(u.org ?? 100)}%)`).join('\n');
+    const sup = Math.min(...st.units.map((u) => u.sup ?? 1));
+    st.badge.dataset.tip = `${f ? f.name + ' — ' : ''}${n?.name ?? st.owner}\n${names}${st.units.length > 6 ? `\n… and ${st.units.length - 6} more` : ''}${cmd ? `\nCommanded by ${cmd.name} (${cmd.traitName}, ${'★'.repeat(cmd.skill)})` : ''}${st.owner === me ? `\nSupply ${Math.round(sup * 100)}%` : ''}`;
   }
 
   /** Muzzle flashes and smoke at a place (a battle's front). */
@@ -441,12 +517,13 @@ export class UnitLayer {
     const now = performance.now();
     const camX = this.r.rig.target.x;
     for (const a of this.anims.values()) this.advance(a, now);
-    // figure height: a steady size on screen (a little larger close up), so armies always read but never swamp the map
-    const near = THREE.MathUtils.clamp((Math.log(h) - Math.log(3)) / (Math.log(120) - Math.log(3)), 0, 1);
-    const fig = this.r.pxWorld() * THREE.MathUtils.lerp(46, 18, near);
+    // figure height: a fixed physical size — the models do not swell as the camera rises; once they would be only
+    // a few pixels tall they are left out (the counters carry the army from afar)
+    const fig = FIGURE;
     this.figure = fig;
     const s = fig / 1.8;
-    const showModels = h < 150;
+    const figPx = fig / this.r.pxWorld();
+    const showModels = figPx > 5;
     this.pool.begin();
     let ringN = 0, shadowN = 0;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
@@ -527,6 +604,7 @@ export class UnitLayer {
     this.shadows.instanceMatrix.needsUpdate = true;
     this.pool.end();
     this.declutter(shown, h);
+    this.placeGhosts(camX, w, hh, h);
     this.drawBattles(h, t, camX);
     this.runEffects(dt, h);
   }
@@ -535,7 +613,10 @@ export class UnitLayer {
   private declutter(shown: Stack[], h: number) {
     shown.sort((a, b) => (a.selected === b.selected ? a.sy - b.sy : a.selected ? -1 : 1));
     const placed: Stack[] = [];
-    const W = h > 30 ? 70 : 54, H = 20;
+    // counters keep a steady size on screen, compact from afar (and merge where they would overlap)
+    const compact = h > 40;
+    const W = compact ? 60 : 84, H = compact ? 18 : 24;
+    for (const st of shown) st.badge.classList.toggle('compact', compact);
     for (const st of shown) {
       const host = placed.find((o) => o.owner === st.owner && Math.abs(o.sx - st.sx) < W && Math.abs(o.sy - st.sy) < H);
       if (host && !st.selected) {
@@ -562,6 +643,19 @@ export class UnitLayer {
       } else if (extra) {
         extra.remove();
       }
+    }
+  }
+
+  private placeGhosts(camX: number, w: number, hh: number, h: number) {
+    for (const el of this.ghostEls.values()) {
+      const prov = (el as any).__prov as number;
+      const [px, py] = seat(prov);
+      let [x, z] = pxToWorld(px, py);
+      x = nearestCopy(x, camX) + this.figure * 2.1;
+      const pr = this.r.project(new THREE.Vector3(x, groundAt(x, z) + this.figure * 1.3, z));
+      const on = pr.visible && pr.x > -60 && pr.x < w + 60 && pr.y > -30 && pr.y < hh + 30 && h < 110;
+      el.style.display = on ? '' : 'none';
+      if (on) el.style.transform = `translate(${Math.round(pr.x)}px, ${Math.round(pr.y)}px) translate(-50%, -100%)`;
     }
   }
 
@@ -620,6 +714,17 @@ export class UnitLayer {
     if (!a) return null;
     return pxToWorld(((a.x % MAP_W) + MAP_W) % MAP_W, a.y);
   }
+}
+
+/** "XII. Armeekorps" → "XII. AK", "IIe Corps d'Armée" → "IIe CA", "IV Corps" stays. */
+export function shortCorps(name: string) {
+  return name
+    .replace('. Armeekorps', '. AK')
+    .replace(" Corps d'Armée", ' CA')
+    .replace(" Corpo d'Armata", ' CdA')
+    .replace(' Army Corps', ' AC')
+    .replace('Heeresgruppe ', 'HGr ')
+    .replace('Army Group', 'AG');
 }
 
 /** "3. Infanterie-Division" → "3. Inf.-Div."; "12th Infantry Division" → "12th Inf. Div." */

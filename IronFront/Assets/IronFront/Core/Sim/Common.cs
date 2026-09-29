@@ -15,6 +15,20 @@ namespace IronFront.Core.Sim
         public Dictionary<int, List<Unit>> UnitIndex = new Dictionary<int, List<Unit>>();
         public readonly Dictionary<string, HashSet<int>> Visible = new Dictionary<string, HashSet<int>>();
         public int VisibleTurn = -1;
+        /// <summary>Diplomatic state (wars, alliances, access, subjects) — bumped whenever it changes; caches below follow it.</summary>
+        public int DiploVersion = 1, DiploCached = -1, DiploDay = -1;
+        public readonly Dictionary<(string, string), bool> Friend = new Dictionary<(string, string), bool>();
+        public readonly Dictionary<(string, string), bool> War = new Dictionary<(string, string), bool>();
+        public readonly Dictionary<string, HashSet<string>> Allies = new Dictionary<string, HashSet<string>>();
+        public readonly Dictionary<string, HashSet<string>> Enemies = new Dictionary<string, HashSet<string>>();
+
+        public void CheckDiplo(GameState g)
+        {
+            if (DiploCached == DiploVersion && DiploDay == g.Day) return;
+            Friend.Clear(); War.Clear(); Allies.Clear(); Enemies.Clear();
+            DiploCached = DiploVersion;
+            DiploDay = g.Day;
+        }
     }
 
     public static class Cache
@@ -23,6 +37,7 @@ namespace IronFront.Core.Sim
         public static SimCache Of(GameState g) => Table.GetValue(g, _ => new SimCache());
         public static void TouchMods(GameState g) => Of(g).ModsVersion++;
         public static void TouchUnits(GameState g) { var c = Of(g); c.UnitsVersion++; c.VisibleTurn = -1; }
+        public static void TouchDiplo(GameState g) { var c = Of(g); c.DiploVersion++; c.VisibleTurn = -1; }
     }
 
     public static class Rand
@@ -113,6 +128,7 @@ namespace IronFront.Core.Sim
                 m.Add(GovEffects[n.Gov]);
                 foreach (var mod in n.Modifiers) m.Add(mod.Effects);
                 m.Add(Leaders.CabinetMods(n));
+                m.Add(Council.PolicyMods(n));
             }
             c.Mods[tag] = (c.ModsVersion, m);
             return m;
@@ -166,6 +182,16 @@ namespace IronFront.Core.Sim
         public static bool AtWar(GameState g, string a, string b)
         {
             if (a == b || a == null || b == null) return false;
+            var c = Cache.Of(g);
+            c.CheckDiplo(g);
+            if (c.War.TryGetValue((a, b), out bool v)) return v;
+            v = AtWarRaw(g, a, b);
+            c.War[(a, b)] = v;
+            return v;
+        }
+
+        static bool AtWarRaw(GameState g, string a, string b)
+        {
             foreach (var w in g.Wars)
             {
                 char sa = SideOf(w, a);
@@ -178,7 +204,18 @@ namespace IronFront.Core.Sim
 
         public static bool IsAtWar(GameState g, string tag) => g.Wars.Any(w => w.Attackers.Contains(tag) || w.Defenders.Contains(tag));
 
+        /// <summary>The nations at war with this one (a shared set: do not modify).</summary>
         public static HashSet<string> EnemiesOf(GameState g, string tag)
+        {
+            var c = Cache.Of(g);
+            c.CheckDiplo(g);
+            if (tag != null && c.Enemies.TryGetValue(tag, out var hit)) return hit;
+            var r = EnemiesRaw(g, tag);
+            if (tag != null) c.Enemies[tag] = r;
+            return r;
+        }
+
+        static HashSet<string> EnemiesRaw(GameState g, string tag)
         {
             var s = new HashSet<string>();
             foreach (var w in g.Wars)
@@ -190,7 +227,18 @@ namespace IronFront.Core.Sim
             return s;
         }
 
+        /// <summary>The nations fighting beside this one (a shared set: do not modify).</summary>
         public static HashSet<string> WarAllies(GameState g, string tag)
+        {
+            var c = Cache.Of(g);
+            c.CheckDiplo(g);
+            if (tag != null && c.Allies.TryGetValue(tag, out var hit)) return hit;
+            var r = AlliesRaw(g, tag);
+            if (tag != null) c.Allies[tag] = r;
+            return r;
+        }
+
+        static HashSet<string> AlliesRaw(GameState g, string tag)
         {
             var s = new HashSet<string>();
             foreach (var w in g.Wars)
@@ -218,15 +266,36 @@ namespace IronFront.Core.Sim
         public static bool Friendly(GameState g, string tag, string other)
         {
             if (tag == other) return true;
+            if (tag == null || other == null) return false;
+            var c = Cache.Of(g);
+            c.CheckDiplo(g);
+            if (c.Friend.TryGetValue((tag, other), out bool v)) return v;
+            v = FriendlyRaw(g, tag, other);
+            c.Friend[(tag, other)] = v;
+            return v;
+        }
+
+        static bool FriendlyRaw(GameState g, string tag, string other)
+        {
             if (AtWar(g, tag, other)) return false;
             if (WarAllies(g, tag).Contains(other)) return true;
-            if (SameFaction(g, tag, other)) return true;
-            return g.Nations.TryGetValue(tag, out var n) && n.Access.Contains(other);
+            if (SameFaction(g, tag, other) && !IsCoalition(g, tag)) return true;
+            if (!g.Nations.TryGetValue(tag, out var n)) return false;
+            if (n.Overlord == other || (other != null && g.Nations.TryGetValue(other, out var o) && o.Overlord == tag)) return true;
+            return n.Access.Contains(other);
+        }
+
+        /// <summary>A coalition is not an alliance: members do not garrison each other's lands in peacetime.</summary>
+        static bool IsCoalition(GameState g, string tag)
+        {
+            var f = FactionOf(g, tag);
+            return f != null && f.Against != null;
         }
 
         /// <summary>'m' = move, 'a' = attack, '\0' = not allowed.</summary>
         public static char CanEnter(GameState g, string tag, Province p)
         {
+            if (p.Dmz > g.Now && p.Owner == tag) return '\0';
             if (Friendly(g, tag, p.Controller)) return 'm';
             if (AtWar(g, tag, p.Controller)) return 'a';
             return '\0';
@@ -237,7 +306,7 @@ namespace IronFront.Core.Sim
         public static double UnitPower(Unit u)
         {
             var d = UnitData.Land[u.Type];
-            return (d.Atk + d.Def) / 2 * (u.Str / 100);
+            return (d.Atk + d.Def) / 2 * (u.Str / 100) * (0.5 + 0.5 * Math.Max(0, u.Org) / 100);
         }
 
         public static double ArmyStrength(GameState g, string tag) => g.Units.Values.Where(u => u.Owner == tag).Sum(UnitPower);
@@ -251,6 +320,7 @@ namespace IronFront.Core.Sim
             double p = 0;
             foreach (var d in UnitData.Ships.Values)
             {
+                if ((int)d.Type >= n.Navy.Length) continue;
                 double v = n.Navy[(int)d.Type] * d.Power;
                 if (d.Type == ShipType.BB) v *= 1 + m.NavalBB;
                 p += v;
@@ -262,7 +332,9 @@ namespace IronFront.Core.Sim
         {
             if (!g.Nations.TryGetValue(tag, out var n)) return 0;
             var m = ModsCalc.Get(g, tag);
-            return (n.Air[0] * UnitData.Air[AirType.FTR].Power * (1 + m.AirFtr) + n.Air[1] * UnitData.Air[AirType.BMB].Power * (1 + m.AirBmb)) * (n.GetFlag("oilShortage") > 0 ? 0.7 : 1);
+            double p = 0;
+            foreach (var w in g.Wings.Values) if (w.Owner == tag) p += Sim.Air.Power(g, w);
+            return p * (n.GetFlag("oilShortage") > 0 ? 0.7 : 1);
         }
 
         public static double SideNavalPower(GameState g, IEnumerable<string> tags) => tags.Sum(t => NavalPower(g, t));

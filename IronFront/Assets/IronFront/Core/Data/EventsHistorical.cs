@@ -147,7 +147,7 @@ namespace IronFront.Core.Data
                 {
                     O("Attack Port Arthur!", "War with Russia. Korea and China grant passage. Take Port Arthur to win.", 10, (g, t) =>
                     {
-                        DeclareWar(g, "JAP", "RUS", new WarOptions { Name = "Russo-Japanese War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Port Arthur") }, EventOnWin = "treaty_of_portsmouth", EventTag = "RUS" } });
+                        DeclareWar(g, "JAP", "RUS", new WarOptions { Name = "Russo-Japanese War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Port Arthur") }, EventOnWin = "treaty_of_portsmouth", EventTag = "RUS", MediateAfter = 18 } });
                         Access(g, "JAP", "KOR"); Access(g, "JAP", "CHI"); Access(g, "RUS", "CHI");
                         Units(g, "JAP", "Busan", UnitType.Inf, 3);
                         Units(g, "JAP", "Seoul", UnitType.Inf, 2);
@@ -377,9 +377,14 @@ namespace IronFront.Core.Data
                     O("Liberate Macedonia!", null, 10, (g, t) =>
                     {
                         var goals = new[] { "Üsküp", "Monastir", "Salonika", "Priština", "Janina", "Scutari", "Berat", "Kavala", "Adrianople" }.Select(n => P(g, n)).ToList();
-                        var war = DeclareWar(g, "SER", "OTT", new WarOptions { Name = "First Balkan War", Isolated = true, Goal = new WarGoal { Provinces = goals, Threshold = 0.6, EventOnWin = "treaty_of_london", EventTag = "OTT" } });
+                        var war = DeclareWar(g, "SER", "OTT", new WarOptions { Name = "First Balkan War", Isolated = true, Goal = new WarGoal { Provinces = goals, Threshold = 0.6, EventOnWin = "treaty_of_london", EventTag = "OTT", MediateAfter = 7 } });
                         foreach (var x in new[] { "BUL", "GRE", "MNT" }) Join(g, war, x, 'A');
                         foreach (var x in new[] { "SER", "BUL", "GRE" }) WarSupport(g, x, 20);
+                        // the League mobilises some 700,000 men against 335,000 Ottoman troops scattered across Europe
+                        if (Exists(g, "SER")) { Units(g, "SER", "Niš", UnitType.Inf, 4); Units(g, "SER", "Niš", UnitType.Art, 1); Units(g, "SER", "Belgrade", UnitType.Inf, 2); }
+                        if (Exists(g, "BUL")) { Units(g, "BUL", "Plovdiv", UnitType.Inf, 5); Units(g, "BUL", "Plovdiv", UnitType.Art, 1); Units(g, "BUL", "Sofia", UnitType.Inf, 2); }
+                        if (Exists(g, "GRE")) { Units(g, "GRE", "Larissa", UnitType.Inf, 3); Units(g, "GRE", "Athens", UnitType.Inf, 1); }
+                        if (Exists(g, "MNT")) Units(g, "MNT", "Cetinje", UnitType.Inf, 1);
                     }),
                     O("Wait for a better moment", null, 1, null),
                 },
@@ -405,6 +410,21 @@ namespace IronFront.Core.Data
                     }),
                     O("Accept the partition", "−10 stability, nationalists grow", 4, (g, t) => { Stability(g, "BUL", -10); Pop(g, "BUL", Ideology.Nat, 10); }),
                 },
+            });
+
+            L.Add(new EventDef
+            {
+                Id = "treaty_of_bucharest", Title = "Treaty of Bucharest", Pic = "peace", Who = new[] { "BUL" }, FromY = 1913, FromM = 7, UntilY = 1916,
+                Trigger = (g, t) =>
+                {
+                    var w = WarNamed(g, "Second Balkan War");
+                    if (w == null || !w.Attackers.Contains("BUL")) return false;
+                    int months = g.Now - w.Started;
+                    // attacked on every side, Bulgaria sues for peace within weeks
+                    return months >= 4 || (months >= 1 && (Diplomacy.WarScore(g, w) <= -10 || Negotiation.OccupiedShare(g, "BUL") >= 0.2));
+                },
+                Desc = "Romanian cavalry is within a day's ride of Sofia, the Ottomans have retaken Adrianople and the Serbian and Greek armies hold Macedonia. Tsar Ferdinand asks for terms.",
+                Options = { O("Sign the treaty", "Bulgaria gives up what its enemies hold of its conquests", 10, (g, t) => BucharestTreaty(g)) },
             });
 
             AddGreatWar(L);
@@ -949,8 +969,8 @@ namespace IronFront.Core.Data
                         var w = Ww2(g);
                         if (w != null && Exists(g, "USA")) { Join(g, w, "JAP", 'A'); Join(g, w, "USA", 'D'); Join(g, w, "HOL", 'D'); Join(g, w, "GBR", 'D'); }
                         else DeclareWar(g, "JAP", "USA", new WarOptions { Name = "Pacific War" });
-                        var us = g.Nations["USA"];
-                        us.Navy[(int)ShipType.BB] = Math.Max(0, us.Navy[(int)ShipType.BB] - 6);
+                        // Pearl Harbor: the battle line of the Pacific Fleet is sunk at its moorings
+                        Naval.RemoveShips(g, "USA", ShipType.BB, 6);
                         WarSupport(g, "USA", 40);
                     }),
                     O("Accept the American terms", "−25 stability", 1, (g, t) => Stability(g, "JAP", -25)),
@@ -987,6 +1007,19 @@ namespace IronFront.Core.Data
             foreach (var p in g.Provinces) if (p != null && (p.Cores.Contains("TRA") || p.Cores.Contains("ORA")) && !p.Cores.Contains("GBR")) p.Cores.Add("GBR");
             g.Flags["boer_war"] = 0;
             Stability(g, "GBR", 5);
+        }
+
+        static void BucharestTreaty(GameState g)
+        {
+            var war = WarNamed(g, "Second Balkan War");
+            if (war == null) return;
+            // Bulgaria keeps its own land; the conquests of 1912–13 its enemies now hold go to them
+            var terms = new PeaceTerms();
+            foreach (var p in g.Provinces)
+                if (p != null && p.Owner == "BUL" && !p.Cores.Contains("BUL") && p.Controller != "BUL" && war.Defenders.Contains(p.Controller)) terms.Cede.Add((p.Id, p.Controller));
+            Diplomacy.EndWar(g, war, terms);
+            foreach (var p in g.Provinces) if (p != null && p.Owner == "BUL" && p.Controller != "BUL") p.Controller = "BUL";
+            g.Flags["mapDirty"] = 1;
         }
 
         static void LondonTreaty(GameState g)
@@ -1093,10 +1126,10 @@ namespace IronFront.Core.Data
             Pop(g, "GER", Ideology.Soc, 8);
             if (g.Nations["GER"].Gov != Gov.Communist) SetGov(g, "GER", Gov.Republic);
             DisbandTo(g, "GER", 7);
-            g.Nations["GER"].Navy[(int)ShipType.BB] = Math.Min(6, g.Nations["GER"].Navy[(int)ShipType.BB]);
-            g.Nations["GER"].Navy[(int)ShipType.SUB] = 0;
-            g.Nations["GER"].Air[0] = 0;
-            g.Nations["GER"].Air[1] = 0;
+            Naval.SetShips(g, "GER", ShipType.BB, 6);
+            Naval.SetShips(g, "GER", ShipType.SUB, 0);
+            Naval.SetShips(g, "GER", ShipType.CV, 0);
+            foreach (AirType t in Enum.GetValues(typeof(AirType))) Air.RemoveWings(g, "GER", t, 999);
             var w2 = g.Wars.FirstOrDefault(x => x.Id == war.Id);
             if (w2 != null) Diplomacy.EndWar(g, w2, new PeaceTerms());
             g.Flags["world_war"] = 0;

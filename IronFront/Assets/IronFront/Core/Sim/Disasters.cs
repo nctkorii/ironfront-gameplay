@@ -274,7 +274,11 @@ namespace IronFront.Core.Sim
             }
             Resolve(g, d.Id, AiChoice(g, d));
             if (n.Major && d.Deaths + d.AtRisk > 20_000)
-                Sim.Fx.News(g, d.Name, Describe(g, d) + $"\n\n{n.Name}: {Options(g, d)[d.Historical >= 0 ? d.Historical : 0].label}.", "disaster");
+            {
+                var opts = Options(g, d);
+                int k = Math.Max(0, Math.Min(opts.Count - 1, d.Historical));
+                if (opts.Count > 0) Sim.Fx.News(g, d.Name, Describe(g, d) + $"\n\n{n.Name}: {opts[k].label}.", "disaster");
+            }
         }
 
         public static string Describe(GameState g, Disaster d)

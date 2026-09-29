@@ -188,10 +188,27 @@ namespace IronFront.Core.Sim
             boer.Defenders.Add("GBR");
             g.Wars.Add(boer);
             g.Flags["boer_war"] = 1;
+            // the bittereinders: a people in arms that fought on for two years after its capitals fell
+            foreach (var bt in new[] { "TRA", "ORA" })
+            {
+                var bn = g.Nations[bt];
+                bn.Flags["resolve"] = 30;
+                bn.WarSupport = 75;
+            }
+            // Britain's war aim from the outset: the annexation of both republics
+            foreach (var bp in g.Provinces)
+                if (bp != null && (bp.Owner == "TRA" || bp.Owner == "ORA") && !bp.Claims.Contains("GBR")) bp.Claims.Add("GBR");
 
             // the governments of 1900 take office before the economy is calibrated (their ministers' traits count)
             Leaders.Init(g);
             Roads.BuildInitialNetwork(g);
+            // harbours, fleets, the chain of command
+            Naval.InitPorts(g);
+            Naval.InitNavies(g);
+            foreach (var n in g.Nations.Values)
+                if (n.Alive) Formations.Organise(g, n.Tag, n.Major && Q.DivisionCount(g, n.Tag) >= 12);
+            Leaders.InitGenerals(g);
+            Weather.Update(g);
             Cache.TouchMods(g);
             Cache.TouchUnits(g);
             Economy.Calibrate(g);
@@ -213,7 +230,7 @@ namespace IronFront.Core.Sim
         static void Place(GameState g, string tag, int prov, UnitType type)
         {
             int id = g.NextUnitId++;
-            g.Units[id] = new Unit { Id = id, Owner = tag, Type = type, Prov = prov, Entrench = 1, Exp = 0.1, Name = DivisionNames.Next(g, tag, type) };
+            g.Units[id] = new Unit { Id = id, Owner = tag, Type = type, Prov = prov, Entrench = 1, Exp = 0.1, Name = DivisionNames.Next(g, tag, type), Brigades = Formations.Template(type, g.Date.Y) };
         }
 
         /// <summary>Copy the map geometry (not saved) onto the provinces. Call after loading a save too.</summary>
@@ -236,6 +253,7 @@ namespace IronFront.Core.Sim
                 p.Straits = gp.Straits;
                 p.MeanHeight = gp.MeanHeight;
             }
+            SeaLanes.Attach(g);
         }
     }
 }

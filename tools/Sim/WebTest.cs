@@ -137,6 +137,15 @@ namespace IronFront.Tools
             v = Data(Call("view"));
             Console.WriteLine($"    {Json.Obj(v["date"])["m"]}/{Json.Obj(v["date"])["y"]}: wars {Json.Arr(v["wars"]).Count}, battles {Json.Arr(v["battlesNow"]).Count}, trade deals (ours) {Json.Arr(Json.Obj(v["me"])["trade"]).Count}");
             var save = (string)Json.Obj(Json.Parse(Call("save")))["data"];
+            {
+                // what the save is made of
+                var tree = Json.Obj(Json.Parse(save));
+                foreach (var kv in tree.OrderByDescending(kv => Json.Write(kv.Value).Length).Take(8)) Console.WriteLine($"    save.{kv.Key}: {Json.Write(kv.Value).Length / 1024} KB");
+                var nat = Json.Obj(tree["Nations"]);
+                var fields = new Dictionary<string, int>();
+                foreach (var n in nat.Values) foreach (var kv in Json.Obj(n)) { fields.TryGetValue(kv.Key, out int c); fields[kv.Key] = c + Json.Write(kv.Value).Length; }
+                foreach (var kv in fields.OrderByDescending(kv => kv.Value).Take(6)) Console.WriteLine($"    save.Nations.*.{kv.Key}: {kv.Value / 1024} KB");
+            }
             Call("load", "{\"save\":" + Esc(save) + "}");
             Call("tick", "{\"days\":3}");
             Call("ledger");

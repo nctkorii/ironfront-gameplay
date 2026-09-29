@@ -74,6 +74,10 @@ namespace IronFront.Core.Sim
             if (wars.Count > 0) ws.Add((defensive ? "Defending the homeland" : "At war", defensive ? 25 : 12));
             if (n.WarExhaustion > 0.5) ws.Add(("War exhaustion", -n.WarExhaustion * 0.7));
             if (HasLostCores(g, tag)) ws.Add(("Lost territories", 10));
+            if (wars.Count > 0 && n.GetFlag("resolve") > 0) ws.Add(("A people in arms", n.GetFlag("resolve")));
+            // occupation hardens resolve at first, then wears it down month after month
+            double occWar = wars.Count > 0 ? Negotiation.OccupiedShare(g, tag) : 0;
+            if (occWar > 0.25) ws.Add(("Enemy occupation", -occWar * Math.Min(60, 8 + 1.5 * n.GetFlag("occupied_months"))));
             return (stab, ws);
         }
 
@@ -89,6 +93,9 @@ namespace IronFront.Core.Sim
             n.WarSupport = Clamp(n.WarSupport + (wt - n.WarSupport) * 0.12);
             if (Q.IsAtWar(g, tag)) n.WarExhaustion = Math.Min(100, n.WarExhaustion + 0.2);
             else n.WarExhaustion *= 0.9;
+            // months spent with half the country under enemy occupation (the guerrilla war's slow attrition of will)
+            if (Q.IsAtWar(g, tag) && Negotiation.OccupiedShare(g, tag) >= 0.5) n.Flags["occupied_months"] = n.GetFlag("occupied_months") + 1;
+            else if (!Q.IsAtWar(g, tag)) n.Flags.Remove("occupied_months");
             DriftIdeology(g, n);
             if (n.Stability < 22 && n.GetFlag("revolution_cooldown") <= 0 && g.Date.Y >= 1905)
             {
@@ -239,16 +246,20 @@ namespace IronFront.Core.Sim
             if (n.Law(l.Cat) == lawId) return "Already in force";
             var reason = l.Req?.Invoke(n, Q.IsAtWar(g, tag));
             if (reason != null) return reason;
-            if (n.Pp < l.Cost) return $"Needs {l.Cost} political power";
+            double cost = LawCost(g, n, l);
+            if (n.Pp < cost) return $"Needs {cost:0} political power";
             return null;
         }
+
+        /// <summary>What a law costs to pass: in wartime, parliaments vote conscription through with little debate.</summary>
+        public static double LawCost(GameState g, Nation n, LawDef l) => l.Cat == LawCategory.Conscription && Q.IsAtWar(g, n.Tag) ? l.Cost * 0.5 : l.Cost;
 
         public static bool ChangeLaw(GameState g, string tag, string lawId)
         {
             if (CanChangeLaw(g, tag, lawId) != null) return false;
             var n = g.Nations[tag];
             var l = LawData.ById[lawId];
-            n.Pp -= l.Cost;
+            n.Pp -= LawCost(g, n, l);
             n.Laws[l.Cat] = lawId;
             Cache.TouchMods(g);
             if (tag == g.Player) GameLog.Add(g, $"New law enacted: {l.Name}.", LogKind.Info, 0, tag);

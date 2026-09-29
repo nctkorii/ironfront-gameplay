@@ -45,26 +45,27 @@ namespace IronFront.Core.Sim
 
         // ---- combat ------------------------------------------------------------------------------
 
-        static double AirAdvantage(GameState g, IEnumerable<string> a, IEnumerable<string> d)
-        {
-            double A = a.Sum(t => Q.AirPower(g, t)), D = d.Sum(t => Q.AirPower(g, t));
-            if (A + D < 1) return 0;
-            return (A - D) / (A + D + 5);
-        }
+        /// <summary>A great city: street fighting favours the defender and swallows armour.</summary>
+        public static bool Urban(Province p) => p.Pop >= 1.2e6 && p.Dev >= 6 || p.Vp >= 15;
 
-        static double UnitAttack(GameState g, Unit u, Province target, bool amphibious, bool strait, List<string> defTags)
+        /// <summary>Cohesion and supply scale what a division can do in battle.</summary>
+        static double Readiness(Unit u) => (0.35 + 0.65 * Math.Max(0, u.Org) / 100) * (0.55 + 0.45 * Math.Max(0, Math.Min(1, u.Supply)));
+
+        static double UnitAttack(GameState g, Unit u, Province target, bool amphibious, bool strait, bool river, List<string> defTags)
         {
             var d = UnitData.Land[u.Type];
             var m = ModsCalc.Get(g, u.Owner);
-            double v = d.Atk * (u.Str / 100) * (1 + m.Atk + m.AtkOf(u.Type)) * (1 + 0.25 * u.Exp);
-            if (u.Oos) v *= 0.6;
+            double v = d.Atk * (u.Str / 100) * (1 + m.Atk + m.AtkOf(u.Type)) * (1 + 0.25 * u.Exp) * Readiness(u);
             if (d.Motor && g.Nations[u.Owner].GetFlag("oilShortage") > 0) v *= 0.5;
             if (u.Type == UnitType.Cav && defTags.Any(t => g.Nations[t].HasTech("machine_guns"))) v *= 0.55;
             if (u.Type == UnitType.Art) v *= 1 + target.Fort * 0.1;
             if (d.Motor && (target.Terrain == 'M' || target.Terrain == 'J' || target.Terrain == 'S')) v *= 0.6;
-            if (amphibious) v *= 0.5;
+            if (d.Motor && Urban(target)) v *= 0.7;
+            if (amphibious) v *= Math.Min(0.9, 0.5 * (1 + m.Amphibious)) * (target.Port >= 2 ? 0.85 : 1);
             else if (strait) v *= 0.75;
-            v *= 1 + Leaders.CommandBonus(g, u, true);
+            else if (river) v *= g.Nations[u.Owner].HasTech("assault_engineers") ? 0.88 : 0.75;
+            v *= Weather.Attack((Wx)target.Wx);
+            v *= 1 + Formations.CommandBonus(g, u, true);
             return v;
         }
 
@@ -72,17 +73,19 @@ namespace IronFront.Core.Sim
         {
             var d = UnitData.Land[u.Type];
             var m = ModsCalc.Get(g, u.Owner);
-            double v = d.Def * (u.Str / 100) * (1 + m.Def + m.DefOf(u.Type)) * (1 + 0.25 * u.Exp);
-            if (u.Oos) v *= 0.6;
+            double v = d.Def * (u.Str / 100) * (1 + m.Def + m.DefOf(u.Type)) * (1 + 0.25 * u.Exp) * Readiness(u);
             if (d.Motor && g.Nations[u.Owner].GetFlag("oilShortage") > 0) v *= 0.5;
             v *= UnitData.TerrainDef[p.Terrain];
             v *= 1 + p.Fort * 0.15;
+            if (Urban(p)) v *= 1.25;
+            if (u.InCity) v *= 1.1 + p.Fort * 0.05;
             int ent = Math.Max(0, Math.Min(u.Entrench, entrenchLevels));
             v *= 1 + ent * (0.15 + m.Entrench);
-            // caught in column on the march, or dug in and waiting
+            // caught in column on the march, surprised in camp, or dug in and waiting
             if (u.Stance == Stance.March && u.Path.Count > 0) v *= 0.8;
+            else if (u.Stance == Stance.Encamp) v *= 0.9;
             else if (u.Stance == Stance.Entrench) v *= 1.1;
-            v *= 1 + Leaders.CommandBonus(g, u, false);
+            v *= 1 + Formations.CommandBonus(g, u, false);
             return v;
         }
 
@@ -104,24 +107,38 @@ namespace IronFront.Core.Sim
             bool amphibious = attackers.Any(u => u.Transit != null);
             var e = amphibious ? null : Roads.Edge(g, attackers[0].Prov, target);
             bool strait = e != null && e.Ferry;
+            bool river = e != null && e.River && !strait;
             var mA = ModsCalc.Get(g, tag);
             double breakthrough = mA.Breakthrough + (attackers.Any(u => u.Type == UnitType.Tank) ? 1 : 0);
             int entrenchLevels = (int)(3 - breakthrough);
-            double atk = WidthSum(attackers.Select(u => UnitAttack(g, u, p, amphibious, strait, defTags)).ToList());
+            double atk = WidthSum(attackers.Select(u => UnitAttack(g, u, p, amphibious, strait, river, defTags)).ToList());
             double def = WidthSum(defenders.Select(u => UnitDefense(g, u, p, entrenchLevels)).ToList());
-            double air = AirAdvantage(g, atkTags, defTags);
-            atk *= 1 + 0.25 * air;
-            def *= 1 - 0.25 * air;
+            // the air over the battlefield, close support, and the fleet's guns off the coast
+            double air = Air.Superiority(g, target, atkTags, defTags);
+            double casA = Air.Support(g, target, atkTags, air), casD = Air.Support(g, target, defTags, -air);
+            double navA = Naval.Bombardment(g, target, atkTags), navD = Naval.Bombardment(g, target, defTags);
+            atk *= (1 + 0.25 * air) * (1 + casA) * (1 + navA);
+            def *= (1 - 0.25 * air) * (1 + casD) * (1 + navD * 0.5);
             var pv = new CombatPreview { Atk = atk, Def = def, Ratio = def > 0 ? atk / def : 99, Terrain = UnitData.TerrainDef[p.Terrain], Fort = p.Fort };
-            if (air > 0.1) pv.Notes.Add("Air superiority");
-            if (air < -0.1) pv.Notes.Add("Enemy air superiority");
-            if (amphibious) pv.Notes.Add("Amphibious landing −50%");
+            if (air > 0.1) pv.Notes.Add($"Air superiority +{Math.Round(air * 25)}%");
+            if (air < -0.1) pv.Notes.Add($"Enemy air superiority −{Math.Round(-air * 25)}%");
+            if (casA > 0.01) pv.Notes.Add($"Close air support +{Math.Round(casA * 100)}%");
+            if (casD > 0.01) pv.Notes.Add($"Enemy close air support +{Math.Round(casD * 100)}%");
+            if (navA > 0.01) pv.Notes.Add($"Naval bombardment +{Math.Round(navA * 100)}%");
+            if (amphibious) pv.Notes.Add($"Amphibious assault −{Math.Round((1 - Math.Min(0.9, 0.5 * (1 + mA.Amphibious))) * 100)}%");
             if (strait) pv.Notes.Add("Strait crossing −25%");
+            if (river) pv.Notes.Add(g.Nations[tag].HasTech("assault_engineers") ? "River crossing −12%" : "River crossing −25%");
+            if (Urban(p)) pv.Notes.Add("Street fighting: defence +25%, armour −30%");
+            var wx = (Wx)p.Wx;
+            if (Weather.Attack(wx) < 1) pv.Notes.Add($"{Weather.Names[(int)wx]} −{Math.Round((1 - Weather.Attack(wx)) * 100)}%");
             if (p.Fort > 0) pv.Notes.Add($"Fort level {p.Fort}");
             int maxEnt = defenders.Count > 0 ? defenders.Max(u => u.Entrench) : 0;
             pv.Entrench = Math.Min(maxEnt, Math.Max(0, entrenchLevels));
             if (pv.Entrench > 0) pv.Notes.Add($"Entrenched ×{pv.Entrench}");
             if (p.Terrain != 'P') pv.Notes.Add($"{ProvinceData.TerrainNames[p.Terrain]} ×{pv.Terrain}");
+            double sup = attackers.Average(u => u.Supply), org = attackers.Average(u => u.Org);
+            if (sup < 0.8) pv.Notes.Add($"Our supply {Math.Round(sup * 100)}%");
+            if (org < 70) pv.Notes.Add($"Our organisation {Math.Round(org)}%");
             return pv;
         }
 
@@ -278,7 +295,7 @@ namespace IronFront.Core.Sim
 
         /// <summary>Divisions of <paramref name="tag"/> committed to a battle.</summary>
         public static List<Unit> Attackers(GameState g, Battle b) =>
-            g.Units.Values.Where(u => u.Battle == b.Id && u.Transit == null && u.Path.Count > 0 && u.Path[0] == b.Prov).ToList();
+            g.Units.Values.Where(u => u.Battle == b.Id && (u.Transit != null ? u.Transit.To == b.Prov : u.Path.Count > 0 && u.Path[0] == b.Prov)).ToList();
 
         public static List<Unit> Defenders(GameState g, Battle b) => Q.HostileUnitsIn(g, b.Attacker, b.Prov);
 
@@ -290,6 +307,8 @@ namespace IronFront.Core.Sim
             if (b == null)
             {
                 b = new Battle { Id = g.NextBattleId++, Prov = prov, Started = g.Day, Attacker = tag };
+                var edge = group[0].Transit == null ? Roads.Edge(g, group[0].Prov, prov) : null;
+                b.River = edge != null && edge.River && !edge.Ferry;
                 g.Battles.Add(b);
                 var p = g.Provinces[prov];
                 bool involvesPlayer = g.Player != null && (tag == g.Player || Q.HostileUnitsIn(g, tag, prov).Any(u => u.Owner == g.Player));
@@ -342,10 +361,16 @@ namespace IronFront.Core.Sim
                 foreach (var d in defenders) if (!b.DefenderTags.Contains(d.Owner)) b.DefenderTags.Add(d.Owner);
                 if (attackers.Count == 0) { EndBattle(g, b, false, "called off"); continue; }
                 if (defenders.Count == 0) { EndBattle(g, b, true, "the defenders withdrew"); continue; }
+                // a ceasefire or armistice stops the guns
+                if (b.AttackerTags.Any(a => b.DefenderTags.Any(d => Negotiation.Truce(g, a, d)))) { EndBattle(g, b, false, "halted by the ceasefire"); continue; }
                 var pv = Preview(g, attackers, b.Prov);
+                b.Notes = pv.Notes;
                 double R = Math.Max(0.05, Math.Min(20, pv.Ratio * Rand.Range(g, 0.9, 1.1)));
                 b.Ratio = R;
                 b.Days++;
+                // cohesion drains in battle: the losing side's faster
+                foreach (var a in attackers) a.Org = Math.Max(0, a.Org - (2.5 + 4 / Math.Max(0.4, R)) * (b.Amphibious ? 1.3 : 1));
+                foreach (var d in defenders) d.Org = Math.Max(0, d.Org - (2.5 + 4 * Math.Min(2.5, R)) * (d.Entrench > 0 ? 0.7 : 1));
                 double atkBefore = Men(attackers), defBefore = Men(defenders);
                 _lossRng = Rand.Next(g) * 233280;
                 ApplyLosses(defenders, 1.7 * Math.Pow(Math.Max(0.3, Math.Min(3.5, R)), 0.9));
@@ -365,8 +390,12 @@ namespace IronFront.Core.Sim
                 Cache.TouchUnits(g);
                 double avgDef = defenders.Count > 0 ? defenders.Average(u => u.Str) : 0;
                 double avgAtk = attackers.Count > 0 ? attackers.Average(u => u.Str) : 0;
+                double orgDef = defenders.Count > 0 ? defenders.Average(u => u.Org) : 0;
+                double orgAtk = attackers.Count > 0 ? attackers.Average(u => u.Org) : 0;
                 if (defenders.Count == 0 || b.Progress >= 100 || avgDef < 30) EndBattle(g, b, true, "the line broke");
+                else if (orgDef < 8) EndBattle(g, b, true, "the defenders' cohesion collapsed");
                 else if (attackers.Count == 0 || avgAtk < 30 || (R < 0.6 && b.Days > 4)) EndBattle(g, b, false, "repulsed");
+                else if (orgAtk < 8) EndBattle(g, b, false, "ran out of steam");
             }
         }
 
@@ -380,6 +409,13 @@ namespace IronFront.Core.Sim
                 u.Battle = 0;
                 u.Exp = Math.Min(1, u.Exp + 0.05);
                 if (!won) { u.Path.Clear(); u.EdgeKm = 0; u.Stance = Stance.Idle; u.Prep = 1; }
+            }
+            // assaults from the sea: ashore, or back to the ships
+            var landed = attackers.Where(u => u.Transit != null).ToList();
+            if (landed.Count > 0)
+            {
+                if (won) Naval.Ashore(g, landed, b.Prov);
+                else Naval.Repulsed(g, landed);
             }
             int retreatedTo = -1, destroyed = 0;
             if (won)
@@ -422,20 +458,39 @@ namespace IronFront.Core.Sim
         // ---- orders ---------------------------------------------------------------------------------
 
         /// <summary>Days needed to get moving from a stance: forming columns, or climbing out of the trenches.</summary>
-        public static double PrepDays(Stance s) => s == Stance.Entrench ? 1 : s == Stance.Idle ? 0.5 : 0;
+        public static double PrepDays(Stance s) => s == Stance.Entrench || s == Stance.Encamp ? 1 : s == Stance.Idle ? 0.5 : 0;
 
         /// <summary>Order a group in one province to march to a target along the fastest route (the march itself happens day by day).</summary>
-        public static MoveResult MoveUnits(GameState g, List<Unit> units, int to)
+        public static MoveResult MoveUnits(GameState g, List<Unit> units, int to, int join = 0, byte joinMode = 0, bool intoCity = false)
         {
             if (units.Count == 0) return new MoveResult { Reason = "No units" };
             int from = units[0].Prov;
             var group = units.Where(u => u.Prov == from && u.Transit == null).ToList();
             if (group.Count == 0) return new MoveResult();
+            string tag = group[0].Owner;
+            var dest = g.Provinces[to];
+            if (Q.AtWar(g, tag, dest.Controller) && Negotiation.Truce(g, tag, dest.Controller))
+                return new MoveResult { Reason = $"A ceasefire is in force with {Names.Nation(g, dest.Controller)}: our troops may not advance" };
+            if (dest.Dmz > g.Now && dest.Owner == tag) return new MoveResult { Reason = $"{dest.Name} is a demilitarised zone: our troops may not enter it" };
+            if (from == to)
+            {
+                // already there: into (or out of) the town, or join a corps
+                foreach (var u in group) { u.InCity = intoCity; if (join > 0 && joinMode == 1) u.Formation = join; }
+                if (join > 0 && joinMode == 1) Formations.Merge(g, group, join);
+                if (join > 0 && joinMode == 2) g.TransferReady.Add(new[] { group[0].Formation, join, to });
+                Cache.TouchUnits(g);
+                return new MoveResult { Moved = true };
+            }
             var path = Roads.FindPath(g, group, from, to, out double days);
             if (path == null || path.Count == 0) return new MoveResult { Reason = "No route — divisions march only along roads and railways" };
             double prep = 0;
             foreach (var u in group)
             {
+                u.Join = join;
+                u.JoinMode = joinMode;
+                u.InCity = false;
+                u.After = null;
+                if (intoCity) u.JoinMode = (byte)(joinMode | 4);
                 // keep progress if continuing along the same first link
                 if (u.Path.Count == 0 || u.Path[0] != path[0]) u.EdgeKm = 0;
                 if (u.Battle != 0 && (u.Path.Count == 0 || u.Path[0] != path[0] || path.Count > 1)) u.Battle = 0;
@@ -468,11 +523,14 @@ namespace IronFront.Core.Sim
                         u.Prep = 0;
                         break;
                     case Stance.Idle:
-                        // halt: a march stops where it is; an attack is called off and the division falls back
+                    case Stance.Encamp:
+                        // halt (or make camp): a march stops where it is; an attack is called off and the division falls back
                         u.Battle = 0;
                         u.Path.Clear();
                         u.EdgeKm = 0;
                         u.Prep = 0;
+                        u.After = null;
+                        if (s == Stance.Encamp) { u.Entrench = Math.Min(u.Entrench, 1); u.Dig = 0; }
                         break;
                     case Stance.March:
                         u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
@@ -517,9 +575,10 @@ namespace IronFront.Core.Sim
                 }
                 double target = defended ? ContactKm(e) : e.Km;
                 // boarding a train or a ferry takes time: once, when the division steps onto the link
-                if (LoadDays(mode) > 0 && group.Any(u => u.EdgeKm <= 0))
+                double load = LoadDays(mode) + Roads.RiverDays(e, mode);
+                if (load > 0 && group.Any(u => u.EdgeKm <= 0))
                 {
-                    foreach (var u in group) if (u.EdgeKm <= 0) { u.EdgeKm = 0.01; u.Prep += LoadDays(mode); u.Rail = mode == 'r'; }
+                    foreach (var u in group) if (u.EdgeKm <= 0) { u.EdgeKm = 0.01; u.Prep += load; u.Rail = mode == 'r'; }
                     foreach (var u in group)
                     {
                         double use = Math.Min(u.Prep, u.Days);
@@ -568,10 +627,39 @@ namespace IronFront.Core.Sim
                 }
             }
             foreach (var u in group) if (u.Path.Count == 0 && u.Battle == 0 && u.Stance == Stance.March && u.Prep <= 0) u.Stance = Stance.Idle;
+            if (group.Count > 0 && group[0].Path.Count == 0 && group[0].Battle == 0) Arrive(g, group);
             return res;
         }
 
         static double LoadDays(char mode) => mode == 'r' ? Roads.RailLoadDays : mode == 'f' ? Roads.FerryLoadDays : 0;
+
+        /// <summary>At the end of the march: join a corps, open a transfer, enter the town, or embark for a voyage.</summary>
+        static void Arrive(GameState g, List<Unit> group)
+        {
+            var join = group.Where(u => u.Join > 0).ToList();
+            if (join.Count > 0)
+            {
+                int target = join[0].Join;
+                byte mode = (byte)(join[0].JoinMode & 3);
+                if (mode == 1) Formations.Merge(g, join, target);
+                else if (mode == 2 && join[0].Owner == g.Player) g.TransferReady.Add(new[] { join[0].Formation, target, join[0].Prov });
+                foreach (var u in join) { u.Join = 0; }
+            }
+            foreach (var u in group)
+            {
+                if ((u.JoinMode & 4) != 0) u.InCity = true;
+                u.JoinMode = 0;
+            }
+            var sea = group.Where(u => u.After != null).ToList();
+            if (sea.Count > 0)
+            {
+                var o = sea[0].After;
+                foreach (var u in sea) u.After = null;
+                string err = Naval.Sail(g, sea, o.DestProv, o.DestCell);
+                if (err != null && sea[0].Owner == g.Player) GameLog.Add(g, $"The troops at {g.Provinces[sea[0].Prov].Name} cannot embark: {err}.", LogKind.Bad, sea[0].Prov, sea[0].Owner);
+            }
+            Cache.TouchUnits(g);
+        }
 
         /// <summary>One day of marching for every division on the move (stacks sharing a route move together).</summary>
         public static void MarchDay(GameState g)
@@ -596,158 +684,39 @@ namespace IronFront.Core.Sim
 
         public static HashSet<int> ComputeSupply(GameState g, string tag)
         {
-            var supplied = new HashSet<int>();
-            var stack = new Stack<int>();
-            for (int i = 1; i < g.Provinces.Length; i++)
-            {
-                var p = g.Provinces[i];
-                if (p.Owner == tag && p.Controller == tag) { supplied.Add(i); stack.Push(i); }
-            }
-            if (!Q.IsBlockaded(g, tag))
-                for (int i = 1; i < g.Provinces.Length; i++)
-                {
-                    var p = g.Provinces[i];
-                    if (p.Coastal && Q.Friendly(g, tag, p.Controller) && supplied.Add(i)) stack.Push(i);
-                }
-            while (stack.Count > 0)
-            {
-                int id = stack.Pop();
-                foreach (int ei in g.RoadsOf[id])
-                {
-                    var e = g.Roads[ei];
-                    if (e.Ferry) continue;
-                    int nb = e.Other(id);
-                    if (supplied.Contains(nb) || !Q.Friendly(g, tag, g.Provinces[nb].Controller)) continue;
-                    supplied.Add(nb);
-                    stack.Push(nb);
-                }
-            }
-            return supplied;
+            var lv = Supply.Levels(g, tag);
+            var set = new HashSet<int>();
+            for (int i = 1; i < lv.Length; i++) if (lv[i] >= 0.3) set.Add(i);
+            return set;
         }
 
-        // ---- sea transport ------------------------------------------------------------------------------
+        // ---- sea transport (see Naval) ---------------------------------------------------------------------
 
-        /// <summary>Convoy speed: about 9 knots, the pace of the wartime Atlantic convoys (13–17 days to cross).</summary>
-        public const double ConvoyKmPerDay = 400, EmbarkDays = 2;
+        public const double ConvoyKmPerDay = Naval.ConvoyKmPerDay;
 
-        /// <summary>Sailing distance between two coastal provinces (great circle plus routing around coasts).</summary>
-        public static double SeaKm(GameState g, int from, int to)
+        /// <summary>Sailing distance between two coastal provinces along the sea lanes (km), or -1 without a passage.</summary>
+        public static double SeaKm(GameState g, int from, int to, string tag = null)
         {
             var a = g.Provinces[from];
             var b = g.Provinces[to];
-            return Map.Projection.Haversine(a.Lat, a.Lon, b.Lat, b.Lon) * 1.3 + 60;
+            if (!SeaLanes.Ready || a.SeaCell < 0 || b.SeaCell < 0) return Map.Projection.Haversine(a.Lat, a.Lon, b.Lat, b.Lon) * 1.3 + 60;
+            var c = SeaLanes.Course(g, tag, a.SeaCell, b.SeaCell);
+            return c == null ? -1 : SeaLanes.Length(c) + 40;
         }
 
         /// <summary>Days at sea, including embarkation.</summary>
-        public static int TransportDays(GameState g, int from, int to) => (int)Math.Ceiling(EmbarkDays + SeaKm(g, from, to) / ConvoyKmPerDay);
-
-        public static string CanTransport(GameState g, string tag, int from, int to)
+        public static int TransportDays(GameState g, int from, int to, string tag = null)
         {
-            var a = g.Provinces[from];
-            var b = g.Provinces[to];
-            if (!a.Coastal || !b.Coastal) return "Both provinces must be coastal";
-            if (!a.WaterBodies.Any(w => b.WaterBodies.Contains(w))) return "No sea route";
-            if (from == to) return "Same province";
-            var n = g.Nations[tag];
-            if (n.Navy[0] + n.Navy[1] + n.Navy[3] <= 0 && Q.WarAllies(g, tag).Count == 0) return "You need a navy to transport troops";
-            if (Q.CanEnter(g, tag, b) == '\0') return "Not at war with or allowed into the destination";
-            var enemies = Q.EnemiesOf(g, tag);
-            if (enemies.Count > 0 && Q.EnemyNavalPower(g, tag, enemies) > (Q.NavalPower(g, tag) + 1) * 3) return "Enemy fleets control the seas";
-            return null;
+            double km = SeaKm(g, from, to, tag);
+            return km < 0 ? -1 : (int)Math.Ceiling(Naval.EmbarkDays(g.Provinces[from]) + km / ConvoyKmPerDay);
         }
 
-        public static string OrderTransport(GameState g, List<Unit> units, int to)
-        {
-            if (units.Count == 0) return "No units";
-            string tag = units[0].Owner;
-            int from = units[0].Prov;
-            var err = CanTransport(g, tag, from, to);
-            if (err != null) return err;
-            double km = SeaKm(g, from, to);
-            foreach (var u in units.Where(u => u.Prov == from))
-            {
-                u.Transit = new SeaTransit { From = from, To = to, Km = km, Wait = EmbarkDays + PrepDays(u.Stance) };
-                u.Days = 0;
-                u.Path.Clear();
-                u.EdgeKm = 0;
-                u.Entrench = 0;
-                u.Battle = 0;
-                u.Stance = Stance.March;
-            }
-            Cache.TouchUnits(g);
-            return null;
-        }
+        public static string CanTransport(GameState g, string tag, int from, int to, int count = 1) =>
+            Naval.CanSail(g, tag, from, to, -1, count, out _, out _);
 
-        /// <summary>One day at sea for every convoy: embarking, steaming, the risk of interception, and landing.</summary>
-        public static void SailDay(GameState g)
-        {
-            var byDest = new Dictionary<string, List<Unit>>();
-            foreach (var u in g.Units.Values)
-            {
-                var t = u.Transit;
-                if (t == null) continue;
-                if (t.Wait > 0) { t.Wait -= 1; continue; }
-                double before = t.Done;
-                t.Done = Math.Min(t.Km, t.Done + ConvoyKmPerDay);
-                if (!t.Intercepted && before < t.Km * 0.5 && t.Done >= t.Km * 0.5)
-                {
-                    t.Intercepted = true;
-                    var enemies = Q.EnemiesOf(g, u.Owner);
-                    if (enemies.Count > 0)
-                    {
-                        double theirs = Q.SideNavalPower(g, enemies), mine = Q.NavalPower(g, u.Owner) + 1;
-                        if (theirs > mine * 1.5 && Rand.Next(g) < 0.35)
-                        {
-                            u.Str -= 30;
-                            if (u.Owner == g.Player) GameLog.Add(g, $"Enemy warships intercept the convoy carrying {u.Name ?? "a division"}!", LogKind.Bad, t.To, u.Owner);
-                        }
-                    }
-                }
-                if (t.Done < t.Km) continue;
-                string key = u.Owner + ":" + t.To;
-                if (!byDest.TryGetValue(key, out var l)) byDest[key] = l = new List<Unit>();
-                l.Add(u);
-            }
-            foreach (var group in byDest.Values) Land(g, group);
-        }
+        public static string OrderTransport(GameState g, List<Unit> units, int to) => Naval.Sail(g, units, to, -1);
 
-        static void Land(GameState g, List<Unit> group)
-        {
-            string tag = group[0].Owner;
-            int to = group[0].Transit.To, from = group[0].Transit.From;
-            foreach (var u in group) if (u.Str <= 0) g.Units.Remove(u.Id);
-            var alive = group.Where(u => u.Str > 0).ToList();
-            if (alive.Count == 0) return;
-            var q = g.Provinces[to];
-            char mode = Q.CanEnter(g, tag, q);
-            if (mode == 'm') foreach (var u in alive) { u.Prov = to; u.Transit = null; u.Stance = Stance.Idle; u.Prep = 1; }
-            else if (mode == 'a')
-            {
-                if (Q.HostileUnitsIn(g, tag, to).Count > 0)
-                {
-                    // an opposed landing is decided on the beaches
-                    var rep = ResolveBattle(g, alive, to);
-                    foreach (var u in alive)
-                    {
-                        if (!g.Units.ContainsKey(u.Id)) continue;
-                        if (!rep.Won) { u.Prov = from; u.Str = Math.Max(1, u.Str - 10); }
-                        u.Transit = null;
-                        u.Stance = Stance.Idle;
-                        u.Prep = 1;
-                    }
-                }
-                else
-                {
-                    foreach (var u in alive) { u.Prov = to; u.Transit = null; u.Days = 0; u.Stance = Stance.Idle; u.Prep = 1; }
-                    SetControl(g, to, tag);
-                }
-            }
-            else foreach (var u in alive) { u.Prov = from; u.Transit = null; u.Stance = Stance.Idle; }
-            Cache.TouchUnits(g);
-        }
-
-        /// <summary>Kept for the tools' turn loop.</summary>
-        public static void ProcessTransports(GameState g) { }
+        public static void SailDay(GameState g) => Naval.SailDay(g);
 
         // ---- daily upkeep ---------------------------------------------------------------------------------
 
@@ -757,32 +726,10 @@ namespace IronFront.Core.Sim
         /// <summary>A day of supply, over-stacking attrition and digging in.</summary>
         public static void UpkeepDay(GameState g)
         {
-            if (g.Day % 7 == 0) g.Supply.Clear();
-            var atWar = new Dictionary<string, bool>();
-            var count = new Dictionary<int, int>();
-            foreach (var u in g.Units.Values) if (u.Transit == null) { count.TryGetValue(u.Prov, out int c); count[u.Prov] = c + 1; }
-            foreach (var u in g.Units.Values.ToList())
+            Supply.Day(g);
+            foreach (var u in g.Units.Values)
             {
                 if (u.Transit != null) continue;
-                var p = g.Provinces[u.Prov];
-                int lim = StackLimit(g, p);
-                if (count[u.Prov] > lim) u.Str -= Math.Min(15, 4 * ((double)count[u.Prov] / lim - 1) * 10) / 30;
-                // supply lines only matter at war (in peace every division is fed from home)
-                if (!atWar.TryGetValue(u.Owner, out bool war)) atWar[u.Owner] = war = Q.IsAtWar(g, u.Owner);
-                if (war)
-                {
-                    if (!g.Supply.TryGetValue(u.Owner, out var s)) g.Supply[u.Owner] = s = ComputeSupply(g, u.Owner);
-                    u.Oos = !s.Contains(u.Prov);
-                }
-                else u.Oos = false;
-                if (u.Oos) u.Str -= 0.2;
-                if (u.Str <= 0)
-                {
-                    g.Units.Remove(u.Id);
-                    Cache.TouchUnits(g);
-                    if (u.Owner == g.Player) GameLog.Add(g, $"{u.Name ?? "A division"} disintegrated in {p.Name} (out of supply).", LogKind.Bad, u.Prov, u.Owner);
-                    continue;
-                }
                 bool still = u.Path.Count == 0 && u.EdgeKm <= 0 && u.Battle == 0;
                 if (!still) { u.Rail = u.Path.Count > 0 && u.Rail; continue; }
                 u.Rail = false;
@@ -816,12 +763,13 @@ namespace IronFront.Core.Sim
             {
                 if (u.Transit != null) continue;
                 var p = g.Provinces[u.Prov];
-                if (Q.Friendly(g, u.Owner, p.Controller) || Q.AtWar(g, u.Owner, p.Controller)) continue;
+                bool dmz = p.Dmz > g.Now && p.Owner == u.Owner;
+                if (!dmz && (Q.Friendly(g, u.Owner, p.Controller) || Q.AtWar(g, u.Owner, p.Controller))) continue;
                 var n = g.Nations[u.Owner];
                 int home = n.Capital > 0 && g.Provinces[n.Capital].Controller == u.Owner ? n.Capital : 0;
                 if (home == 0) home = Q.Owned(g, u.Owner).FirstOrDefault(q => q.Controller == u.Owner)?.Id ?? 0;
-                if (home == 0) g.Units.Remove(u.Id);
-                else { u.Prov = home; u.Path.Clear(); u.EdgeKm = 0; u.Battle = 0; u.Stance = Stance.Idle; }
+                if (home == 0 || home == u.Prov) { if (home == 0) g.Units.Remove(u.Id); }
+                else { u.Prov = home; u.Path.Clear(); u.EdgeKm = 0; u.Battle = 0; u.Stance = Stance.Idle; u.InCity = false; }
             }
             Cache.TouchUnits(g);
         }

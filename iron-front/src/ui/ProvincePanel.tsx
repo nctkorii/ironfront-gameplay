@@ -1,8 +1,8 @@
 // The selection: a province's dossier (what it holds, what is built there and what can be built), and the army
 // panel for the divisions selected (their designations, strength, what they are doing, and their orders).
 import { store, useStore, unitDef, provName } from '../app/store';
-import { act, disbandSelected, focusProvince, openBattle, selectUnits, selectedUnitObjs, setRoadBuild, setStance, syncAll, toggleRoads } from '../app/controller';
-import type { LeadersView, ProvinceDetail, UnitView } from '../types';
+import { act, openBattle, selectUnits, setRoadBuild, toggleRoads } from '../app/controller';
+import type { ProvinceDetail } from '../types';
 import { flagURL } from './flags';
 import { Icon } from './icons';
 import { fmtSpan, men, money, plural } from './fmt';
@@ -10,14 +10,17 @@ import { Bar, useCall } from './common';
 import { natoSvg } from './nato';
 
 const RES_NAMES: Record<string, string> = { Coal: 'Coal', Iron: 'Iron ore', Oil: 'Oil', Gold: 'Gold' };
-const CONS_ICON: Record<string, string> = { Factory: 'factory', Develop: 'build', Fort: 'fort' };
+const CONS_ICON: Record<string, string> = { Factory: 'factory', Develop: 'build', Fort: 'fort', Port: 'ship', Airfield: 'air' };
+const INTEL_WORD = ['Unknown', 'Outdated', 'Estimated', 'Confirmed'];
+const SOURCE: Record<string, string> = { own: 'our own territory', occupation: 'our occupation', contact: 'the front line', ally: 'an ally', recon: 'aerial reconnaissance', naval: 'naval patrols', spy: 'our agents', 'spy?': 'our agents (doubtful)', radar: 'radar' };
 
 export function ProvincePanel() {
   const s = useStore();
   const v = s.v!;
   const id = s.ui.selectedProv;
   const d = useCall<ProvinceDetail>(id ? 'province' : null, { id }, [id, v.day, v.me?.constructions.length]);
-  if (!id || s.ui.selectedUnits.length) return null;
+  const city = s.ui.selectedCity === id;
+  if (!id || (s.ui.selectedUnits.length && !city)) return null;
   if (!d || d.id !== id) return <div class="card-panel prov-card loading-card">Reading the file…</div>;
   const def = s.cat!.provinces[id]!;
   const owner = v.nations[d.owner];
@@ -35,7 +38,7 @@ export function ProvincePanel() {
       <div class="pc-head" style={{ '--nation': owner?.color ?? '#777' } as any}>
         {owner && <img class="pc-flag" src={flagURL(owner.flag, 66, 44)} alt="" />}
         <div class="pc-titles">
-          <div class="pc-name">{def.name}</div>
+          <div class="pc-name">{city ? `${d.cityVis >= 1 ? '' : '? '}${def.name}` : def.name}{city && <span class="pc-kind">{d.port >= 2 ? ' · naval base' : d.urban ? ' · city' : ' · town'}</span>}</div>
           <div class="pc-sub">
             {owner && (
               <button class="linkish" onClick={() => store.set({ panel: 'diplomacy', diploTarget: d.owner })}>
@@ -49,7 +52,20 @@ export function ProvincePanel() {
       </div>
       {d.controller !== d.owner && ctrl && (
         <div class="pc-occupied">
-          <img class="flag xs" src={flagURL(ctrl.flag)} alt="" /> Occupied by {ctrl.name}
+          <img class="flag xs" src={flagURL(ctrl.flag)} alt="" /> Occupied by {ctrl.name} — still {owner?.name}'s by law
+          {d.occPolicy && <span class="muted"> · {s.cat!.occPolicies[d.occPolicy]?.name}</span>}
+          {d.occPolicy && (
+            <div class="pc-occ-bars" data-tipx={JSON.stringify({ t: 'Occupation', r: [['Resistance', `${d.resistance}%`, d.resistance > 60 ? 'bad' : ''], ['Compliance', `${d.compliance}%`, 'good'], ['Output taken by the occupier', `${d.extract}%`]], n: 'Resistance sabotages railways and ambushes garrisons; at the end it rises in revolt. Garrisons and a milder policy keep it down.' })}>
+              <span class="muted small">resistance</span><Bar value={d.resistance} tone="var(--alarm)" />
+              <span class="muted small">compliance</span><Bar value={d.compliance} tone="var(--ok)" />
+            </div>
+          )}
+        </div>
+      )}
+      {d.dmz && <div class="note">Demilitarised zone: its owner may keep no troops or forts here.</div>}
+      {v.player && d.owner !== v.player && (
+        <div class={`pc-intel lv${['Unknown', 'Outdated', 'Estimated', 'Confirmed'].indexOf(d.intel)}`} data-tip={`What we know of this province\n${d.intel}${d.seen >= 0 ? ` — last observed ${d.seen} day${d.seen === 1 ? '' : 's'} ago by ${SOURCE[d.source ?? ''] ?? d.source}` : ''}${d.surveyed >= 0 ? `\nCity surveyed from the air ${d.surveyed} days ago` : '\nIts industry, defences and bases: only reconnaissance aircraft (or agents) can survey them in full'}`}>
+          <Icon name="locate" size={13} /> Intelligence: {INTEL_WORD[['Unknown', 'Outdated', 'Estimated', 'Confirmed'].indexOf(d.intel)] ?? d.intel}{d.seen > 0 ? ` (${d.seen}d old)` : ''}{d.cityVis < 3 ? ' · city details incomplete' : ''}
         </div>
       )}
       {d.battle && (
@@ -61,6 +77,8 @@ export function ProvincePanel() {
         <Infra icon="factory" label="Industry" level={d.factories} max={d.maxFactories} name={d.factories ? factoryName : 'No industry'} tip={`Factory level ${d.factories} of ${d.maxFactories} this province can hold\n${factoryName}\nEach level adds output and military production capacity; the ceiling rises with development and population`} />
         <Infra icon="fort" label="Fortifications" level={d.fort} max={3} name={d.fort ? `Level ${d.fort}` : 'None'} tip="+15% defence per level; entrenched defenders gain more" />
         <Infra icon="build" label="Development" level={d.dev} max={10} name={`${d.dev} / 10`} tip="Output per head, taxes and research" />
+        {d.coastal && <Infra icon="ship" label="Harbour" level={Math.max(0, d.port)} max={3} name={d.port < 0 ? 'Unknown' : d.port >= 3 ? 'Major naval base' : d.port === 2 ? 'Naval base' : d.port === 1 ? 'Port' : 'Open beach'} tip={'Harbours: embark and land troops quickly, land supply from the sea, build and base warships\n(level 2 builds battleships, level 3 carriers).\nOnly on the coast.'} />}
+        <Infra icon="air" label="Airfield" level={Math.max(0, d.airfield)} max={3} name={d.airfield < 0 ? 'Unknown' : d.airfield ? `Level ${d.airfield} (${d.airfield * 3} wings)` : 'None'} tip="Air wings are built and based on airfields (three wings per level)" />
       </div>
       <div class="pc-grid">
         <Cell icon="manpower" label="Population" value={d.pop < 0 ? '?' : men(d.pop)} />
@@ -68,7 +86,11 @@ export function ProvincePanel() {
         <Cell icon="rail" label="Railway" value={bestRail ? (bestRail === 2 ? 'Double track' : 'Single track') : 'None'} tip={`${d.links.filter((l) => l.rail).length} of ${d.links.length} links have a railway`} />
         <Cell icon="road" label="Road" value={s.cat!.roadNames[bestRoad] ?? '—'} tip={`${d.links.filter((l) => l.road).length} of ${d.links.length} links have a road`} />
         <Cell icon={d.res === 'Oil' ? 'oil' : d.res === 'Coal' ? 'coal' : d.res === 'Iron' ? 'iron' : 'goods'} label="Resource" value={d.res !== 'None' ? `${RES_NAMES[d.res] ?? d.res}${d.resActive ? '' : ' (later)'}` : '—'} />
-        <Cell icon="army" label="Supply" value={`${d.stackLimit} divisions`} tip="Divisions the province can feed before over-crowding attrition" />
+        <Cell icon="army" label="Room for" value={`${d.stackLimit} divisions`} tip="Divisions the province can feed before over-crowding attrition" />
+        {d.supply >= 0 && <Cell icon="goods" label="Our supply" value={`${Math.round(d.supply * 100)}%`} tip={'How much of their needs our supply system delivers here: from the capital, railway junctions and ports, along friendly roads and railways.\nThe longer the haul and the busier the line, the less arrives. Below 30% troops are out of supply.'} />}
+        <Cell icon="globe" label="Weather" value={d.weather} tip={'Today\'s weather: rain, snow and mud slow marches and blunt attacks; storms and fog ground aircraft.'} />
+        {d.urban && <Cell icon="fort" label="City fighting" value="+25% defence" tip="A great city: street fighting favours the defender and swallows armour (−30% for tanks and lorried troops)" />}
+        {d.rivers.length > 0 && <Cell icon="road" label="Rivers" value={`${d.rivers.length} crossings`} tip={`Major rivers lie between here and ${d.rivers.map((r) => provName(r)).join(', ')}: attacks across them −25% (−12% with assault engineers), crossings slower off the bridges.`} />}
       </div>
       {d.devastation > 0.02 && <div class="note alarm">Devastated: {Math.round(d.devastation * 100)}% of the local economy wrecked</div>}
       {(d.cores.length > 0 || d.claims.length > 0) && (
@@ -127,6 +149,16 @@ export function ProvincePanel() {
           </div>
         </>
       )}
+      {city && d.garrison > 0 && (
+        <>
+          <div class="pc-section">Garrison ({d.garrison} division{d.garrison === 1 ? '' : 's'})</div>
+          <div class="pc-actions">
+            <button class="act" onClick={() => { const ids = v.units.filter((u) => u.prov === id && u.city && u.owner === v.player).map((u) => u.id); selectUnits(ids); }}>
+              <Icon name="army" size={18} /><span class="act-name">Select the garrison</span>
+            </button>
+          </div>
+        </>
+      )}
       {d.forces.length > 0 && (
         <>
           <div class="pc-section">Forces present</div>
@@ -166,119 +198,6 @@ function Cell({ icon, label, value, tip }: { icon: string; label: string; value:
         <div class="cell-l">{label}</div>
         <div class="cell-v">{value}</div>
       </div>
-    </div>
-  );
-}
-
-const STANCE_LABEL: Record<string, string> = { Idle: 'Resting', March: 'On the march', Entrench: 'Dug in' };
-
-function status(u: UnitView) {
-  if (u.transit) return u.transit.wait > 0 ? `Embarking (${Math.ceil(u.transit.wait)}d)` : `At sea → ${provName(u.transit.to)}`;
-  if (u.battle) return 'In battle';
-  if (u.path?.length) return `${u.prep > 0 ? `Forming up (${u.prep.toFixed(1)}d) → ` : u.mode === 'r' ? 'By rail → ' : 'Marching → '}${provName(u.path[u.path.length - 1])}`;
-  if (u.stance === 'Entrench') return `Dug in${u.ent ? ` (level ${u.ent})` : ', digging'}`;
-  return STANCE_LABEL[u.stance] ?? u.stance;
-}
-
-/** The selected divisions: tick to take one along or leave it behind; set the stance; assign a general. */
-export function UnitsPanel() {
-  const s = useStore();
-  const v = s.v!;
-  const sel = selectedUnitObjs();
-  const leaders = useCall<LeadersView>(sel.length && sel[0].owner === v.player ? 'leaders' : null, {}, [sel.length > 0, v.me?.generals.length]);
-  if (!sel.length) return null;
-  const mine = sel.every((u) => u.owner === v.player);
-  const prov = sel[0].prov;
-  const allHere = v.units.filter((u) => u.prov === prov && u.owner === v.player && !u.transit && u.next <= 0);
-  const chosen = new Set(s.ui.selectedUnits);
-  const menTotal = sel.reduce((a, u) => a + (unitDef(u.type)?.men ?? 12000) * (u.str / 100), 0);
-  const list = mine ? [...new Map([...sel, ...allHere].map((u) => [u.id, u])).values()] : sel;
-  const battle = v.battlesNow?.find((b) => sel.some((u) => u.battle === b.id));
-  const stances = new Set(sel.map((u) => u.stance));
-  const owner = v.nations[sel[0].owner];
-  const freeGenerals = leaders?.generals.filter((g) => !g.unit) ?? [];
-  const commanding = sel.find((u) => u.general);
-  return (
-    <div class="card-panel army-card">
-      <button class="cp-close" onClick={() => { store.set({ selectedUnits: [] }); syncAll(); }} aria-label="Close">
-        <Icon name="close" size={15} />
-      </button>
-      <div class="ac-head" style={{ '--nation': owner?.color ?? '#777' } as any}>
-        <img class="pc-flag" src={flagURL(owner?.flag ?? '', 66, 44)} alt="" />
-        <div class="pc-titles">
-          <div class="pc-name">{sel.length === 1 ? sel[0].name : plural(sel.length, 'division')}</div>
-          <div class="pc-sub">{men(menTotal)} men · {sel.some((u) => u.transit) ? 'at sea' : provName(prov)}{commanding ? ` · Gen. ${commanding.general}` : ''}</div>
-        </div>
-      </div>
-      {battle && (
-        <button class="pc-battle" onClick={() => openBattle(battle)}>
-          <Icon name="battle" size={16} /> Battle of {provName(battle.prov)} — day {battle.days}, odds {battle.ratio.toFixed(2)}×
-        </button>
-      )}
-      <div class="ac-list">
-        {list.map((u) => {
-          const d = unitDef(u.type);
-          const on = chosen.has(u.id);
-          return (
-            <div
-              class={`ac-row ${on ? 'on' : 'off'}`}
-              onClick={() => mine && selectUnits(on ? s.ui.selectedUnits.filter((x) => x !== u.id) : [...s.ui.selectedUnits, u.id])}
-              data-tip={`${u.name}\n${d?.name}\nStrength ${Math.round(u.str)}% · experience ${Math.round(u.exp * 100)}%\n${status(u)}${u.oos ? '\nOUT OF SUPPLY' : ''}${u.general ? `\nCommanded by General ${u.general}` : ''}${mine ? `\nClick to ${on ? 'leave it behind' : 'take it along'}` : ''}`}
-            >
-              {mine && <span class={`ac-check ${on ? 'on' : ''}`}>{on && <Icon name="check" size={12} />}</span>}
-              <span class="ac-nato" dangerouslySetInnerHTML={{ __html: natoSvg(u.type) }} />
-              <span class="ac-name">{u.name}</span>
-              <Bar value={u.str} />
-              <span class={`ac-status s-${u.battle ? 'battle' : u.stance.toLowerCase()}`}>{status(u)}</span>
-              {u.oos && <span class="alarm" data-tip="Out of supply">!</span>}
-            </div>
-          );
-        })}
-      </div>
-      {mine && (
-        <>
-          <div class="ac-stances">
-            <button class={`stance ${stances.size === 1 && stances.has('Idle') ? 'on' : ''}`} onClick={() => setStance('Idle')} data-tip="Rest: halt and stand easy.\nLeft in place, troops scrape out foxholes over some days.">
-              <Icon name="rest" size={18} />
-              <span>Rest</span>
-            </button>
-            <button class={`stance ${stances.size === 1 && stances.has('March') ? 'on' : ''}`} onClick={() => setStance('March')} data-tip="March order: form up in columns, ready to move off at once.\nColumns on the road are vulnerable if attacked (−20% defence).">
-              <Icon name="march" size={18} />
-              <span>March order</span>
-            </button>
-            <button class={`stance ${stances.size === 1 && stances.has('Entrench') ? 'on' : ''}`} onClick={() => setStance('Entrench')} data-tip="Dig in: trenches deepen every six days (+15% defence a level, and +10% while dug in).\nLeaving the trenches takes a day.">
-              <Icon name="trench" size={18} />
-              <span>Dig in</span>
-            </button>
-          </div>
-          <div class="ac-actions">
-            {allHere.length > sel.length && (
-              <button class="btn small" onClick={() => selectUnits(allHere.map((u) => u.id))}>
-                Select all here ({allHere.length})
-              </button>
-            )}
-            {freeGenerals.length > 0 && !commanding && (
-              <select
-                class="select small"
-                onChange={(e) => {
-                  const gid = (e.target as HTMLSelectElement).value;
-                  if (gid) act('assignGeneral', { id: gid, unit: sel[0].id }, 'The general takes command.');
-                }}
-              >
-                <option value="">Assign a general…</option>
-                {freeGenerals.map((g) => <option value={g.row.id}>{g.row.name} ({'★'.repeat(g.row.skill)})</option>)}
-              </select>
-            )}
-            <button class="btn small ghost" onClick={() => focusProvince(prov, 12)}>
-              <Icon name="locate" size={14} /> Centre
-            </button>
-            <button class="btn small danger" onClick={() => disbandSelected()} data-tip="Demobilise the selected divisions (saves their upkeep; the men return to the reserves)">
-              Disband
-            </button>
-          </div>
-          <div class="ac-hint">Right-click a province to march or attack · divisions keep to roads, railways and ferries</div>
-        </>
-      )}
     </div>
   );
 }

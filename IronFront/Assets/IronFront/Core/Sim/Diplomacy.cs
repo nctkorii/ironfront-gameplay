@@ -49,6 +49,7 @@ namespace IronFront.Core.Sim
 
         public static bool ReleaseNation(GameState g, string tag, string from = null, List<int> provs = null)
         {
+            Cache.TouchDiplo(g);
             if (!g.Nations.TryGetValue(tag, out var n)) return false;
             var list = provs ?? g.Provinces.Where(p => p != null && p.Id > 0 && p.Cores.Contains(tag) && (from == null || p.Owner == from)).Select(p => p.Id).ToList();
             if (list.Count == 0) return false;
@@ -100,6 +101,7 @@ namespace IronFront.Core.Sim
 
         public static void KillNation(GameState g, string tag, string msg = null)
         {
+            Cache.TouchDiplo(g);
             if (!g.Nations.TryGetValue(tag, out var n) || !n.Alive) return;
             n.Alive = false;
             foreach (var u in Q.UnitsOf(g, tag)) g.Units.Remove(u.Id);
@@ -114,7 +116,18 @@ namespace IronFront.Core.Sim
                 o.Guarantees.Remove(tag);
                 o.Access.Remove(tag);
                 o.Reparations.RemoveAll(r => r.To == tag);
+                o.IntelShare.Remove(tag);
+                if (o.Overlord == tag) { o.Overlord = null; o.Subject = SubjectKind.None; }
+                if (o.Sphere == tag) o.Sphere = null;
             }
+            foreach (var f in g.Fleets.Values.Where(f => f.Owner == tag).ToList()) g.Fleets.Remove(f.Id);
+            foreach (var w in g.Wings.Values.Where(w => w.Owner == tag).ToList()) g.Wings.Remove(w.Id);
+            foreach (var f in g.Formations.Values.Where(f => f.Owner == tag).ToList()) g.Formations.Remove(f.Id);
+            foreach (var sp in g.Spies.Values.Where(x => x.Owner == tag || x.Target == tag)) { if (sp.Owner == tag) sp.Status = SpyStatus.Retired; else { sp.Target = null; sp.Position = null; sp.Level = 0; sp.Network = 0; sp.Mission = SpyMission.None; if (sp.Status == SpyStatus.Travelling || sp.Status == SpyStatus.Infiltrating) sp.Status = SpyStatus.Active; } }
+            foreach (var pr in g.Proposals.Where(x => x.Status == ProposalStatus.Pending && (x.From == tag || x.To == tag))) pr.Status = ProposalStatus.Withdrawn;
+            g.Pending.RemoveAll(x => x.Kind == PendingKind.Proposal && g.Proposals.Any(pr => pr.Id == x.Ref && pr.Status == ProposalStatus.Withdrawn));
+            n.Overlord = null;
+            n.Subject = SubjectKind.None;
             foreach (var w in g.Wars.ToList()) if (w.Attackers.Count == 0 || w.Defenders.Count == 0) EndWar(g, w, new PeaceTerms(), "collapse");
             GameLog.Add(g, msg ?? $"{n.Name} has ceased to exist.", LogKind.Event, 0, tag);
             if (tag == g.Player) { g.GameOverReason = $"{n.Name} has been wiped off the map."; g.GameOverVictory = false; }
@@ -147,11 +160,14 @@ namespace IronFront.Core.Sim
             if (na.Naps.Any(x => x.Tag == b && x.Until > g.Now)) return "Non-aggression pact in force";
             if (g.GetFlag("truce:" + Relations.Key(a, b)) > g.Now) return "Truce after the last war";
             if (na.Gov == Gov.Republic && na.WarSupport < 45) return "Democracies need 45% war support to declare war";
+            if (Negotiation.DirectsForeignPolicy(na)) return $"Our foreign policy is directed from {Names.Nation(g, na.Overlord)}";
+            if (nb.Overlord == a) return "They are our subject";
             return null;
         }
 
         public static War DeclareWar(GameState g, string attacker, string target, WarOptions o = null)
         {
+            Cache.TouchDiplo(g);
             o = o ?? new WarOptions();
             if (Q.AtWar(g, attacker, target)) return null;
             if (!g.Nations.TryGetValue(attacker, out var na) || !na.Alive || !g.Nations.TryGetValue(target, out var nt) || !nt.Alive) return null;
@@ -160,7 +176,14 @@ namespace IronFront.Core.Sim
             {
                 na.Stability -= 10;
                 na.WarSupport -= 5;
+                na.Infamy = Math.Min(100, na.Infamy + 10);
                 foreach (var other in Q.Alive(g)) if (other.Tag != attacker && other.Tag != target) Relations.Add(g, attacker, other.Tag, -8);
+            }
+            // breaking a pact is remembered
+            foreach (var t in g.Treaties.Where(t => !t.Broken && t.Parties.Contains(attacker) && t.Parties.Contains(target) && t.Items.Any(i => i.Kind == DealKind.NonAggression || i.Kind == DealKind.Armistice) && g.Day - t.Day < 1825))
+            {
+                t.Broken = true;
+                if (t.Parties[0] != attacker) { t.Parties.Remove(attacker); t.Parties.Insert(0, attacker); }
             }
             na.Naps.RemoveAll(x => x.Tag == target);
             nt.Naps.RemoveAll(x => x.Tag == attacker);
@@ -169,22 +192,35 @@ namespace IronFront.Core.Sim
             war.Attackers.Add(attacker);
             war.Defenders.Add(target);
             g.Wars.Add(war);
+            Cache.TouchDiplo(g);
             Relations.Add(g, attacker, target, -60);
             GameLog.Add(g, $"{na.Name} declares war on {nt.Name}!", LogKind.War, nt.Capital, attacker, target);
+            NationalUnity(g, war, attacker);
+            NationalUnity(g, war, target);
             if (o.Isolated) { Cache.TouchMods(g); return war; }
 
             var joiners = new HashSet<string>();
             var df = Q.FactionOf(g, target);
-            if (df != null) foreach (var m in df.Members) joiners.Add(m);
+            if (df != null && (df.Against == null || df.Against == attacker)) foreach (var m in df.Members) joiners.Add(m);
             foreach (var other in Q.Alive(g)) if (other.Guarantees.Contains(target)) joiners.Add(other.Tag);
+            // an overlord defends its subjects; subjects stand by their overlord
+            if (nt.Overlord != null && nt.Subject != SubjectKind.Autonomous) joiners.Add(nt.Overlord);
+            foreach (var sub in Q.Alive(g)) if (sub.Overlord == target) joiners.Add(sub.Tag);
+            // a coalition against the aggressor closes ranks
+            var coalition = Negotiation.CoalitionAgainst(g, attacker);
+            if (coalition != null && coalition.Members.Contains(target)) foreach (var m in coalition.Members) joiners.Add(m);
             foreach (var t in joiners)
             {
                 if (t == target || t == attacker || Q.SameFaction(g, t, attacker)) continue;
                 JoinWar(g, war, t, 'D');
             }
+            // puppets and client states follow their overlord into war
+            foreach (var sub in Q.Alive(g).ToList())
+                if (sub.Overlord == attacker && (sub.Subject == SubjectKind.Puppet || sub.Subject == SubjectKind.Client) && Q.SideOf(war, sub.Tag) == '\0') JoinWar(g, war, sub.Tag, 'A');
             if (o.CallAllies)
             {
                 var af = Q.FactionOf(g, attacker);
+                if (af != null && af.Against != null) af = null;
                 if (af != null)
                     foreach (var m in af.Members.ToList())
                     {
@@ -223,6 +259,7 @@ namespace IronFront.Core.Sim
 
         public static void JoinWar(GameState g, War war, string tag, char side)
         {
+            Cache.TouchDiplo(g);
             if (Q.SideOf(war, tag) != '\0' || war.Capitulated.Contains(tag)) return;
             if (!g.Nations.TryGetValue(tag, out var n) || !n.Alive) return;
             var mySide = side == 'A' ? war.Attackers : war.Defenders;
@@ -230,9 +267,28 @@ namespace IronFront.Core.Sim
             var allies = Q.WarAllies(g, tag);
             if (other.Any(allies.Contains)) return;
             mySide.Add(tag);
+            Cache.TouchDiplo(g);
             foreach (var e in other) Relations.Add(g, tag, e, -40);
             string lead = SideLeader(g, war, side);
             GameLog.Add(g, lead == tag ? $"{n.Name} joins the {war.Name}." : $"{n.Name} joins the {war.Name} alongside {Names.Nation(g, lead)}.", LogKind.War, 0, tag);
+            NationalUnity(g, war, tag);
+        }
+
+        static readonly Dictionary<string, string> UnityNames = new Dictionary<string, string>
+        {
+            ["GER"] = "Burgfrieden", ["FRA"] = "Union sacrée", ["GBR"] = "The party truce", ["RUS"] = "Tsar and people united",
+            ["AUH"] = "Loyalty to the Emperor", ["ITA"] = "Radiant May", ["USA"] = "Over there", ["JAP"] = "Nation in arms",
+            ["OTT"] = "Holy war", ["SOV"] = "The Great Patriotic War",
+        };
+
+        /// <summary>
+        /// A great power entering a total war closes ranks: parties suspend their quarrels and the country rallies (the
+        /// Burgfrieden and the Union sacrée of August 1914). The effect fades after two and a half years of slaughter.
+        /// </summary>
+        static void NationalUnity(GameState g, War war, string tag)
+        {
+            if (!war.Total || !g.Nations.TryGetValue(tag, out var n) || !n.Major || n.Modifiers.Any(x => x.Id == "unity")) return;
+            ModsCalc.AddModifier(g, tag, "unity", UnityNames.TryGetValue(tag, out var nm) ? nm : "National unity", 30, new Mods { WarSupport = 18, Stability = 5 });
         }
 
         public static string SideLeader(GameState g, War war, char side)
@@ -270,6 +326,12 @@ namespace IronFront.Core.Sim
 
         public static void ApplyTerms(GameState g, PeaceTerms t)
         {
+            // annexation swallows everything; the other clauses would be moot
+            foreach (var c in t.Clauses.Where(c => c.Kind == DealKind.Annex).ToList())
+            {
+                Negotiation.ApplyClauses(g, new PeaceTerms { Clauses = { c } });
+                t.Clauses.Remove(c);
+            }
             foreach (var (prov, to) in t.Cede) TransferProvince(g, prov, to);
             foreach (var r in t.Release) ReleaseNation(g, r.Tag, r.From, r.Provs);
             foreach (var r in t.Reparations)
@@ -278,6 +340,7 @@ namespace IronFront.Core.Sim
                 n.Reparations.Add(new Reparation { To = r.To, Share = r.Share, Months = r.Months });
                 GameLog.Add(g, $"{n.Name} must pay {Math.Round(r.Share * 100)}% of its revenue in reparations to {Names.Nation(g, r.To)} for {Math.Round(r.Months / 12.0)} years.", LogKind.Econ, 0, r.From, r.To);
             }
+            Negotiation.ApplyClauses(g, t);
         }
 
         public static void RestoreControl(GameState g)
@@ -285,20 +348,28 @@ namespace IronFront.Core.Sim
             for (int i = 1; i < g.Provinces.Length; i++)
             {
                 var p = g.Provinces[i];
-                if (p.Controller != p.Owner && !Q.AtWar(g, p.Controller, p.Owner)) { p.Controller = p.Owner; g.Flags["mapDirty"] = 1; }
+                if (p.Controller != p.Owner && !Q.AtWar(g, p.Controller, p.Owner) && g.GetFlag("occupation:" + i) <= g.Now) { p.Controller = p.Owner; g.Flags["mapDirty"] = 1; }
             }
         }
 
         public static void EndWar(GameState g, War war, PeaceTerms terms, string reason = "peace")
         {
+            Cache.TouchDiplo(g);
             if (!g.Wars.Remove(war)) return;
+            Cache.TouchDiplo(g);
             foreach (var a in war.Attackers) foreach (var d in war.Defenders) g.Flags["truce:" + Relations.Key(a, d)] = g.Now + 60;
+            // the war's battles end with it
+            foreach (var b in g.Battles.Where(b => b.AttackerTags.Any(t => war.Attackers.Contains(t) || war.Defenders.Contains(t))).ToList())
+            {
+                foreach (var u in g.Units.Values.Where(u => u.Battle == b.Id)) { u.Battle = 0; u.Path.Clear(); u.EdgeKm = 0; }
+                g.Battles.Remove(b);
+            }
             ApplyTerms(g, terms);
             RestoreControl(g);
             Military.EvictUnits(g);
             foreach (var t in war.Attackers.Concat(war.Defenders))
                 if (g.Nations.TryGetValue(t, out var n) && n.Alive && !Q.IsAtWar(g, t)) Politics.ValidateLaws(g, t);
-            string text = reason == "white" ? $"The {war.Name} ends in a white peace." : reason == "collapse" ? $"The {war.Name} is over." : $"Peace is signed, ending the {war.Name}.";
+            string text = reason == "white" ? $"{Cap(war.Name)} ends in a white peace." : reason == "collapse" ? $"{Cap(war.Name)} is over." : $"Peace is signed, ending {(war.Name.StartsWith("The ") ? "the " + war.Name.Substring(4) : "the " + war.Name)}.";
             GameLog.Add(g, text, LogKind.Diplo, 0, war.Attackers.Concat(war.Defenders).ToArray());
             g.Flags["war_over:" + war.Id] = 1;
             g.Flags["mapDirty"] = 1;
@@ -307,15 +378,20 @@ namespace IronFront.Core.Sim
 
         public static void LeaveWar(GameState g, War war, string tag)
         {
+            Cache.TouchDiplo(g);
             var opp = war.Attackers.Contains(tag) ? war.Defenders : war.Attackers;
             foreach (var o in opp) g.Flags["truce:" + Relations.Key(tag, o)] = g.Now + 60;
             war.Attackers.Remove(tag);
             war.Defenders.Remove(tag);
+            Cache.TouchDiplo(g);
             if (war.Attackers.Count == 0 || war.Defenders.Count == 0) { EndWar(g, war, new PeaceTerms()); return; }
             RestoreControl(g);
             Military.EvictUnits(g);
             if (!Q.IsAtWar(g, tag)) Politics.ValidateLaws(g, tag);
         }
+
+        /// <summary>"The Great War" stays as it is, "Russo-Japanese War" becomes "The Russo-Japanese War".</summary>
+        static string Cap(string warName) => warName.StartsWith("The ") ? warName : "The " + warName;
 
         public static PeaceTerms DefaultCapitulationTerms(GameState g, War war, string loser)
         {
@@ -348,6 +424,13 @@ namespace IronFront.Core.Sim
         public delegate bool CapitulationHook(GameState g, War war, string loser);
         public static readonly List<CapitulationHook> CapitulationHooks = new List<CapitulationHook>();
 
+        /// <summary>Historical settlements (Vereeniging, Versailles, Saint-Germain, Sèvres) replace the terms when these nations surrender.</summary>
+        public static bool RunCapitulationHooks(GameState g, War war, string loser)
+        {
+            foreach (var h in CapitulationHooks) if (h(g, war, loser)) return true;
+            return false;
+        }
+
         public static void Capitulate(GameState g, War war, string loser)
         {
             var n = g.Nations[loser];
@@ -355,6 +438,7 @@ namespace IronFront.Core.Sim
             war.Capitulated.Add(loser);
             g.Flags["capitulated:" + loser] = g.Now + 1;
             GameLog.Add(g, $"{n.Name} capitulates!", LogKind.War, n.Capital, loser);
+            ReleaseSubjectsOf(g, loser);
             foreach (var h in CapitulationHooks) if (h(g, war, loser)) return;
             char side = Q.SideOf(war, loser);
             var mySide = side == 'A' ? war.Attackers : war.Defenders;
@@ -368,6 +452,13 @@ namespace IronFront.Core.Sim
                 LeaveWar(g, war, loser);
             }
             NotifyTerms(g, loser, terms, war);
+        }
+
+        /// <summary>A defeated power loses its puppets and client states (Versailles undid Brest-Litovsk's satellites).</summary>
+        public static void ReleaseSubjectsOf(GameState g, string loser)
+        {
+            foreach (var sub in Q.Alive(g).Where(x => x.Overlord == loser && (x.Subject == SubjectKind.Puppet || x.Subject == SubjectKind.Client)).ToList())
+                Negotiation.FreeSubject(g, sub.Tag);
         }
 
         static void NotifyTerms(GameState g, string loser, PeaceTerms terms, War war)
@@ -446,6 +537,7 @@ namespace IronFront.Core.Sim
 
         public static string CreateFaction(GameState g, string leader, string name, string color = null)
         {
+            Cache.TouchDiplo(g);
             string id = $"f{g.Factions.Count + 1}_{leader}_{g.Now}";
             var n = g.Nations[leader];
             var f = new Faction { Id = id, Name = name, Leader = leader, Color = color ?? n.Color };
@@ -457,6 +549,7 @@ namespace IronFront.Core.Sim
 
         public static void JoinFaction(GameState g, string factionId, string tag)
         {
+            Cache.TouchDiplo(g);
             var f = g.Factions.FirstOrDefault(x => x.Id == factionId);
             if (f == null || !g.Nations.TryGetValue(tag, out var n) || !n.Alive) return;
             if (n.Faction != null && n.Faction != factionId) LeaveFaction(g, tag);
@@ -468,6 +561,7 @@ namespace IronFront.Core.Sim
 
         public static void LeaveFaction(GameState g, string tag)
         {
+            Cache.TouchDiplo(g);
             var n = g.Nations[tag];
             var f = Q.FactionOf(g, tag);
             if (f == null) return;
@@ -552,6 +646,7 @@ namespace IronFront.Core.Sim
 
         public static DiploResult Do(GameState g, string from, string to, DiploAction action)
         {
+            Cache.TouchDiplo(g);
             var err = Check(g, from, to, action);
             if (err != null) return new DiploResult { Msg = err };
             var a = g.Nations[from];
