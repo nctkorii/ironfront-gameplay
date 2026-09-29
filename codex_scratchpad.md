@@ -1,5 +1,6 @@
 ## Session Log
 
+- 2026-09-29 13:14 EDT — GitHub sync for Claude Cloud: committed 70 current game source/data files and pushed `iron-front-web` (GitHub default branch) to private `nctkorii/ironfront-gameplay`; engine build, web build, and `webtest` passed. No mistakes or user corrections. Root-repo staging kept Unity and web sources together while generated outputs stayed ignored. Next time, fetch and verify the private default branch before pushing new game work.
 - 2026-09-29 — Netlify web republish: verified the 10:51 AM Netlify Drop deploy matched the current `iron-front/dist/index.html`, confirmed it became the published production deploy, and checked the public HTML, JS, CSS, engine loader, and map against local files (all HTTP 200 and byte-identical). No mistakes or user corrections. The already uploaded deploy worked; no second upload was needed. Next time, check recent deploys before uploading and verify the published files against `dist`.
 - 2026-09-29 — Web republish preparation: rebuilt the current C# WebAssembly engine and Vite site, passed the gameplay API smoke test, and verified the production preview and key assets return HTTP 200. No mistakes or user corrections. The previous public site is not linked in this workspace, so identifying the live deployment remains necessary. Next time, record the site ID or URL after publishing to make updates direct.
 - 2026-09-29 — GitHub folder upload: pushed the top-level repo, including `IronFront/`, `iron-front/`, and `tools/`, to private `nctkorii/ironfront-gameplay`; backed up the nested web `.git` under the root `.git/backups/` so future commands use one repo. A new C# source appeared during the push and compiled successfully. Small mistake: left a `?` unquoted in a `gh api` path under zsh; corrected by quoting the path. No user corrections. Next time, quote shell arguments containing glob characters and push from the top level.
@@ -25,6 +26,7 @@
 
 ## User Preferences
 
+- Keep the latest game code on the private GitHub default branch so Claude Cloud can access it.
 - For the whole `Mandate of Heaven` project, preserve the directory structure in a private GitHub repository named `ironfront-gameplay`.
 - The user wants Iron Front available at a public live URL for progress checks.
 - For progress checks, run the latest edited web game locally and provide a direct browser link.
