@@ -17,6 +17,20 @@ namespace IronFront.Tools
         {
             string cmd = args.Length > 0 ? args[0] : "map";
             if (cmd == "map") return MapCheck(args);
+            if (cmd == "fleetvis")
+            {
+                // which rule shows each foreign fleet to a player at the start (tools/Sim fleetvis USA)
+                var map = LoadMap(); PrepareGeo(map);
+                var g = Setup.NewGame(map, args[1]);
+                foreach (var f in g.Fleets.Values.Where(f => args.Length > 2 && f.Owner == args[2])) Console.WriteLine($"  own: {f.Name} at {g.Provinces[f.Base].Name}");
+                foreach (var f in g.Fleets.Values.Where(f => f.Owner != args[1]))
+                {
+                    if (!Intel.CanSeeFleet(g, args[1], f)) continue;
+                    var (hx, hy) = SeaLanes.Harbour(g, f.Base);
+                    Console.WriteLine($"{f.Owner} {f.Name} at {f.X:0},{f.Y:0} base {g.Provinces[f.Base].Name} (harbour dist {SeaLanes.Dist(f.X, f.Y, hx, hy):0} km, cityvis {Intel.CityVis(g, args[1], f.Base)}, shares {Intel.SharesWith(g, f.Owner, args[1])})");
+                }
+                return 0;
+            }
             if (cmd == "sim") return SimRun(args);
             if (cmd == "art") return ArtPreview(args);
             if (cmd == "geo") return GeoBuild();
@@ -73,6 +87,14 @@ namespace IronFront.Tools
                 psw.Restart();
                 WebExport.Routes = RouteBaker.Bake(map);
                 Console.WriteLine($"  surveyed {WebExport.Routes.Count} road routes in {psw.ElapsedMilliseconds} ms ({WebExport.Routes.Average(r => r.pts.Length / 2.0):0.0} points each)");
+                var wetRoutes = WebExport.Routes.Where(r => !map.Provinces[r.a].Straits.Contains(r.b) && !RouteBaker.Dry(map, Enumerable.Range(0, r.pts.Length / 2).Select(k => (r.pts[k * 2], r.pts[k * 2 + 1])).ToList())).ToList();
+                Console.WriteLine($"  {wetRoutes.Count} land road routes still touch open water ({wetRoutes.Count(r => r.pts.Length == 4)} straight fallbacks), besides {WebExport.Routes.Count(r => map.Provinces[r.a].Straits.Contains(r.b))} ferry crossings");
+                foreach (var r in wetRoutes.Take(12))
+                {
+                    RouteBaker.Dry(map, Enumerable.Range(0, r.pts.Length / 2).Select(k => (r.pts[k * 2], r.pts[k * 2 + 1])).ToList());
+                    var w = RouteBaker.LastWet;
+                    Console.WriteLine($"    {ProvinceData.All[r.a - 1].Name} – {ProvinceData.All[r.b - 1].Name} ({r.pts.Length / 2} pts): wet at {w.x:0.0},{w.y:0.0} seg {w.seg}/{w.n}; ends {r.pts[0]:0.0},{r.pts[1]:0.0} → {r.pts[^2]:0.0},{r.pts[^1]:0.0}");
+                }
                 psw.Restart();
                 WebExport.Sea = SeaGrid.FromMap(map);
                 Console.WriteLine($"  {WebExport.Sea.Describe()} ({psw.ElapsedMilliseconds} ms)");

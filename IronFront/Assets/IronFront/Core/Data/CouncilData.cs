@@ -57,14 +57,16 @@ namespace IronFront.Core.Data
                     return new List<BodyDef>
                     {
                         B("The President", "President", BodyRule.Veto, proposes: true, desc: "Proposes legislation and may veto it; Congress can override with two-thirds of both houses."),
-                        B("House of Representatives", "House", BodyRule.Majority, 435, desc: "Elected every two years; all money bills start here."),
-                        B("Senate", "Senate", BodyRule.Majority, 96, conBias: 0.08, desc: "Two senators for every state."),
+                        // the House grew with each census until it was fixed at 435 (1913); two senators a state (45 states in 1900, 48 from 1912)
+                        B("House of Representatives", "House", BodyRule.Majority, y < 1903 ? 357 : y < 1913 ? 391 : 435, desc: "Elected every two years; all money bills start here."),
+                        B("Senate", "Senate", BodyRule.Majority, y < 1907 ? 90 : y < 1912 ? 92 : 96, conBias: 0.08, desc: "Two senators for every state."),
                     };
                 case "GBR" when n.Gov == Gov.ConstitutionalMonarchy || n.Gov == Gov.Republic:
                     return new List<BodyDef>
                     {
                         B("The Cabinet", "Cabinet", BodyRule.Advise, proposes: true, desc: "The Prime Minister and the great officers of state set the government's programme."),
-                        B("House of Commons", "Commons", BodyRule.Majority, 670, partyBias: 0.12, desc: "The elected house: the government must hold its majority."),
+                        // 670 members until 1918, 707 with the 1918 franchise, 615 once the Irish Free State left (1922)
+                        B("House of Commons", "Commons", BodyRule.Majority, y < 1918 ? 670 : y < 1922 ? 707 : 615, partyBias: 0.12, desc: "The elected house: the government must hold its majority."),
                         y < 1911 ? B("House of Lords", "Lords", BodyRule.Majority, 600, conBias: 0.3, desc: "The hereditary peers can still reject the Commons' bills.")
                                  : B("House of Lords", "Lords", BodyRule.Advise, 700, conBias: 0.3, desc: "Since the Parliament Act of 1911 the Lords can only delay."),
                     };

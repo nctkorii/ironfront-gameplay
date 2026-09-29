@@ -282,7 +282,23 @@ namespace IronFront.Core.Sim
 
         // ---- appointments -----------------------------------------------------------------------------------
 
-        public static List<LeaderDef> Candidates(GameState g, string tag, string office)
+        /// <summary>Flag officers available to command our fleets: the navy's own men, one or two more than there are fleets.</summary>
+        public static List<LeaderDef> Admirals(GameState g, string tag) =>
+            Candidates(g, tag, "navy", Math.Max(2, Math.Min(12, g.Fleets.Values.Count(f => f.Owner == tag) + 2)));
+
+        /// <summary>Give a fleet an admiral (null relieves him); an admiral commands one fleet at a time.</summary>
+        public static string AssignAdmiral(GameState g, string tag, int fleetId, string id)
+        {
+            if (!g.Fleets.TryGetValue(fleetId, out var f) || f.Owner != tag) return "No such fleet";
+            if (string.IsNullOrEmpty(id)) { f.Admiral = null; return null; }
+            if (!Admirals(g, tag).Any(c => c.Id == id)) return "Not available";
+            foreach (var o in g.Fleets.Values) if (o.Owner == tag && o.Admiral == id) o.Admiral = null;
+            f.Admiral = id;
+            if (tag == g.Player) GameLog.Add(g, $"Admiral {Get(id)?.Name} takes command of the {f.Name}.", LogKind.Info, 0, tag);
+            return null;
+        }
+
+        public static List<LeaderDef> Candidates(GameState g, string tag, string office, int needOverride = 0)
         {
             LeaderData.Load();
             var n = g.Nations[tag];
@@ -295,7 +311,7 @@ namespace IronFront.Core.Sim
                 if (dem) list = list.Where(d => d.Party == null || d.Party == n.Ruling).ToList();
                 else if (regime != null) list = list.Where(d => d.Party == null || d.Party == regime).ToList();
             }
-            int need = office == "general" ? Math.Max(3, Math.Min(60, MaxGenerals(g, tag) + 4)) : 2;
+            int need = needOverride > 0 ? needOverride : office == "general" ? Math.Max(3, Math.Min(60, MaxGenerals(g, tag) + 4)) : 2;
             if (list.Count < need)
             {
                 // fill out with generated officers and officials

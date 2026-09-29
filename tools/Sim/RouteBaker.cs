@@ -48,7 +48,61 @@ namespace IronFront.Tools
             return Math.Max(0, map.Heights[hy * map.HeightW + hx]);
         }
 
+        /// <summary>
+        /// A road never runs over open water: the survey looks further afield before it gives up (two towns on either
+        /// side of a bay are joined around its shore), bridges only gaps a pixel wide, and the smoothed curve is checked
+        /// against the coast.
+        /// </summary>
         static float[] Survey(MapData map, int a, int b, MinHeap heap)
+        {
+            var pa = map.Provinces[a];
+            var pb = map.Provinces[b];
+            int W = map.Width;
+            float ax = pa.SeedX, bx = pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W;
+            float dist = MathF.Sqrt((bx - ax) * (bx - ax) + (pb.SeedY - pa.SeedY) * (pb.SeedY - pa.SeedY));
+            foreach (var (k, extra) in new[] { (0.45f, 10), (1.2f, 40), (3f, 120) })
+            {
+                var r = SurveyIn(map, a, b, heap, (int)Math.Max(extra, dist * k));
+                if (r != null) return r;
+            }
+            return new[] { ax, pa.SeedY, bx, pb.SeedY };
+        }
+
+        /// <summary>Open water: a sea or lake pixel that is not a one-pixel gap between two shores.</summary>
+        static bool OpenWater(MapData map, int x, int y)
+        {
+            int W = map.Width, H = map.Height;
+            bool Land(int px, int py) => py >= 0 && py < H && map.Ids[py * W + ((px % W) + W) % W] != 0;
+            if (Land(x, y)) return false;
+            return !(Land(x - 1, y) && Land(x + 1, y) || Land(x, y - 1) && Land(x, y + 1) || Land(x - 1, y - 1) && Land(x + 1, y + 1) || Land(x - 1, y + 1) && Land(x + 1, y - 1));
+        }
+
+        /// <summary>Does the polyline stay off open water (sampled every half pixel, ends excepted)?</summary>
+        public static (float x, float y, int seg, int n) LastWet;
+        public static bool Dry(MapData map, List<(float x, float y)> p)
+        {
+            for (int k = 0; k + 1 < p.Count; k++)
+            {
+                var (x0, y0) = p[k];
+                var (x1, y1) = p[k + 1];
+                int n = (int)Math.Ceiling(Math.Max(Math.Abs(x1 - x0), Math.Abs(y1 - y0)) * 2);
+                for (int s = 0; s <= n; s++)
+                {
+                    float f = n == 0 ? 0 : s / (float)n;
+                    float x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f;
+                    // a port's seat stands on the waterfront: the road's first and last few kilometres may touch the harbour
+                    const float quay = 2.5f;
+                    if (Math.Abs(x - p[0].x) + Math.Abs(y - p[0].y) < quay || Math.Abs(x - p[p.Count - 1].x) + Math.Abs(y - p[p.Count - 1].y) < quay) continue;
+                    // wet only if every pixel within a fifth of a pixel is open water (a road clipping a corner of the shore is not at sea)
+                    bool wet = true;
+                    for (int q = 0; q < 4 && wet; q++) wet = OpenWater(map, (int)Math.Floor(x + (q % 2 == 0 ? -0.2f : 0.2f)), (int)Math.Floor(y + (q < 2 ? -0.2f : 0.2f)));
+                    if (wet) { LastWet = (x, y, k, p.Count); return false; }
+                }
+            }
+            return true;
+        }
+
+        static float[] SurveyIn(MapData map, int a, int b, MinHeap heap, int margin)
         {
             int W = map.Width, H = map.Height;
             var pa = map.Provinces[a];
@@ -56,12 +110,11 @@ namespace IronFront.Tools
             float ax = pa.SeedX, ay = pa.SeedY;
             // unwrap b next to a across the date line
             float bx = pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W, by = pb.SeedY;
-            float dist = MathF.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-            int margin = (int)Math.Max(10, dist * 0.45f);
             int x0 = (int)Math.Floor(Math.Min(ax, bx)) - margin, x1 = (int)Math.Ceiling(Math.Max(ax, bx)) + margin;
             int y0 = Math.Max(0, (int)Math.Floor(Math.Min(ay, by)) - margin), y1 = Math.Min(H - 1, (int)Math.Ceiling(Math.Max(ay, by)) + margin);
             int gw = x1 - x0 + 1, gh = y1 - y0 + 1;
-            if (gw <= 2 || gh <= 2 || gw * gh > 400_000) return new[] { ax, ay, bx, by };
+            if (gw <= 2 || gh <= 2) return new[] { ax, ay, bx, by };
+            if (gw * gh > 2_500_000) return null;
             int Idx(int x, int y) => (y - y0) * gw + (x - x0);
             int sx = (int)Math.Round(ax), sy = (int)Math.Round(ay), tx = (int)Math.Round(bx), ty = (int)Math.Round(by);
             var cost = new float[gw * gh];
@@ -75,7 +128,12 @@ namespace IronFront.Tools
                 {
                     int mx = ((x % W) + W) % W;
                     int id = map.Ids[y * W + mx];
-                    if (id == 0) { cell[Idx(x, y)] = float.MaxValue; continue; }
+                    if (id == 0)
+                    {
+                        // a bridge over a gap one pixel wide (a river mouth, a narrows) at a price; open water never
+                        cell[Idx(x, y)] = y < 0 || y >= H || OpenWater(map, x, y) ? float.MaxValue : 40;
+                        continue;
+                    }
                     float h = HeightAt(map, x, y);
                     float gx = HeightAt(map, x + 2, y) - HeightAt(map, x - 2, y);
                     float gy = HeightAt(map, x, y + 2) - HeightAt(map, x, y - 2);
@@ -84,7 +142,7 @@ namespace IronFront.Tools
                     if (id != a && id != b) c += 0.6f;
                     cell[Idx(x, y)] = c;
                 }
-            if (!In(sx, sy) || !In(tx, ty)) return new[] { ax, ay, bx, by };
+            if (!In(sx, sy) || !In(tx, ty)) return null;
             // seats on tiny islands or coasts may fall on water pixels: let the ends be passable
             cell[Idx(sx, sy)] = Math.Min(cell[Idx(sx, sy)], 1);
             cell[Idx(tx, ty)] = Math.Min(cell[Idx(tx, ty)], 1);
@@ -118,7 +176,7 @@ namespace IronFront.Tools
                     heap.Push(ni, nc + Heur(nx, ny));
                 }
             }
-            if (!found) return new[] { ax, ay, bx, by };
+            if (!found) return null;
             var pts = new List<(float x, float y)>();
             for (int c = t0; c >= 0; c = from[c]) pts.Add((c % gw + x0 + 0.5f, c / gw + y0 + 0.5f));
             pts.Reverse();
@@ -126,6 +184,8 @@ namespace IronFront.Tools
             pts[pts.Count - 1] = (bx, by);
             var simple = Simplify(pts, 0.9f);
             var smooth = Chaikin(Chaikin(simple));
+            // the rounded road must still keep to the shore; else the plainer survey, else the raw one
+            if (!Dry(map, smooth)) smooth = Dry(map, simple) ? simple : pts;
             var o = new float[smooth.Count * 2];
             for (int k = 0; k < smooth.Count; k++) { o[k * 2] = (float)Math.Round(smooth[k].x, 1); o[k * 2 + 1] = (float)Math.Round(smooth[k].y, 1); }
             return o;

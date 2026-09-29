@@ -1,5 +1,6 @@
+import { Component } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { useStore } from '../app/store';
+import { store, useStore } from '../app/store';
 import { boot } from '../app/controller';
 import { Loading, MainMenu, NationSelect } from './Menu';
 import { Feed, GameOver, HoverPreview, MapModes, SideNav, Toasts, TooltipLayer, TopBar } from './Hud';
@@ -9,6 +10,29 @@ import { FleetPanel, WingPanel } from './NavalAirPanels';
 import { ContextMenuView, TransferDialog } from './Popups';
 import { Panels } from './Panels';
 import { EventModal } from './EventModal';
+
+/**
+ * A failure inside one window must never take the whole interface down with it: the window is replaced by a notice
+ * (with the error, for bug reports) and the rest of the game keeps working. Keyed by what is shown, so opening
+ * another panel or selecting something else starts afresh.
+ */
+class Guard extends Component<{ name: string; children?: any; onClose?: () => void }, { error: string | null }> {
+  state = { error: null as string | null };
+  componentDidCatch(e: any) {
+    console.error(`[${this.props.name}]`, e);
+    this.setState({ error: String(e?.message ?? e) });
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div class="guard-note">
+        <b>The {this.props.name} window hit an error and was closed.</b>
+        <span>{this.state.error}</span>
+        {this.props.onClose && <button class="btn small" onClick={this.props.onClose}>Dismiss</button>}
+      </div>
+    );
+  }
+}
 
 export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -30,20 +54,20 @@ export function App() {
       {screen === 'select' && s.cat && <NationSelect />}
       {screen === 'game' && s.v?.me && (
         <>
-          <TopBar />
+          <Guard name="top bar"><TopBar /></Guard>
           <SideNav />
-          <Panels />
+          <Guard key={'panel:' + s.ui.panel} name={s.ui.panel ?? 'panel'} onClose={() => store.set({ panel: null })}><Panels /></Guard>
           <div class="selection-dock">
-            <ProvincePanel />
-            {s.ui.selectedUnits.length > 0 && <ArmyPanel />}
-            <FleetPanel />
-            <WingPanel />
+            <Guard key={'prov:' + s.ui.selectedProv} name="province"><ProvincePanel /></Guard>
+            {s.ui.selectedUnits.length > 0 && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
+            <Guard key={'fleet:' + s.ui.selectedFleet} name="fleet"><FleetPanel /></Guard>
+            <Guard key={'wing:' + s.ui.selectedWing} name="air wing"><WingPanel /></Guard>
           </div>
-          <ContextMenuView />
-          <TransferDialog />
-          <Feed />
+          <Guard name="menu"><ContextMenuView /></Guard>
+          <Guard name="transfer"><TransferDialog /></Guard>
+          <Guard name="feed"><Feed /></Guard>
           <MapModes />
-          <EventModal />
+          <Guard name="event"><EventModal /></Guard>
           <HoverPreview />
           <GameOver />
           {s.ui.processing && <div class="processing" />}
