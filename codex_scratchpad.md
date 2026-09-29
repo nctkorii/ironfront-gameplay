@@ -1,6 +1,6 @@
 ## Session Log
 
-- 2026-09-29 — GitHub folder upload: identified the top-level Git repo as the source of truth, including both `IronFront/` and `iron-front/`; the nested web repo has a placeholder remote, but top-level files are tracked normally. User chose a new private `ironfront-gameplay` repo. No mistakes or corrections so far. Next time, stage and push from the top level so GitHub preserves the folder tree.
+- 2026-09-29 — GitHub folder upload: pushed the top-level repo, including `IronFront/`, `iron-front/`, and `tools/`, to private `nctkorii/ironfront-gameplay`; backed up the nested web `.git` under the root `.git/backups/` so future commands use one repo. A new C# source appeared during the push and compiled successfully. Small mistake: left a `?` unquoted in a `gh api` path under zsh; corrected by quoting the path. No user corrections. Next time, quote shell arguments containing glob characters and push from the top level.
 - 2026-09-29 — Unity folder dependency question: traced the web WebAssembly build to C# under `IronFront/Assets/IronFront/Core/` and map generation to `IronFront/Assets/IronFront/Resources/`. No mistakes or user corrections. Project references showed why web development edits Unity-folder files. Next time, warn that deleting the whole Unity folder breaks engine and map rebuilds; only separate it after relocating shared sources and updating paths.
 - 2026-09-28 16:55 EDT — Folder roles: confirmed `iron-front/` is the playable Vite/Preact web and Electron app, while `IronFront/` is the Unity project and source of the shared C# rules compiled into browser WebAssembly. No mistakes or user corrections. Project references made the dependency clear. Next time, describe both as parts of the game and specify which folder to edit for UI versus rules.
 - 2026-09-28 16:05 EDT — Feature inventory: reviewed the edited Vite UI and shared C# simulation, grouped implemented systems by sector, and ran the `webtest` smoke test through 12 turns with save/load. No mistakes or user corrections. Source review and the API test worked; a full browser playthrough was not performed. Next time, distinguish code-backed features from depth limits and verify marketing copy against simulation rules.
@@ -9,6 +9,7 @@
 
 ## Mistakes & Corrections
 
+- [tooling] Quote `gh api` paths containing `?` in zsh to prevent glob expansion.
 - [communication] A user asking to “host” a site may mean a public URL; state clearly when a preview is local only and give the live publishing path.
 - [tooling] When a root scratchpad is missing, check for nested history before creating the required root file.
 
