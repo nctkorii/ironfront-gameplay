@@ -31,6 +31,9 @@ namespace IronFront.Tools
                 var psw = Stopwatch.StartNew();
                 WebExport.Paint = WorldPaint.Paint(map, id => defs[id - 1].Terrain);
                 Console.WriteLine($"  painted in {psw.ElapsedMilliseconds} ms");
+                psw.Restart();
+                WebExport.Routes = RouteBaker.Bake(map);
+                Console.WriteLine($"  surveyed {WebExport.Routes.Count} road routes in {psw.ElapsedMilliseconds} ms ({WebExport.Routes.Average(r => r.pts.Length / 2.0):0.0} points each)");
                 {
                     // preview of the paint with simple hill shading (tools/out/paint.png)
                     int HW = map.HeightW, HH = map.HeightH;

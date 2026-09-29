@@ -5,9 +5,16 @@ using IronFront.Core.Data;
 namespace IronFront.Core.Sim
 {
     public enum UnitType { Inf, Cav, Art, Tank, Mot }
-    public enum ShipType { BB, CR, SUB, CV }
-    public enum AirType { FTR, BMB }
-    public enum ConstructionKind { Factory, Develop, Fort }
+    /// <summary>
+    /// What a division is doing: halted, on the march (or formed up to march), dug in, or in camp (resting and
+    /// refitting: organisation and strength recover fastest, but it takes a day to break camp).
+    /// </summary>
+    public enum Stance { Idle, March, Entrench, Encamp }
+    /// <summary>Warships by class; TR counts the troopships and transports that carry armies overseas (a pool, not a fleet).</summary>
+    public enum ShipType { BB, CR, SUB, CV, TR }
+    /// <summary>Air wings: fighters, bombers, reconnaissance, maritime patrol and transport.</summary>
+    public enum AirType { FTR, BMB, RCN, NAV, TRN }
+    public enum ConstructionKind { Factory, Develop, Fort, Port, Airfield }
     public enum LawCategory { Conscription, Economy, Trade, Society }
     public enum LogKind { Info, War, Battle, Diplo, Event, Econ, Bad, Good, Disaster }
 
@@ -17,9 +24,14 @@ namespace IronFront.Core.Sim
     public struct GameDate
     {
         public int Y, M; // M = 1..12
-        public GameDate(int y, int m) { Y = y; M = m; }
+        /// <summary>Day of the month, 1..31 (0 in saves from before the daily clock, read as 1).</summary>
+        public int D;
+        public GameDate(int y, int m, int d = 1) { Y = y; M = m; D = d; }
+        public int Day => D < 1 ? 1 : D;
+        /// <summary>Months since January 1900 (the monthly systems count in months).</summary>
         public int Index => (Y - 1900) * 12 + (M - 1);
-        public double YearFrac => Y + (M - 1) / 12.0;
+        public double YearFrac => Y + (M - 1 + (Day - 1) / (double)DaysIn(Y, M)) / 12.0;
+        public static int DaysIn(int y, int m) => m == 2 ? (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 29 : 28) : m == 4 || m == 6 || m == 9 || m == 11 ? 30 : 31;
         public override string ToString() => Util.Fmt.Date(Y, M);
     }
 
@@ -42,6 +54,14 @@ namespace IronFront.Core.Sim
         public double Devastation;
         /// <summary>Productivity relative to the development curve (calibrated to 1900 national accounts).</summary>
         public double Prod = 1;
+        /// <summary>Harbour (0 = open beach, 1–3 = port, naval base, major naval base): ships are built and based in ports.</summary>
+        public int Port;
+        /// <summary>Airfield (0 = none, 1–3): air wings are built and based on airfields.</summary>
+        public int Airfield;
+        /// <summary>Occupied provinces: 0..100 resistance to the occupier, and 0..100 compliance with its rule.</summary>
+        public double Resistance, Compliance;
+        /// <summary>Month index until which the province is demilitarised by treaty (no troops or forts of its owner).</summary>
+        public int Dmz;
 
         // static geometry (from the map generator, not saved)
         [NonSerialized] public double Lat, Lon;
@@ -54,6 +74,12 @@ namespace IronFront.Core.Sim
 
         // per-month economic cache (not saved)
         [NonSerialized] public double GdpReal; // 1900 dollars per year
+        /// <summary>Sea-lane grid cell off this province's coast (-1 = landlocked), from the baked sea grid.</summary>
+        [NonSerialized] public int SeaCell = -1;
+        /// <summary>Today's weather (see <see cref="Weather"/>), refreshed daily.</summary>
+        [NonSerialized] public byte Wx;
+        /// <summary>A town of any size can stand here (not the open desert, the ice or the high mountains).</summary>
+        [NonSerialized] public bool Habitable = true;
     }
 
     /// <summary>A land link between two adjacent provinces (or a ferry across a strait).</summary>
@@ -67,6 +93,10 @@ namespace IronFront.Core.Sim
         public bool Ferry;
         /// <summary>Terrain difficulty (1 = open plain).</summary>
         public float Rough;
+        /// <summary>A route drawn by the player (map pixels, x/y pairs from A to B); null = the surveyed route.</summary>
+        public float[] Shape;
+        /// <summary>The link crosses a major river (attacks across it are harder; crossings take longer).</summary>
+        [NonSerialized] public bool River;
         // monthly traffic statistics for the Roads view
         [NonSerialized] public double FlowPeople, FlowTrade, Wealth, FlowMilitary;
 
@@ -88,6 +118,17 @@ namespace IronFront.Core.Sim
         public int Id;
         public string Owner;
         public UnitType Type;
+        /// <summary>The division's designation ("3rd Infantry Division", "12. Infanterie-Division").</summary>
+        public string Name;
+        public Stance Stance;
+        /// <summary>Days of preparation left before the division can move off (forming columns, leaving the trenches).</summary>
+        public double Prep;
+        /// <summary>Days spent digging towards the next entrenchment level.</summary>
+        public double Dig;
+        /// <summary>The battle this division is fighting in (0 = none).</summary>
+        public int Battle;
+        /// <summary>The general commanding this division (and the troops fighting beside it), if any.</summary>
+        public string General;
         /// <summary>Last province reached.</summary>
         public int Prov;
         /// <summary>0..100 percent of full establishment.</summary>
@@ -98,16 +139,75 @@ namespace IronFront.Core.Sim
         public List<int> Path = new List<int>();
         /// <summary>Kilometres already covered on the link from Prov to Path[0].</summary>
         public double EdgeKm;
-        /// <summary>Days of movement left this turn.</summary>
+        /// <summary>Days of movement left in the current tick (one day per day).</summary>
         public double Days;
         public bool Oos; // out of supply
         public bool Rail; // travelling by train this turn
         public SeaTransit Transit;
+        /// <summary>0..100 cohesion: falls in battle, on forced marches and without supply; recovers at rest.</summary>
+        public double Org = 100;
+        /// <summary>0..1 share of its needs the supply system delivers (1 = fully supplied).</summary>
+        public double Supply = 1;
+        /// <summary>The corps this division belongs to (0 = independent).</summary>
+        public int Formation;
+        /// <summary>Brigades and regiments by arm ("inf", "art", "cav", "tank", "motinf", "hart"), from the division's template.</summary>
+        public List<string> Brigades = new List<string>();
+        /// <summary>Garrisoned inside the town (not in the field): shown in the city, never merged with field forces.</summary>
+        public bool InCity;
+        /// <summary>On arrival: join this corps (merge) or open a transfer between the two (transfer).</summary>
+        public int Join;
+        public byte JoinMode;
+        /// <summary>After marching to a port, embark for this destination (a province, or a cell of the sea grid).</summary>
+        public SeaOrder After;
     }
 
+    /// <summary>A sea voyage waiting at the end of a march to the port of embarkation.</summary>
+    public sealed class SeaOrder
+    {
+        public int Port, DestProv, DestCell = -1;
+    }
+
+    /// <summary>
+    /// A troop convoy at sea: embarking, steaming at convoy speed along its sea lane, holding at sea, and landing.
+    /// The course can be changed while under way.
+    /// </summary>
     public sealed class SeaTransit
     {
-        public int From, To, Turns, Total;
+        /// <summary>Province of embarkation and destination province (0 = a point at sea: the convoy holds there).</summary>
+        public int From, To;
+        /// <summary>Destination sea-grid cell.</summary>
+        public int DestCell = -1;
+        /// <summary>Route length and kilometres steamed.</summary>
+        public double Km, Done;
+        /// <summary>Days of embarkation left before the convoy sails.</summary>
+        public double Wait;
+        public bool Intercepted;
+        /// <summary>The sea lane: x, y pairs in map pixels (unwrapped), from the start of this leg.</summary>
+        public float[] Route;
+        /// <summary>Days since embarking (troops cannot stay at sea for ever).</summary>
+        public int DaysAtSea;
+        /// <summary>Days of disembarkation left once off the destination coast (0 = still sailing).</summary>
+        public double Unload;
+        /// <summary>A hostile shore: the landing is an amphibious assault.</summary>
+        public bool Assault;
+    }
+
+    /// <summary>A battle fought day by day: attackers push from neighbouring provinces into a defended one.</summary>
+    public sealed class Battle
+    {
+        public int Id, Prov;
+        /// <summary>Day the battle began (<see cref="GameState.Day"/>).</summary>
+        public int Started;
+        public string Attacker;
+        public List<string> AttackerTags = new List<string>(), DefenderTags = new List<string>();
+        /// <summary>0..100: how far the attack has broken into the defence (100 = the defenders give way).</summary>
+        public double Progress;
+        public double Ratio = 1, AtkLoss, DefLoss;
+        public int Days;
+        /// <summary>An assault from the sea, or across a river.</summary>
+        public bool Amphibious, River;
+        /// <summary>Last day's modifiers, for the battle panel.</summary>
+        public List<string> Notes = new List<string>();
     }
 
     public sealed class Modifier
@@ -123,9 +223,13 @@ namespace IronFront.Core.Sim
         public double Industry, Money, Research, Manpower, Construction, Stability, WarSupport, Pp, Oil, Gdp, Tax;
         public double Atk, Def, AtkInf, DefInf, AtkCav, AtkArt, DefArt, AtkTank, DefTank, AtkMot, DefMot;
         public double Entrench, Breakthrough, NavalBB, Naval, AirFtr, AirBmb, Speed;
+        /// <summary>Supply reach, organisation, amphibious assaults, air range, reconnaissance, espionage and counter-intelligence.</summary>
+        public double Supply, Org, Amphibious, AirRange, Recon, Spy, CounterIntel, Convoy, Resistance;
 
         public void Add(Mods o)
         {
+            Supply += o.Supply; Org += o.Org; Amphibious += o.Amphibious; AirRange += o.AirRange; Recon += o.Recon; Spy += o.Spy;
+            CounterIntel += o.CounterIntel; Convoy += o.Convoy; Resistance += o.Resistance;
             Industry += o.Industry; Money += o.Money; Research += o.Research; Manpower += o.Manpower; Construction += o.Construction;
             Stability += o.Stability; WarSupport += o.WarSupport; Pp += o.Pp; Oil += o.Oil; Gdp += o.Gdp; Tax += o.Tax;
             Atk += o.Atk; Def += o.Def; AtkInf += o.AtkInf; DefInf += o.DefInf; AtkCav += o.AtkCav; AtkArt += o.AtkArt; DefArt += o.DefArt;
@@ -148,7 +252,8 @@ namespace IronFront.Core.Sim
     {
         public string Kind; // "inf", "bb", "ftr"…
         public int Prov;
-        public double Months, Total;
+        /// <summary>Days of work left and in total (divisions assemble in days, warships take years).</summary>
+        public double Days, TotalDays;
     }
 
     public sealed class Reparation
@@ -168,11 +273,15 @@ namespace IronFront.Core.Sim
     public sealed class Accounts
     {
         public double Gdp, Revenue, Tax, Tariffs, OilIncome, GoldIncome, Exports;
+        /// <summary>Trade contracts: payments received for exports and paid for imports (current dollars a month).</summary>
+        public double TradeIn, TradeOut;
         public double Civil, Army, Navy, Air, Interest, ReparationsOut, ReparationsIn, OilImports, Construction, Production, Intel;
         public double Net, Inflation;
         public double OilProd, OilUse; // barrels per month
         public double ManpowerMax, ManpowerRegen;
         public double Research, Pp, MilitaryCapacity;
+        /// <summary>Share of a day's work factories manage on warships, aircraft and armour (capacity ÷ orders).</summary>
+        public double ProdSpeed = 1;
         public double StabilityTarget = 50, WarSupportTarget = 30;
         public bool Blockaded, OilShortage;
         public string ResourceNote = "";
@@ -213,6 +322,18 @@ namespace IronFront.Core.Sim
         public int JustifyMonths;
         public List<string> Wargoals = new List<string>();
         public double Admin, Aggression;
+        /// <summary>Nations we share our troop dispositions with (allies only).</summary>
+        public List<string> IntelShare = new List<string>();
+        /// <summary>Divisions raised so far, by type: the next one's number.</summary>
+        public Dictionary<string, int> Serial = new Dictionary<string, int>();
+        /// <summary>Office → the leader holding it (head of government, ministers, chiefs of staff).</summary>
+        public Dictionary<string, string> Cabinet = new Dictionary<string, string>();
+        /// <summary>Generals on active command.</summary>
+        public List<string> Generals = new List<string>();
+        /// <summary>Month index of the next general election (democracies), 0 = none scheduled.</summary>
+        public int NextElection;
+        /// <summary>The governing party (ideology) in a democracy.</summary>
+        public Ideology Ruling = Ideology.Con;
         /// <summary>Central-government revenue as a share of GDP (before laws, stability and trends).</summary>
         public double TaxShare = 0.06;
         /// <summary>Civil administration, schools and welfare as a share of revenue under a mixed economy.</summary>
@@ -225,6 +346,26 @@ namespace IronFront.Core.Sim
         public Dictionary<string, double> Intel = new Dictionary<string, double>();
         public Dictionary<string, double> IntelBudget = new Dictionary<string, double>();
 
+        /// <summary>A subject's overlord and the kind of subordination (puppet, client, protectorate, autonomous dominion).</summary>
+        public string Overlord;
+        public SubjectKind Subject;
+        /// <summary>The power whose sphere of influence this nation lies in (not a subject: it keeps its own government).</summary>
+        public string Sphere;
+        /// <summary>0..100 aggressive expansion: conquests and annexations alarm the world and breed coalitions.</summary>
+        public double Infamy;
+        /// <summary>How occupied territory of each nation is administered.</summary>
+        public Dictionary<string, OccupationPolicy> OccPolicy = new Dictionary<string, OccupationPolicy>();
+        /// <summary>Policies enacted by the government's councils (each a set of modifiers).</summary>
+        public List<string> Policies = new List<string>();
+        /// <summary>The councillors: ministers, deputies, generals, party chiefs, courtiers.</summary>
+        public List<Councillor> Council = new List<Councillor>();
+        /// <summary>Month index of the next annual session of the government's councils.</summary>
+        public int NextSession;
+        /// <summary>Candidates the intelligence service could recruit this month.</summary>
+        public List<Spy> SpyPool = new List<Spy>();
+        /// <summary>0..3 counter-intelligence effort at home.</summary>
+        public int CounterIntel = 1;
+
         [NonSerialized] public Accounts Last = new Accounts();
 
         public string Law(LawCategory c) => Laws.TryGetValue(c, out var v) ? v : null;
@@ -236,6 +377,8 @@ namespace IronFront.Core.Sim
     {
         public string Id, Name, Leader, Color;
         public List<string> Members = new List<string>();
+        /// <summary>A coalition formed against one aggressive power (its members defend each other only against it).</summary>
+        public string Against;
     }
 
     public sealed class WarGoal
@@ -258,6 +401,11 @@ namespace IronFront.Core.Sim
         public Dictionary<string, double> Casualties = new Dictionary<string, double>();
         public List<string> Capitulated = new List<string>();
         public bool Total;
+        /// <summary>Day until which a ceasefire holds (no attacks between the sides).</summary>
+        public int CeasefireUntil;
+        /// <summary>An armistice: the fighting has stopped while the peace is negotiated.</summary>
+        public bool Armistice;
+        public int ArmisticeDay;
     }
 
     public sealed class LogEntry
@@ -275,7 +423,7 @@ namespace IronFront.Core.Sim
         public string Label, Tooltip;
     }
 
-    public enum PendingKind { Event, PeaceOffer, CallToArms, Notice }
+    public enum PendingKind { Event, PeaceOffer, CallToArms, Notice, TradeOffer, Election, Proposal, Council }
 
     public sealed class Pending
     {
@@ -314,7 +462,9 @@ namespace IronFront.Core.Sim
         public List<(int prov, string to)> Cede = new List<(int, string)>();
         public List<Reparations> Reparations = new List<Reparations>();
         public List<Release> Release = new List<Release>();
-        public bool IsWhite => Cede.Count == 0 && Reparations.Count == 0 && Release.Count == 0;
+        /// <summary>Other settlement clauses: subjects, annexation, demilitarised zones, occupation, government change…</summary>
+        public List<DealItem> Clauses = new List<DealItem>();
+        public bool IsWhite => Cede.Count == 0 && Reparations.Count == 0 && Release.Count == 0 && Clauses.Count == 0;
     }
 
     public sealed class Reparations
@@ -342,7 +492,9 @@ namespace IronFront.Core.Sim
 
     public sealed class GameState
     {
-        public int Version = 2;
+        /// <summary>Save format: 3 added formations, fleets, air wings, diplomacy, espionage, councils and intelligence.</summary>
+        public const int CurrentVersion = 3;
+        public int Version = CurrentVersion;
         public int Seed, Rng;
         public int Turn = 1;
         public GameDate Date = new GameDate(1900, 1);
@@ -367,9 +519,38 @@ namespace IronFront.Core.Sim
         public List<RoadEdge> Roads = new List<RoadEdge>();
         public List<Disaster> Disasters = new List<Disaster>();
         public int NextDisasterId = 1;
+        /// <summary>Days since 1 January 1900 (the military clock).</summary>
+        public int Day;
+        public List<Battle> Battles = new List<Battle>();
+        public int NextBattleId = 1;
+        public List<TradeDeal> Trade = new List<TradeDeal>();
+        public int NextTradeId = 1;
+        public Dictionary<int, Formation> Formations = new Dictionary<int, Formation>();
+        public int NextFormationId = 1;
+        public Dictionary<int, Fleet> Fleets = new Dictionary<int, Fleet>();
+        public int NextFleetId = 1;
+        public Dictionary<int, AirWing> Wings = new Dictionary<int, AirWing>();
+        public int NextWingId = 1;
+        public List<Proposal> Proposals = new List<Proposal>();
+        public int NextProposalId = 1;
+        /// <summary>Signed treaties and settlements: the diplomatic history.</summary>
+        public List<Treaty> Treaties = new List<Treaty>();
+        public int NextTreatyId = 1;
+        public Dictionary<int, Spy> Spies = new Dictionary<int, Spy>();
+        public int NextSpyId = 1;
+        /// <summary>The player's intelligence picture, province by province (what was seen, and when).</summary>
+        public Dictionary<int, ProvIntel> Intel = new Dictionary<int, ProvIntel>();
+        /// <summary>Formations the player asked to reorganise once they meet (transfer dialogs to open).</summary>
+        public List<int[]> TransferReady = new List<int[]>();
+        /// <summary>The save was written by an older version and upgraded on load.</summary>
+        [NonSerialized] public bool Migrated;
+        /// <summary>Naval battles and air combats of the day (for the map's effects).</summary>
+        [NonSerialized] public List<(int x, int y, int kind)> Clashes = new List<(int, int, int)>();
 
         // runtime caches (not saved)
         [NonSerialized] public List<BattleReport> LastBattles = new List<BattleReport>();
+        /// <summary>Supply maps, refreshed weekly.</summary>
+        [NonSerialized] public Dictionary<string, HashSet<int>> Supply = new Dictionary<string, HashSet<int>>();
         [NonSerialized] public Dictionary<int, int> RoadIndex = new Dictionary<int, int>();
         [NonSerialized] public List<int>[] RoadsOf;
 

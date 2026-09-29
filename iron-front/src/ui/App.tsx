@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { useStore } from '../app/store';
 import { boot } from '../app/controller';
 import { Loading, MainMenu, NationSelect } from './Menu';
-import { BottomRight, Feed, GameOver, HoverPreview, SideNav, Toasts, TooltipLayer, TopBar } from './Hud';
+import { Feed, GameOver, HoverPreview, MapModes, SideNav, Toasts, TooltipLayer, TopBar } from './Hud';
 import { ProvincePanel, UnitsPanel } from './ProvincePanel';
 import { Panels } from './Panels';
 import { EventModal } from './EventModal';
@@ -19,9 +19,9 @@ export function App() {
   }, []);
   const screen = s.ui.screen;
   return (
-    <div class={`app screen-${screen}`}>
+    <div class={`app screen-${screen} ${s.ui.roads.build ? 'building' : ''}`}>
       <canvas ref={canvas} class="map-canvas" />
-      <div ref={overlay} class={`overlay ${screen === 'game' ? '' : 'hide-badges'}`} />
+      <div ref={overlay} class={`overlay ${screen === 'game' ? '' : 'hide-units'}`} />
       {screen === 'loading' && <Loading />}
       {screen === 'menu' && <MainMenu />}
       {screen === 'select' && s.cat && <NationSelect />}
@@ -30,10 +30,12 @@ export function App() {
           <TopBar />
           <SideNav />
           <Panels />
-          <ProvincePanel />
-          <UnitsPanel />
+          <div class="selection-dock">
+            <ProvincePanel />
+            <UnitsPanel />
+          </div>
           <Feed />
-          <BottomRight />
+          <MapModes />
           <EventModal />
           <HoverPreview />
           <GameOver />

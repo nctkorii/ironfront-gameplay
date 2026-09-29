@@ -7,9 +7,10 @@ namespace IronFront.Core.Sim
     public enum IntelLevel { Hidden, Estimated, Exact }
 
     /// <summary>
-    /// Fog of war. A nation sees troops in and next to territory held by itself and its allies, and wherever
-    /// its own armies stand. Spy networks, paid for every month, reveal troop estimates deeper inside
-    /// foreign countries (and exact figures when well established).
+    /// Fog of war. A nation sees its own divisions, any foreign troops standing on its own soil, and — at war — the
+    /// enemy troops in contact with its armies or its borders. Allies see each other's divisions only where they have
+    /// agreed, through diplomacy, to share their dispositions. Spy networks never reveal troop positions; they give
+    /// estimates of a country's strength (and exact figures when well established).
     /// </summary>
     public static class Intel
     {
@@ -69,30 +70,36 @@ namespace IronFront.Core.Sim
         public static double Network(GameState g, string viewer, string target) =>
             g.Nations.TryGetValue(viewer, out var n) && n.Intel.TryGetValue(target, out var v) ? v : 0;
 
-        /// <summary>Provinces where the viewer has exact knowledge of troops.</summary>
+        /// <summary>Does <paramref name="owner"/> share its troop dispositions with <paramref name="viewer"/> (an ally that agreed to)?</summary>
+        public static bool SharesWith(GameState g, string owner, string viewer) =>
+            g.Nations.TryGetValue(owner, out var n) && n.IntelShare.Contains(viewer) && (Q.SameFaction(g, owner, viewer) || Q.WarAllies(g, owner).Contains(viewer));
+
+        /// <summary>Provinces the viewer watches: its own soil, and at war the ground in contact with its divisions and borders.</summary>
         public static HashSet<int> Visible(GameState g, string viewer)
         {
             var c = Cache.Of(g);
-            if (c.VisibleTurn != c.UnitsVersion + g.Turn * 100000) { c.Visible.Clear(); c.VisibleTurn = c.UnitsVersion + g.Turn * 100000; }
+            if (c.VisibleTurn != c.UnitsVersion + g.Day * 100000) { c.Visible.Clear(); c.VisibleTurn = c.UnitsVersion + g.Day * 100000; }
             if (c.Visible.TryGetValue(viewer, out var cached)) return cached;
-            var friends = new HashSet<string> { viewer };
-            foreach (var t in Q.WarAllies(g, viewer)) friends.Add(t);
-            var f = Q.FactionOf(g, viewer);
-            if (f != null) foreach (var m in f.Members) friends.Add(m);
-            var seeds = new HashSet<int>();
-            for (int i = 1; i < g.Provinces.Length; i++) if (friends.Contains(g.Provinces[i].Controller)) seeds.Add(i);
-            foreach (var u in g.Units.Values) if (friends.Contains(u.Owner) && u.Transit == null) seeds.Add(u.Prov);
-            var vis = new HashSet<int>(seeds);
-            foreach (int id in seeds)
+            var vis = new HashSet<int>();
+            bool war = Q.IsAtWar(g, viewer);
+            var sharing = g.Nations.Values.Where(n => n.Alive && n.Tag != viewer && SharesWith(g, n.Tag, viewer)).Select(n => n.Tag).ToHashSet();
+            for (int i = 1; i < g.Provinces.Length; i++)
             {
-                foreach (int nb in g.Provinces[id].Neighbors) vis.Add(nb);
-                foreach (int nb in g.Provinces[id].Straits) vis.Add(nb);
+                var p = g.Provinces[i];
+                if (p.Controller != viewer && p.Owner != viewer && !sharing.Contains(p.Controller)) continue;
+                vis.Add(i);
+                if (!war) continue;
+                foreach (int nb in p.Neighbors) vis.Add(nb);
+                foreach (int nb in p.Straits) vis.Add(nb);
             }
-            foreach (var b in g.LastBattles) vis.Add(b.Prov);
-            // well-established networks see everything
-            foreach (var kv in g.Nations[viewer].Intel)
-                if (kv.Value >= ExactThreshold)
-                    for (int i = 1; i < g.Provinces.Length; i++) if (g.Provinces[i].Controller == kv.Key) vis.Add(i);
+            foreach (var u in g.Units.Values)
+            {
+                if (u.Transit != null || (u.Owner != viewer && !sharing.Contains(u.Owner))) continue;
+                vis.Add(u.Prov);
+                if (!war) continue;
+                foreach (int nb in g.Provinces[u.Prov].Neighbors) vis.Add(nb);
+            }
+            foreach (var b in g.Battles) if (b.AttackerTags.Contains(viewer) || b.DefenderTags.Contains(viewer)) vis.Add(b.Prov);
             c.Visible[viewer] = vis;
             return vis;
         }
@@ -116,12 +123,18 @@ namespace IronFront.Core.Sim
             return Math.Max(actual > 0 ? 1 : 0, (int)Math.Round(actual * (1 + r * err)));
         }
 
-        /// <summary>Should the viewer's map show this unit stack at all?</summary>
+        /// <summary>Should the viewer's map show this division at all?</summary>
         public static bool CanSee(GameState g, string viewer, Unit u)
         {
-            if (u.Owner == viewer) return true;
-            if (u.Transit != null) return Visible(g, viewer).Contains(u.Transit.To) || Visible(g, viewer).Contains(u.Transit.From);
-            return LevelAt(g, viewer, u.Prov) != IntelLevel.Hidden;
+            if (u.Owner == viewer || SharesWith(g, u.Owner, viewer)) return true;
+            if (u.Transit != null) return false;
+            var p = g.Provinces[u.Prov];
+            // foreign troops on our own soil
+            if (p.Controller == viewer || p.Owner == viewer) return true;
+            // at war: the enemy in contact with our divisions or our borders, and every battle we fight
+            if (!Q.AtWar(g, viewer, u.Owner)) return false;
+            if (u.Battle != 0 && g.Battles.Any(b => b.Id == u.Battle && b.DefenderTags.Contains(viewer))) return true;
+            return Visible(g, viewer).Contains(u.Prov);
         }
     }
 }

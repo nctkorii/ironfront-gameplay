@@ -5,6 +5,8 @@ export type Tag = string;
 export interface GameDate {
   y: number;
   m: number;
+  /** Day of the month (1–31). */
+  d?: number;
 }
 
 // ---- static catalog --------------------------------------------------------------------------
@@ -40,7 +42,8 @@ export interface UnitDef {
   cost: number;
   upkeep: number;
   men: number;
-  months: number;
+  /** Days to assemble from the reserves. */
+  days: number;
   atk: number;
   def: number;
   speed: number;
@@ -65,6 +68,11 @@ export interface Catalog {
   roadNames: string[];
   diploCost: Record<string, number>;
   intelLevels: string[];
+  goods: string[];
+  offices: Record<string, string>;
+  traits: Record<string, string>;
+  parties: string[];
+  factoryLevels: string[];
 }
 
 // ---- dynamic view ----------------------------------------------------------------------------
@@ -87,19 +95,51 @@ export interface NationView {
   warSupport: number;
 }
 
+export type Stance = 'Idle' | 'March' | 'Entrench';
+
 export interface UnitView {
   id: number;
   owner: Tag;
   type: string;
+  /** "3. Infanterie-Division", "12e Division d'Infanterie"… */
+  name: string;
   prov: number;
   str: number;
-  path: number[];
-  days: number;
+  /** The province the division is heading into (−1 = standing still), and how far along the link it is (0–1). */
+  next: number;
+  prog: number;
+  /** How it travels the current link: 'r' rail, 'd' road, 'o' open country, 'f' ferry. */
+  mode: string;
+  stance: Stance;
+  /** Days of preparation before it moves off. */
+  prep: number;
+  /** The battle it is fighting (0 = none). */
+  battle: number;
+  path: number[] | null;
   oos: boolean;
   rail: boolean;
   ent: number;
   exp: number;
-  transit: { from: number; to: number; turns: number; total: number } | null;
+  general: string | null;
+  transit: { from: number; to: number; km: number; done: number; wait: number } | null;
+}
+
+export interface BattleView {
+  id: number;
+  prov: number;
+  attacker: Tag;
+  atk: Tag[];
+  def: Tag[];
+  /** 0–100: how far the attack has broken in. */
+  progress: number;
+  ratio: number;
+  days: number;
+  atkLoss: number;
+  defLoss: number;
+  /** Provinces the attackers push from. */
+  fronts: number[];
+  units: number;
+  defenders: number;
 }
 
 export interface WarView {
@@ -116,7 +156,7 @@ export interface WarView {
 
 export interface PendingView {
   id: number;
-  kind: 'Event' | 'PeaceOffer' | 'CallToArms' | 'Notice';
+  kind: 'Event' | 'PeaceOffer' | 'CallToArms' | 'Notice' | 'TradeOffer' | 'Election';
   title: string;
   desc: string;
   pic: string | null;
@@ -151,6 +191,9 @@ export interface Accounts {
   repOut: number;
   repIn: number;
   oilImports: number;
+  tradeIn: number;
+  tradeOut: number;
+  prodSpeed: number;
   construction: number;
   production: number;
   intel: number;
@@ -174,10 +217,38 @@ export interface BuildOption {
   id: string;
   name: string;
   cost: number;
-  months: number;
+  days: number;
+  industrial: boolean;
   men: number;
   err: string | null;
   kind: 'land' | 'ship' | 'air';
+}
+
+export interface LeaderView {
+  id: string;
+  name: string;
+  office: string;
+  /** Party index (Liberal, Conservative, Socialist, Nationalist), −1 = above party. */
+  party: number;
+  trait: string;
+  traitName: string;
+  skill: number;
+  from: number;
+  to: number;
+  generated: boolean;
+  fx: string[];
+}
+
+export interface DealView {
+  id: number;
+  exporter: Tag;
+  importer: Tag;
+  good: number;
+  amount: number;
+  price: number;
+  until: GameDate;
+  suspended: boolean;
+  desc: string;
 }
 
 export interface TechView {
@@ -224,7 +295,13 @@ export interface MeView {
   navy: number[];
   air: number[];
   constructions: { prov: number; kind: string; months: number; total: number }[];
-  production: { kind: string; name: string; prov: number; months: number; total: number }[];
+  production: { kind: string; name: string; prov: number; days: number; total: number }[];
+  trade: DealView[];
+  cabinet: Record<string, LeaderView | null>;
+  ruling: number;
+  democracy: boolean;
+  nextElection: GameDate | null;
+  generals: LeaderView[];
   roadProjects: { a: number; b: number; rail: boolean; level: number; done: number; total: number }[];
   modifiers: { name: string; months: number }[];
   reparations: { to: Tag; share: number; months: number }[];
@@ -245,11 +322,14 @@ export interface MeView {
 }
 
 export interface View {
+  full: true;
   date: GameDate;
+  /** Days since 1 January 1900. */
+  day: number;
   turn: number;
   player: Tag | null;
-  monthsPerTurn: number;
   historical: boolean;
+  battlesNow: BattleView[];
   over: { reason: string; victory: boolean } | null;
   prov: (ProvRow | null)[];
   visible: number[] | null;
@@ -267,6 +347,53 @@ export interface View {
   me: MeView | null;
 }
 
+/** A day's update from the clock: armies and battles, plus whatever changed. */
+export interface LiteView {
+  full: false;
+  date: GameDate;
+  day: number;
+  units: UnitView[];
+  battlesNow: BattleView[];
+  battles: View['battles'];
+  prov: (ProvRow | null)[] | null;
+  logNew: LogView[];
+  pending: PendingView[];
+  over: View['over'];
+  meLite: { treasury: number; manpower: number; pp: number; stability: number; warSupport: number; production: MeView['production'] } | null;
+}
+
+export type Update = View | LiteView;
+
+export interface LeadersView {
+  cabinet: Record<string, { holder: LeaderView | null; cost: number; candidates: { row: LeaderView; err: string | null }[] }>;
+  democracy: boolean;
+  ruling: number;
+  pop: number[];
+  nextElection: GameDate | null;
+  generals: { row: LeaderView; unit: { id: number; name: string; prov: number } | null }[];
+  candidates: LeaderView[];
+  maxGenerals: number;
+  hireCost: number;
+  pp: number;
+}
+
+export interface TradeMarket {
+  nations: { tag: Tag; rel: number; can: string | null; spare: number[]; need: number[] }[];
+  mine: { spare: number[]; need: number[] } | null;
+  world: DealView[];
+  oilPrice: number;
+}
+
+export interface TradeQuoteView {
+  error: string | null;
+  accepts: boolean;
+  reason: string | null;
+  price: number;
+  fair: number;
+  spare: number;
+  need: number;
+}
+
 export interface ProvinceDetail {
   id: number;
   owner: Tag;
@@ -276,6 +403,8 @@ export interface ProvinceDetail {
   pop: number;
   dev: number;
   factories: number;
+  maxFactories: number;
+  factoryLevel: string;
   fort: number;
   vp: number;
   devastation: number;
@@ -289,6 +418,7 @@ export interface ProvinceDetail {
   links: { to: number; km: number; road: number; rail: number; ferry: boolean }[];
   building: { kind: string; months: number; total: number }[];
   intel: string;
+  battle: BattleView | null;
 }
 
 export interface NationDetail {
@@ -320,7 +450,7 @@ export interface NationDetail {
   intelLevel: number;
 }
 
-/** move: [province, days, reachable this turn, how the last leg is travelled: 'r' rail, 'd' road, 'o' off-road (war zone), 'f' ferry] */
+/** move: [province, days, within a month's march, how the last leg is travelled: 'r' rail, 'd' road, 'o' open country (war zone), 'f' ferry] */
 export interface ReachResult {
   from: number;
   budget: number;
@@ -336,5 +466,5 @@ export interface RouteQuote {
   path: number[] | null;
 }
 
-/** [a, b, road level, rail level, ferry, people, trade $, wealth $, military men] */
-export type RoadLink = [number, number, number, number, boolean, number, number, number, number];
+/** [a, b, road level, rail level, ferry, people, trade $, wealth $, military men, drawn shape (map px x/y pairs, a → b) or null] */
+export type RoadLink = [number, number, number, number, boolean, number, number, number, number, number[] | null];

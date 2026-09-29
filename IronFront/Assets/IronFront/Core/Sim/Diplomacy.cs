@@ -6,7 +6,7 @@ using IronFront.Core.Util;
 
 namespace IronFront.Core.Sim
 {
-    public enum DiploAction { Improve, Denounce, Alliance, Guarantee, Access, Nap, Justify, War, LeaveFaction, RevokeGuarantee }
+    public enum DiploAction { Improve, Denounce, Alliance, Guarantee, Access, Nap, Justify, War, LeaveFaction, RevokeGuarantee, RequestIntel, ShareIntel, RevokeIntel }
 
     public sealed class DiploResult
     {
@@ -81,7 +81,7 @@ namespace IronFront.Core.Sim
                 for (int i = 0; i < units; i++)
                 {
                     int uid = g.NextUnitId++;
-                    g.Units[uid] = new Unit { Id = uid, Owner = tag, Type = UnitType.Inf, Prov = list[i % list.Count], Str = 80 };
+                    g.Units[uid] = new Unit { Id = uid, Owner = tag, Type = UnitType.Inf, Prov = list[i % list.Count], Str = 80, Name = DivisionNames.Next(g, tag, UnitType.Inf) };
                 }
                 Cache.TouchUnits(g);
             }
@@ -482,6 +482,7 @@ namespace IronFront.Core.Sim
         {
             [DiploAction.Improve] = 15, [DiploAction.Denounce] = 5, [DiploAction.Alliance] = 40, [DiploAction.Guarantee] = 25, [DiploAction.Access] = 20,
             [DiploAction.Nap] = 25, [DiploAction.Justify] = 30, [DiploAction.War] = 0, [DiploAction.LeaveFaction] = 0, [DiploAction.RevokeGuarantee] = 0,
+            [DiploAction.RequestIntel] = 10, [DiploAction.ShareIntel] = 0, [DiploAction.RevokeIntel] = 0,
         };
 
         public static string Check(GameState g, string from, string to, DiploAction action)
@@ -508,9 +509,18 @@ namespace IronFront.Core.Sim
                     return Q.SameFaction(g, from, to) ? "They are allies" : null;
                 case DiploAction.War: return CanDeclareWar(g, from, to);
                 case DiploAction.LeaveFaction: return a.Faction != null ? null : "Not in a faction";
+                case DiploAction.RequestIntel:
+                    if (!Allied(g, from, to)) return "Only allies share troop dispositions";
+                    return b.IntelShare.Contains(from) ? "They already share their dispositions" : null;
+                case DiploAction.ShareIntel:
+                    if (!Allied(g, from, to)) return "Only allies share troop dispositions";
+                    return a.IntelShare.Contains(to) ? "Already sharing" : null;
+                case DiploAction.RevokeIntel: return a.IntelShare.Contains(to) ? null : "Not sharing with them";
             }
             return null;
         }
+
+        static bool Allied(GameState g, string a, string b) => Q.SameFaction(g, a, b) || Q.WarAllies(g, a).Contains(b);
 
         public static bool AiAccepts(GameState g, string from, string to, DiploAction action)
         {
@@ -534,6 +544,7 @@ namespace IronFront.Core.Sim
                         return s >= 50;
                     }
                 case DiploAction.Access: return rel >= 35 && !Q.EnemiesOf(g, from).Any(e => Relations.Get(g, to, e) > 40);
+                case DiploAction.RequestIntel: return rel >= 30 || Q.WarAllies(g, from).Contains(to);
                 case DiploAction.Nap: return rel >= -10 && !HasClaimOn(g, from, to);
                 default: return true;
             }
@@ -599,6 +610,20 @@ namespace IronFront.Core.Sim
                 case DiploAction.LeaveFaction:
                     LeaveFaction(g, from);
                     return new DiploResult { Ok = true, Msg = "We have left our alliance." };
+                case DiploAction.RequestIntel:
+                    Cool(6);
+                    if (to != g.Player && !AiAccepts(g, from, to, action)) return new DiploResult { Msg = $"{b.Name} keeps its troop dispositions to itself." };
+                    b.IntelShare.Add(from);
+                    Relations.Add(g, from, to, 5);
+                    return new DiploResult { Ok = true, Msg = $"{b.Name} will share its troop dispositions with our general staff." };
+                case DiploAction.ShareIntel:
+                    a.IntelShare.Add(to);
+                    Relations.Add(g, from, to, 5);
+                    return new DiploResult { Ok = true, Msg = $"Our troop dispositions are now shared with {b.Name}." };
+                case DiploAction.RevokeIntel:
+                    a.IntelShare.Remove(to);
+                    Relations.Add(g, from, to, -5);
+                    return new DiploResult { Ok = true, Msg = $"We no longer share our dispositions with {b.Name}." };
             }
             return new DiploResult { Msg = "Unknown action" };
         }

@@ -1,19 +1,21 @@
-import { useMemo, useState } from 'preact/hooks';
+// The title screens: loading, the main menu (a recruiting poster), choosing a nation (its service file), and the
+// field manual.
+import { useState } from 'preact/hooks';
 import { store, useStore } from '../app/store';
 import { continueGame, hasSave, newGame, previewNation, toMenu, toSelect } from '../app/controller';
-import { call } from '../engine';
 import type { NationDetail } from '../types';
 import { flagURL } from './flags';
-import { fmtMonth, men, money } from './fmt';
+import { fmtDay, men, money } from './fmt';
 import { Icon } from './icons';
+import { useCall } from './common';
 
 function Title() {
   return (
-    <>
-      <div class="title-small">A Grand Strategy of the Twentieth Century</div>
-      <h1 class="title">IRON FRONT</h1>
-      <div class="title-years">1900 — and beyond</div>
-    </>
+    <div class="poster-title">
+      <div class="pt-kicker">A Grand Strategy of the Twentieth Century</div>
+      <h1 class="pt-name">IRON FRONT</h1>
+      <div class="pt-rule"><span>1900 — and beyond</span></div>
+    </div>
   );
 }
 
@@ -21,10 +23,8 @@ export function Loading() {
   const s = useStore();
   return (
     <div class="loading">
-      <div class="title-block">
-        <Title />
-      </div>
-      <div class="loading-stage">{s.ui.error ? <span class="bad">{s.ui.error}</span> : <><span class="spinner" /> {s.ui.loadingStage}…</>}</div>
+      <Title />
+      <div class="loading-stage">{s.ui.error ? <span class="alarm">{s.ui.error}</span> : <><span class="spinner" /> {s.ui.loadingStage}…</>}</div>
     </div>
   );
 }
@@ -34,26 +34,26 @@ export function MainMenu() {
   const [help, setHelp] = useState(false);
   return (
     <div class="menu-screen">
-      <div class="menu-card">
+      <div class="poster">
         <Title />
-        <p class="menu-blurb">
+        <p class="poster-blurb">
           January 1900. Empires span the globe, railways cross the continents, and the great powers arm for a war nobody believes will come.
-          Build your industry, lay your railways, choose your allies — and steer your nation through two world wars and whatever follows.
+          Build your industry, lay your railways, choose your ministers and your allies — and steer your nation through two world wars and whatever follows.
         </p>
-        <div class="menu-buttons">
+        <div class="poster-buttons">
           <button class="btn primary big" onClick={() => toSelect()}>
-            New Campaign — 1900
+            <Icon name="flag" /> New Campaign — 1900
           </button>
           {meta && (
-            <button class="btn big" onClick={() => !continueGame() && store.toast('The saved game could not be read.', 'bad')}>
-              Continue — {meta.name}, {fmtMonth(meta.date)}
+            <button class="btn big" onClick={async () => { if (!(await continueGame())) store.toast('The saved game could not be read.', 'bad'); }}>
+              <Icon name="save" /> Continue — {meta.name}, {fmtDay(meta.date)}
             </button>
           )}
           <button class="btn big ghost" onClick={() => setHelp(true)}>
-            How to Play
+            <Icon name="help" /> Field Manual
           </button>
         </div>
-        <div class="menu-foot">Iron Front · the rules engine runs in WebAssembly</div>
+        <div class="poster-foot">The rules engine runs in WebAssembly, in its own thread</div>
       </div>
       {help && <HelpModal onClose={() => setHelp(false)} />}
     </div>
@@ -72,51 +72,51 @@ export function NationSelect() {
   const v = s.v!;
   const n = v.nations[tag];
   const majors = s.cat!.nations.filter((x) => x.major && !x.dormant);
-  const d = useMemo(() => (n ? call<NationDetail>('nation', { tag }) : null), [tag]);
+  const d = useCall<NationDetail>(n ? 'nation' : null, { tag }, [tag]);
   const diff = DIFFICULTY[tag] ?? ['Minor power', 'hard'];
   return (
     <div class="select-screen">
-      <div class="select-list panel-glass">
-        <div class="panel-title">Choose your nation</div>
-        <div class="select-sub">The great powers — or click any country on the map</div>
+      <div class="select-list">
+        <div class="sl-title">Choose your nation</div>
+        <div class="sl-sub">The great powers — or click any country on the map</div>
         {majors.map((m) => (
-          <button class={`nation-row ${m.tag === tag ? 'active' : ''}`} onClick={() => previewNation(m.tag)}>
-            <img class="flag" src={flagURL(m.flag)} />
+          <button class={`nation-row ${m.tag === tag ? 'on' : ''}`} onClick={() => previewNation(m.tag)}>
+            <img class="flag" src={flagURL(m.flag)} alt="" />
             <span class="nr-name">{m.name}</span>
             <span class={`diff ${DIFFICULTY[m.tag]?.[1]}`}>{DIFFICULTY[m.tag]?.[0]}</span>
           </button>
         ))}
-        <div class="select-back">
-          <button class="btn ghost" onClick={() => toMenu()}>
-            ← Back
-          </button>
-        </div>
+        <button class="btn ghost" onClick={() => toMenu()}>
+          ← Back
+        </button>
       </div>
-      {n && d && (
-        <div class="select-detail panel-glass">
+      {n && (
+        <div class="select-detail document">
+          <div class="sd-stamp">{diff[0]}</div>
           <div class="sd-head">
-            <img class="flag big" src={flagURL(n.flag, 90, 60)} />
+            <img class="flag big" src={flagURL(n.flag, 90, 60)} alt="" />
             <div>
               <div class="sd-name">{n.name}</div>
               <div class="sd-gov">{s.cat!.govNames[n.gov]}</div>
             </div>
-            <span class={`diff ${diff[1]}`}>{diff[0]}</span>
           </div>
-          <p class="sd-desc">{d.desc || `A ${n.major ? 'great' : 'minor'} power at the dawn of the twentieth century. Survive, grow and choose your friends wisely.`}</p>
-          <div class="sd-stats">
-            <Stat label="Provinces" value={d.provinces} />
-            <Stat label="Factories" value={d.factories} />
-            <Stat label="GDP / year" value={money(d.gdp)} />
-            <Stat label="Revenue / month" value={money(d.revenue)} />
-            <Stat label="Divisions" value={d.divisions} />
-            <Stat label="Men under arms" value={men(d.men)} />
-          </div>
+          <p class="sd-desc">{d?.desc || `A ${n.major ? 'great' : 'minor'} power at the dawn of the twentieth century. Survive, grow and choose your friends wisely.`}</p>
+          {d && (
+            <div class="sd-stats">
+              <SdStat label="Provinces" value={d.provinces} />
+              <SdStat label="Factories" value={d.factories} />
+              <SdStat label="GDP / year" value={money(d.gdp)} />
+              <SdStat label="Revenue / month" value={money(d.revenue)} />
+              <SdStat label="Divisions" value={d.divisions} />
+              <SdStat label="Men under arms" value={men(d.men)} />
+            </div>
+          )}
           <label class="check">
             <input type="checkbox" checked={historical} onChange={(ev) => setHistorical((ev.target as HTMLInputElement).checked)} />
-            <span>Historical AI — other nations follow the course of history unless you change it</span>
+            <span>Historical AI — other nations tend to follow the course of history (a sandbox either way: nothing happens without cause)</span>
           </label>
-          <button class="btn primary big wide" onClick={() => newGame(tag, historical)}>
-            <Icon name="flag" /> Lead {n.name}
+          <button class="btn primary big wide" disabled={s.ui.processing} onClick={() => newGame(tag, historical)}>
+            <Icon name="flag" /> {s.ui.processing ? 'Mobilising…' : `Lead ${n.name}`}
           </button>
         </div>
       )}
@@ -124,11 +124,11 @@ export function NationSelect() {
   );
 }
 
-function Stat({ label, value }: { label: string; value: string | number }) {
+function SdStat({ label, value }: { label: string; value: string | number }) {
   return (
-    <div class="stat">
-      <div class="stat-v">{value}</div>
-      <div class="stat-l">{label}</div>
+    <div class="sd-stat">
+      <div class="sd-v">{value}</div>
+      <div class="sd-l">{label}</div>
     </div>
   );
 }
@@ -136,26 +136,44 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 export function HelpModal({ onClose }: { onClose: () => void }) {
   return (
     <div class="modal-back" onClick={onClose}>
-      <div class="modal help-modal" onClick={(e) => e.stopPropagation()}>
-        <div class="modal-title">How to Play</div>
+      <div class="modal document help-modal" onClick={(e) => e.stopPropagation()}>
+        <div class="doc-head">Field Manual</div>
         <div class="help-body">
-          <h3>The map</h3>
+          <h3><Icon name="play" size={16} /> Time</h3>
+          <p>
+            The world moves a day at a time. Press <b>Space</b> or the play button to let the days run and choose one of five speeds (<b>+</b>/<b>−</b>);
+            pause at any moment to give orders. The clock stops by itself when a decision awaits you. The economy, politics and diplomacy settle on the
+            first of each month; armies march, fight and assemble day by day. The game goes on after 1945.
+          </p>
+          <h3><Icon name="globe" size={16} /> The map</h3>
           <p>Drag the map (or use WASD, or push the cursor to the screen edge) to pan; scroll to zoom — the camera tilts down to the land as it comes close, and the world wraps around. Keys 1–6 switch map modes; R opens the roads and railways.</p>
-          <h3>Armies</h3>
+          <h3><Icon name="army" size={16} /> Armies</h3>
           <p>
-            Click a province and your divisions there are selected at once; right-click another province to march. To move only some of them, pick
-            divisions in the army panel or click a single counter. Troops follow roads and railways in peacetime — trains are fastest, far behind the
-            front — and cross open country only in a war zone. Hover over an enemy to see the odds.
+            Click a province and your divisions standing there are selected at once; right-click another province to march or attack. Tick divisions in
+            the army panel to move only some. Divisions travel only along roads, railways (fastest, behind the front) and ferries, and at sea by troopship.
+            Set a stance: <b>Rest</b> (halt; also calls off an attack), <b>March order</b> (formed up, moves off at once), <b>Dig in</b> (trenches deepen
+            every six days). Starting from rest or the trenches takes a little time.
           </p>
-          <h3>The economy</h3>
+          <h3><Icon name="battle" size={16} /> Battles</h3>
           <p>
-            All money is in real dollars of the day: taxes, customs, oil sales and loans come in; administration, the armed forces, construction and
-            interest go out. Prices rise with the years and with war; print money and inflation follows. Oil fuels the tanks, ships and aircraft.
-            Earthquakes, floods, droughts and epidemics strike as they did.
+            Reaching a defended province starts a battle fought day by day. Throw in more divisions, pull some out, or call off the attack whenever you
+            like; the bar shows how far the attack has broken in. Hover over an enemy province with divisions selected to see the odds.
           </p>
-          <h3>Intelligence</h3>
-          <p>You see enemy troops only near your borders and where your spies have built networks — fund them in the diplomacy panel.</p>
-          <p class="muted">Press Enter to end the turn: three months in peacetime, one month at war. The game goes on after 1945.</p>
+          <h3><Icon name="rail" size={16} /> Roads & railways</h3>
+          <p>
+            Open Roads (R) to see the network in colour. To build, pick a type, then either click two towns (the engineers survey the way) or draw the line
+            yourself — with curves on, each stretch bends on smoothly from the last towards the mouse.
+          </p>
+          <h3><Icon name="money" size={16} /> Economy & trade</h3>
+          <p>
+            All money is in real dollars of the day. Prices rise with the years and with war; print money and inflation follows. Oil fuels tanks, ships and
+            aircraft; coal and iron feed industry. Sign contracts in the Trade department to buy what you lack or sell what you have to spare. Each
+            province can hold only so many factory levels — raise its development to lift the ceiling.
+          </p>
+          <h3><Icon name="cabinet" size={16} /> Government</h3>
+          <p>Appoint ministers and hire generals with political power. In democracies the voters choose the government at elections held on the nation's own calendar.</p>
+          <h3><Icon name="locate" size={16} /> Intelligence</h3>
+          <p>You see foreign troops only on your own soil and, at war, where they face your armies. Allies may agree to share their troop positions (Diplomacy).</p>
         </div>
         <button class="btn primary" onClick={onClose}>
           Understood

@@ -189,7 +189,7 @@ namespace IronFront.Core.Sim
             for (int i = 0; i < count; i++)
             {
                 int uid = g.NextUnitId++;
-                g.Units[uid] = new Unit { Id = uid, Owner = tag, Type = type, Prov = id, Str = str, Exp = 0.1 };
+                g.Units[uid] = new Unit { Id = uid, Owner = tag, Type = type, Prov = id, Str = str, Exp = 0.1, Name = DivisionNames.Next(g, tag, type) };
             }
             Cache.TouchUnits(g);
         }

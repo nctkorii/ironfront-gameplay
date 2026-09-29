@@ -29,7 +29,8 @@ namespace IronFront.Core.Sim
             if (!war && n.Treasury > reserve && g.Turn % 4 == Math.Abs(tag.GetHashCode()) % 4) Railways(g, n, reserve);
             Spies(g, n);
             Diplomacy_(g, n);
-            Military(g, n);
+            Trade.AiMonthly(g, n);
+            Leaders.AiMonthly(g, n);
         }
 
         // ------------------------------------------------------------------ economy
@@ -115,7 +116,7 @@ namespace IronFront.Core.Sim
             var cpi = Economy.Cpi(g);
             while (deficit > 0 && n.Navy[(int)ShipType.CR] > 2) { n.Navy[(int)ShipType.CR]--; deficit -= UnitData.Ships[ShipType.CR].Upkeep * cpi; }
             while (deficit > 0 && n.Navy[(int)ShipType.BB] > 2 && !n.Major) { n.Navy[(int)ShipType.BB]--; deficit -= UnitData.Ships[ShipType.BB].Upkeep * cpi; }
-            if (deficit > 0) n.Production.RemoveAll(p => p.Kind == "bb" && p.Months > 6);
+            if (deficit > 0) n.Production.RemoveAll(p => p.Kind == "bb" && p.Days > 180);
             // pay down debt when flush
         }
 
@@ -546,20 +547,28 @@ namespace IronFront.Core.Sim
             return dist;
         }
 
-        static void Military(GameState g, Nation n)
+        /// <summary>The computer's generals: attack where the odds are good, reinforce threatened fronts, dig in, or deploy in peace.</summary>
+        public static void Military(GameState g, Nation n)
         {
             string tag = n.Tag;
             var enemies = Q.EnemiesOf(g, tag);
-            // carry on marches already under way
-            Sim.Military.ContinuePaths(g, tag);
             var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null).ToList();
             if (units.Count == 0) return;
 
             if (enemies.Count > 0)
             {
-                foreach (var u in units) if (u.EdgeKm <= 0) u.Path.Clear();
+                // re-plan marches between provinces (not divisions already committed to a battle)
+                foreach (var u in units)
+                    if (u.EdgeKm <= 0 && u.Battle == 0 && u.Path.Count > 0) { u.Path.Clear(); u.Stance = Stance.Idle; }
                 Attack(g, n, enemies);
-                Reinforce(g, n, enemies);
+                // redeploying reserves is the costly part: every other review
+                if ((g.Day / 3 + tag[0]) % 2 == 0) Reinforce(g, n, enemies);
+                // divisions holding the line dig in
+                foreach (var u in units)
+                {
+                    if (u.Path.Count > 0 || u.Battle != 0 || u.Stance == Stance.Entrench || !g.Units.ContainsKey(u.Id)) continue;
+                    if (Links(g, u.Prov).Any(x => enemies.Contains(g.Provinces[x].Controller))) Sim.Military.SetStance(g, new List<Unit> { u }, Stance.Entrench);
+                }
                 return;
             }
             PeaceDeployment(g, n);
@@ -586,7 +595,7 @@ namespace IronFront.Core.Sim
                 var avail = new List<Unit>();
                 foreach (int f in targets[tgt])
                 {
-                    var here = Q.UnitsIn(g, f).Where(u => u.Owner == tag && u.Transit == null && u.Path.Count == 0 && u.Days >= StepDays(g, u, f, tgt)).ToList();
+                    var here = Q.UnitsIn(g, f).Where(u => u.Owner == tag && u.Transit == null && u.Path.Count == 0 && u.Battle == 0 && !double.IsInfinity(StepDays(g, u, f, tgt))).ToList();
                     bool exposed = Links(g, f).Any(x => x != tgt && Q.HostileUnitsIn(g, tag, x).Count > 0);
                     if (exposed) here = here.OrderBy(u => u.Str).Skip(1).ToList();
                     avail.AddRange(here);
@@ -596,23 +605,24 @@ namespace IronFront.Core.Sim
                 {
                     if (!Q.AtWar(g, tag, g.Provinces[tgt].Controller)) continue;
                     var u = avail.OrderBy(x => x.Str).First();
-                    u.Path = new List<int> { tgt };
-                    u.EdgeKm = 0;
-                    Sim.Military.Advance(g, new List<Unit> { u });
+                    Sim.Military.MoveUnits(g, new List<Unit> { u }, tgt);
                     continue;
                 }
                 avail = avail.OrderByDescending(u => u.Str * UnitData.Land[u.Type].Atk).ToList();
                 int cap = Math.Min(Sim.Military.StackLimit(g, g.Provinces[tgt]), Math.Max(6, defenders.Count * 2 + 2));
                 if (avail.Count > cap) avail = avail.Take(cap).ToList();
+                // a battle already under way there: throw in what can reach it
+                bool underway = g.Battles.Any(b => b.Prov == tgt && b.Attacker == tag);
                 var prev = Sim.Military.Preview(g, avail, tgt);
-                if (prev.Ratio >= threshold) Sim.Military.ResolveBattle(g, avail, tgt);
+                if (prev.Ratio >= threshold || (underway && prev.Ratio >= threshold * 0.7))
+                    foreach (var grp in avail.GroupBy(u => u.Prov).ToList()) Sim.Military.MoveUnits(g, grp.ToList(), tgt);
             }
         }
 
         static void Reinforce(GameState g, Nation n, HashSet<string> enemies)
         {
             string tag = n.Tag;
-            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Days > 1 && u.Path.Count == 0).ToList();
+            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Battle == 0 && u.Path.Count == 0).ToList();
             var desired = new Dictionary<int, int>();
             for (int i = 1; i < g.Provinces.Length; i++)
             {

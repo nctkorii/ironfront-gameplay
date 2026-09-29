@@ -1,25 +1,31 @@
-// Glue between the C# engine, the 3D map and the UI.
+// Glue between the C# engine (running in a worker), the 3D map and the UI: the daily clock, orders, selection, the
+// roads tool, and input.
 import * as THREE from 'three';
 import { store, atWar, sameFaction, warAllies, provName, type MapMode, type RoadView } from './store';
-import { loadWorld, nearestCopy, pxToWorld, MAP_W, type MapData } from '../map/world';
+import { loadWorld, MAP_W, nearestCopy, pxToWorld, worldToPx, type MapData } from '../map/world';
 import { MapRenderer } from '../render/MapRenderer';
-import { PropLayer } from '../render/props';
+import { TownLayer } from '../render/towns';
 import { UnitLayer } from '../render/units';
 import { LabelLayer } from '../render/labels';
+import { PlaceNames } from '../render/placenames';
 import { loadModels } from '../render/models';
-import { networkMaterial, ribbons, tripled, type LineSpec } from '../render/lines';
+import { initRoutes, route, seat, setCustomShapes, slice } from '../render/routes';
+import { K, NET_COLORS, NET_WIDTH, networkLayer, networkMaterial } from '../render/network';
+import type { LineSpec } from '../render/lines';
 import { FLAG_ATTACK, FLAG_FOG, FLAG_MOVE, FLAG_STRIPES } from '../render/terrain';
 import { call, startEngine, tryCall } from '../engine';
-import type { Catalog, ReachResult, RoadLink, RouteQuote, Tag, UnitView, View } from '../types';
-import { fmtMonth, money } from '../ui/fmt';
+import type { BattleView, Catalog, ReachResult, RoadLink, RouteQuote, Tag, UnitView, Update, View } from '../types';
+import { fmtDate, money } from '../ui/fmt';
 
 let renderer: MapRenderer | null = null;
-let props: PropLayer | null = null;
+let towns: TownLayer | null = null;
 let units: UnitLayer | null = null;
 let labels: LabelLayer | null = null;
-let provNames: HTMLDivElement | null = null;
-let network: THREE.Group | null = null;
+let names: PlaceNames | null = null;
 const netMat = networkMaterial();
+let network: THREE.Group | null = null;
+let overlayNet: THREE.Group | null = null;
+let ordersNet: THREE.Group | null = null;
 let reach: ReachResult | null = null;
 let reachKey = '';
 let roadLinks: RoadLink[] = [];
@@ -27,6 +33,8 @@ let roadKey = '';
 
 const SAVE_KEY = 'iron-front:campaign';
 const META_KEY = 'iron-front:campaign-meta';
+/** Milliseconds per game day at each clock speed (0 = paused). */
+export const SPEEDS = [0, 2400, 1200, 600, 280, 110];
 
 export const getRenderer = () => renderer;
 
@@ -37,51 +45,53 @@ const RES_COL: Record<string, string> = { Coal: '#3f3f45', Iron: '#a0523a', Oil:
 
 if (import.meta.hot) import.meta.hot.accept(() => location.reload());
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   const w = window as any;
   if (w.__ironBooted) return;
   w.__ironBooted = true;
   const map = await loadWorld((stage) => store.set({ loadingStage: stage }));
   store.map = map;
+  initRoutes(map);
   store.set({ loadingStage: 'Starting the engine' });
   await Promise.all([startEngine(), loadModels()]);
   store.set({ loadingStage: 'Reading the almanacs of 1900' });
-  await new Promise((r) => setTimeout(r, 20));
-  store.cat = call<Catalog>('init', { meta: map.metaJson });
-  store.v = call<View>('template');
+  store.cat = await call<Catalog>('init', { meta: map.metaJson });
+  store.v = await call<View>('template');
   store.set({ loadingStage: 'Raising the mountains' });
-  await new Promise((r) => setTimeout(r, 20));
+  await sleep(20);
   renderer = new MapRenderer(canvas, map);
-  if (import.meta.env.DEV) w.__iron = { get renderer() { return renderer; }, store, call };
-  props = new PropLayer(renderer, map, (id) => store.cat?.provinces[id]?.terrain ?? 'P');
+  towns = new TownLayer(renderer, map);
+  if (import.meta.env.DEV)
+    w.__iron = { get renderer() { return renderer; }, store, call, get units() { return units; }, get towns() { return towns; }, ctl: { selectProvince, orderTo, setSpeed, setStance, focusProvince } };
   labels = new LabelLayer(renderer, map);
+  names = new PlaceNames(renderer, map, overlay);
   units = new UnitLayer(renderer, map, overlay, {
     onStackClick: (ids, owner, prov, ev) => onStackClick(ids, owner, prov, ev),
     onStackContext: (prov) => orderTo(prov),
+    onBattleClick: (b) => openBattle(b),
+    onClusterClick: (x, z) => renderer?.rig.flyTo(x, z + 0.5, Math.max(renderer.rig.min, renderer.rig.goalHeight * 0.45)),
   });
-  provNames = document.createElement('div');
-  provNames.className = 'prov-names';
-  overlay.appendChild(provNames);
+  renderer.keepBusy(() => !!units?.animating() || store.ui.clock.speed > 0 || !!store.ui.roads.build);
   renderer.onFrame((dt, t) => {
     const h = renderer!.rig.height;
-    props!.update(t, h, canvas.clientHeight);
-    units!.frame(dt, h);
+    units!.frame(dt, h, t);
+    towns!.frame(t, h, canvas.clientHeight, units!.figure);
     labels!.frame();
-    updateProvinceNames();
+    names!.frame(h, towns!.scale);
     netMat.uniforms.uPx.value = renderer!.pxWorld();
     netMat.uniforms.uTime.value = t;
-    netMat.uniforms.uAlpha.value = store.ui.roads.on ? 1 : THREE.MathUtils.clamp((45 - h) / 25, 0, 0.7);
-    if (network) network.visible = store.ui.roads.on || h < 45;
-    if (store.ui.screen === 'menu') {
-      renderer!.rig.goalTarget.x += dt * 1.6;
-    }
+    netMat.uniforms.uNear.value = THREE.MathUtils.clamp((60 - h) / 40, 0, 1);
+    netMat.uniforms.uFocus.value = store.ui.roads.on ? 1 : 0;
+    if (store.ui.screen === 'menu') renderer!.rig.goalTarget.x += dt * 1.6;
   });
   bindInput(canvas);
   syncAll(true);
   const cap = capitalOf('GER');
   if (cap) {
     const [x, z] = provWorld(cap);
-    renderer.rig.jump(x - 10, z + 6, 150);
+    renderer.rig.jump(x - 10, z + 6, 120);
   }
   renderer.start();
   store.set({ screen: 'menu' });
@@ -89,7 +99,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   const params = new URLSearchParams(location.search);
   const play = params.get('play');
   if (play && store.v?.nations[play]) {
-    newGame(play, true);
+    await newGame(play, true);
     store.v!.pending = store.v!.pending.filter((p) => p.id >= 0);
     store.bump();
   }
@@ -107,9 +117,10 @@ function capitalOf(tag: Tag) {
   return store.v?.nations[tag]?.capital ?? 0;
 }
 
+/** A province's seat (its town) in world coordinates. */
 export function provWorld(id: number): [number, number] {
-  const p = store.map!.provinces[id]!;
-  return pxToWorld(p.poleX, p.poleY);
+  const [px, py] = seat(id);
+  return pxToWorld(px, py);
 }
 
 // ---- game lifecycle ---------------------------------------------------------------------------
@@ -123,21 +134,27 @@ export function previewNation(tag: Tag) {
 function enterGame(v: View) {
   store.v = v;
   reach = null;
-  store.set({ screen: 'game', selectedProv: 0, selectedUnits: [], panel: null, mapMode: 'political', hoverPreview: null, roads: { on: false, view: 'network', build: null, from: 0, to: 0 } });
+  store.set({
+    screen: 'game', selectedProv: 0, selectedUnits: [], panel: null, mapMode: 'political', hoverPreview: null,
+    roads: { on: false, view: 'network', build: null, mode: 'route', curve: true, from: 0, to: 0, quote: null, draw: null },
+    clock: { speed: 0, last: 2 }, battle: null,
+  });
   renderer?.setPhysical(false);
   syncAll(true);
   const cap = v.player ? capitalOf(v.player) : 0;
-  if (cap) focusProvince(cap, 40);
+  if (cap) focusProvince(cap, 30);
 }
 
-export function newGame(tag: Tag, historical: boolean) {
-  const v = call<View>('newGame', { tag, historical });
+export async function newGame(tag: Tag, historical: boolean) {
+  store.set({ processing: true });
+  const v = await call<View>('newGame', { tag, historical });
+  store.set({ processing: false });
   const n = v.nations[tag];
   enterGame(v);
   const def = store.cat?.nations.find((d) => d.tag === tag);
   store.v!.pending.unshift({
-    id: -1, kind: 'Notice', title: `${n.name}, ${fmtMonth(v.date)}`, pic: 'politics', subject: tag, news: false,
-    desc: `${def?.desc ?? ''}\n\nThe new century begins. Great powers race for industry, colonies and allies; in fourteen years the world will go to war. Guide ${n.name} through the age of empires and total war — the calendar does not stop in 1945.\n\nClick a province to select the armies in it and right-click to march or attack. Troops follow the roads and railways in peacetime; in a war zone they may cross open country. Press End Turn when ready.`,
+    id: -1, kind: 'Notice', title: `${n.name}, ${fmtDate(v.date)}`, pic: 'politics', subject: tag, news: false,
+    desc: `${def?.desc ?? ''}\n\nThe new century begins. Great powers race for industry, colonies and allies; in fourteen years the world may go to war. Guide ${n.name} through the age of empires and total war — the calendar does not stop in 1945.\n\nThe clock is paused. Press Space (or the play button) to let the days run, and choose a speed. Click a province to select the divisions in it; right-click to march or attack. Divisions travel only by road, rail and ferry; set them to march, rest or dig in from the army panel.`,
     options: [{ label: 'To work', tooltip: null }],
   });
   store.bump();
@@ -147,93 +164,175 @@ export function newGame(tag: Tag, historical: boolean) {
 export function hasSave() {
   try {
     const m = localStorage.getItem(META_KEY);
-    return m ? (JSON.parse(m) as { player: Tag; date: { y: number; m: number }; name: string }) : null;
+    return m ? (JSON.parse(m) as { player: Tag; date: { y: number; m: number; d?: number }; name: string }) : null;
   } catch {
     return null;
   }
 }
 
-export function continueGame() {
+export async function continueGame() {
   try {
     const save = localStorage.getItem(SAVE_KEY);
     if (!save) return false;
-    enterGame(call<View>('load', { save }));
+    enterGame(await call<View>('load', { save }));
     return true;
   } catch (e) {
     console.error(e);
+    store.toast('That save could not be read (it may be from an older version).', 'bad');
     return false;
   }
 }
 
-export function toMenu() {
-  store.v = call<View>('template');
-  store.set({ screen: 'menu', panel: null, selectedProv: 0, selectedUnits: [], roads: { ...store.ui.roads, on: false, build: null } });
+export async function toMenu() {
+  setSpeed(0);
+  store.v = await call<View>('template');
+  store.set({ screen: 'menu', panel: null, selectedProv: 0, selectedUnits: [], roads: { ...store.ui.roads, on: false, build: null, draw: null } });
   syncAll(true);
 }
 
-export function toSelect() {
-  store.v = call<View>('template');
+export async function toSelect() {
+  store.v = await call<View>('template');
   store.set({ screen: 'select', panel: null, selectedProv: 0, selectedUnits: [] });
   syncAll(true);
   previewNation(store.ui.pickNation ?? 'GER');
 }
 
-export function saveGame(silent = false) {
+export async function saveGame(silent = false) {
   const v = store.v;
   if (!v?.player || store.ui.screen !== 'game') return;
   try {
-    localStorage.setItem(SAVE_KEY, call<string>('save'));
+    const save = await call<string>('save');
+    localStorage.setItem(SAVE_KEY, save);
     localStorage.setItem(META_KEY, JSON.stringify({ player: v.player, date: v.date, name: v.nations[v.player]?.name }));
     if (!silent) store.toast('Game saved.', 'good');
   } catch (e) {
     console.error(e);
-    store.toast('Could not save the game (storage full?).', 'bad');
+    if (!silent) store.toast('Could not save the game (storage full?).', 'bad');
   }
 }
 
-/** Apply a fresh view from the engine and redraw. */
-export function applyView(v: View | null | undefined) {
-  if (!v) return;
-  const local = store.v?.pending.filter((p) => p.id < 0) ?? [];
-  store.v = v;
-  if (local.length) v.pending.unshift(...local);
-  reach = null;
-  reachKey = '';
-  store.set({ selectedUnits: store.ui.selectedUnits.filter((id) => v.units.some((u) => u.id === id)) });
-  syncAll();
-}
+// ---- applying the engine's updates -------------------------------------------------------------------------
 
-export async function doEndTurn() {
-  const v = store.v;
-  if (!v || store.ui.processing || v.over) return;
-  if (v.pending.length) {
-    store.toast('First decide the matters awaiting you.', 'bad');
-    return;
-  }
-  store.set({ processing: true, hoverPreview: null });
-  await new Promise((r) => setTimeout(r, 40));
-  try {
-    const before = v.log.length ? v.log[v.log.length - 1] : null;
-    const nv = call<View>('endTurn');
-    applyView(nv);
-    for (const b of nv.battles) {
-      if (!nv.player || !(b.attackers.includes(nv.player) || b.defenders.includes(nv.player))) continue;
-      const [x, z] = provWorld(b.prov);
-      units?.battle(nearestCopy(x, renderer!.rig.target.x), z);
+/** Merge a full view or a day's update from the engine into the store and redraw what changed. */
+export function applyUpdate(u: Update | null | undefined, ms = 350) {
+  if (!u) return;
+  const tStart = performance.now();
+  const prof: Record<string, number> = {};
+  const lap = (k: string) => { prof[k] = performance.now() - tStart; };
+  const v0 = store.v;
+  const local = v0?.pending.filter((p) => p.id < 0) ?? [];
+  let provChanged = false;
+  if (u.full) {
+    store.v = u;
+    provChanged = true;
+  } else if (v0) {
+    v0.date = u.date;
+    v0.day = u.day;
+    v0.units = u.units;
+    v0.battlesNow = u.battlesNow;
+    v0.battles = u.battles;
+    if (u.prov) {
+      v0.prov = u.prov;
+      provChanged = true;
     }
-    const fresh = before ? nv.log.slice(nv.log.findIndex((l) => l.turn === before.turn && l.text === before.text) + 1) : nv.log;
-    for (const l of fresh.filter((l) => l.kind === 'War' && nv.player && l.tags?.includes(nv.player)).slice(-2)) store.toast(l.text, 'bad');
-    saveGame(true);
+    if (u.logNew.length) v0.log = [...v0.log, ...u.logNew].slice(-220);
+    v0.pending = u.pending;
+    v0.over = u.over;
+    if (u.meLite && v0.me) Object.assign(v0.me, u.meLite);
+  }
+  const v = store.v!;
+  if (local.length) v.pending.unshift(...local.filter((l) => !v.pending.some((p) => p.id === l.id)));
+  const sel = store.ui.selectedUnits.filter((id) => v.units.some((x) => x.id === id));
+  if (sel.length !== store.ui.selectedUnits.length) store.ui.selectedUnits = sel;
+  reachKey = '';
+  lap('merge');
+  syncUnits(ms);
+  lap('units');
+  if (provChanged) {
+    syncMap();
+    lap('map');
+    towns?.update(v);
+    lap('towns');
+    labels?.update(v);
+    if (store.cat) names?.update(v, store.cat);
+    lap('labels');
+  }
+  if (u.full) syncRoads(true);
+  syncOrders();
+  lap('orders');
+  // news of the day for the player
+  const me = v.player;
+  const fresh = u.full ? [] : u.logNew;
+  for (const l of fresh) {
+    if (!me || !l.tags?.includes(me)) continue;
+    if (l.kind === 'War' || l.kind === 'Bad') store.toast(l.text, 'bad');
+    else if (l.kind === 'Good') store.toast(l.text, 'good');
+  }
+  for (const b of v.battles) {
+    const [x, z] = provWorld(b.prov);
+    units?.battle(nearestCopy(x, renderer!.rig.target.x), z);
+  }
+  if (store.ui.battle) {
+    const cur = v.battlesNow.find((b) => b.id === store.ui.battle!.id);
+    store.ui.battle = cur ?? null;
+  }
+  renderer?.invalidate();
+  store.bump();
+  lap('ui');
+  if (import.meta.env.DEV) (window as any).__applyProf = prof;
+}
+
+/** @deprecated name kept for panels: apply a view returned by an order. */
+export const applyView = (v: Update | null | undefined) => applyUpdate(v);
+
+// ---- the clock ----------------------------------------------------------------------------------------------
+
+let clockRunning = false;
+
+export function setSpeed(speed: number) {
+  const s = Math.max(0, Math.min(SPEEDS.length - 1, speed));
+  store.set({ clock: { speed: s, last: s > 0 ? s : store.ui.clock.last } });
+  if (s > 0) runClock();
+}
+
+export function togglePause() {
+  const c = store.ui.clock;
+  setSpeed(c.speed > 0 ? 0 : c.last || 2);
+}
+
+/** Decisions that stop the clock until answered. */
+export function blockingDecisions() {
+  return (store.v?.pending ?? []).filter((p) => !p.news || p.options.length > 1);
+}
+
+async function runClock() {
+  if (clockRunning) return;
+  clockRunning = true;
+  try {
+    while (store.ui.clock.speed > 0 && store.ui.screen === 'game' && store.v && !store.v.over) {
+      if (blockingDecisions().length) {
+        store.set({ clock: { speed: 0, last: store.ui.clock.speed } });
+        break;
+      }
+      const ms = SPEEDS[store.ui.clock.speed];
+      const t0 = performance.now();
+      const u = await call<Update>('tick', { days: 1 });
+      applyUpdate(u, ms);
+      if (u.full) saveGame(true);
+      const left = ms - (performance.now() - t0);
+      if (left > 0) await sleep(left);
+    }
   } catch (e: any) {
     console.error(e);
-    store.toast(`The turn failed: ${e?.message ?? e}`, 'bad');
+    store.toast(`The clock stopped: ${e?.message ?? e}`, 'bad');
+    store.set({ clock: { speed: 0, last: store.ui.clock.last } });
   }
-  store.set({ processing: false });
+  clockRunning = false;
 }
 
-// ---- pending decisions --------------------------------------------------------------------------
+// ---- pending decisions --------------------------------------------------------------------------------------
 
-export function resolvePending(id: number, option: number) {
+export async function resolvePending(id: number, option: number) {
   const v = store.v;
   if (!v) return;
   if (id < 0) {
@@ -241,12 +340,12 @@ export function resolvePending(id: number, option: number) {
     store.bump();
     return;
   }
-  applyView(call<View>('resolve', { id, option }));
+  applyUpdate(await call<View>('resolve', { id, option }));
 }
 
-// ---- selection & orders (as in Total War: Three Kingdoms) ----------------------------------------------
+// ---- selection & orders --------------------------------------------------------------------------------------
 
-/** Clicking a counter selects just that army (shift adds it to the selection). */
+/** Clicking a counter selects just that stack (shift adds it to the selection). */
 function onStackClick(ids: number[], owner: Tag, prov: number, ev: MouseEvent) {
   const v = store.v;
   if (!v || store.ui.screen !== 'game') return;
@@ -255,25 +354,25 @@ function onStackClick(ids: number[], owner: Tag, prov: number, ev: MouseEvent) {
     return;
   }
   const sel = ev.shiftKey ? [...new Set([...store.ui.selectedUnits, ...ids])] : ids;
-  store.set({ selectedUnits: sel, selectedProv: prov });
+  store.set({ selectedUnits: sel, selectedProv: prov, panel: store.ui.panel === 'battle' ? null : store.ui.panel });
   renderer?.setSelected(prov);
-  syncMap();
+  refreshReach();
   syncUnits();
 }
 
 export function selectUnits(ids: number[]) {
   store.set({ selectedUnits: ids });
-  syncMap();
+  refreshReach();
   syncUnits();
 }
 
 /**
- * Clicking a province shows it and, like Total War, selects our troops there at once so a right-click can send them
- * on. Pick single divisions in the army panel to move only some of them.
+ * Clicking a province shows it and, as in Total War, selects our troops standing there at once so a right-click can
+ * send them on. Pick single divisions in the army panel to move only some of them.
  */
 export function selectProvince(id: number, add = false) {
   const v = store.v;
-  const mine = v && store.ui.screen === 'game' && id ? v.units.filter((u) => u.prov === id && u.owner === v.player && !u.transit).map((u) => u.id) : [];
+  const mine = v && store.ui.screen === 'game' && id ? v.units.filter((u) => u.prov === id && u.owner === v.player && !u.transit && u.next <= 0).map((u) => u.id) : [];
   const sel = add ? [...new Set([...store.ui.selectedUnits, ...mine])] : mine;
   store.set({ selectedProv: id, selectedUnits: sel });
   renderer?.setSelected(id);
@@ -281,7 +380,7 @@ export function selectProvince(id: number, add = false) {
     const owner = v.prov[id]?.[0];
     if (owner && v.nations[owner]?.alive) store.set({ pickNation: owner });
   }
-  syncMap();
+  refreshReach();
   syncUnits();
 }
 
@@ -297,43 +396,59 @@ function myReady(): UnitView[] {
   return selectedUnitObjs().filter((u) => u.owner === v.player && !u.transit);
 }
 
-export function currentReach(): ReachResult | null {
+/** Where the selection can march (fetched from the engine, then drawn on the map). */
+async function refreshReach() {
   const sel = myReady();
-  if (!sel.length) return null;
-  const key = sel.map((u) => u.id).join(',') + '|' + store.v!.turn + '|' + store.v!.units.length;
-  if (key !== reachKey) {
-    reachKey = key;
-    reach = call<ReachResult>('reach', { units: sel.map((u) => u.id) });
+  if (!sel.length) {
+    reach = null;
+    reachKey = '';
+    syncMap();
+    return;
   }
-  return reach;
+  const key = sel.map((u) => u.id).join(',') + '|' + sel.map((u) => u.prov).join(',');
+  if (key === reachKey) return;
+  reachKey = key;
+  const r = await call<ReachResult>('reach', { units: sel.map((u) => u.id) });
+  if (reachKey !== key) return;
+  reach = r;
+  syncMap();
 }
 
-export function orderTo(target: number) {
+export const currentReach = () => reach;
+
+export async function orderTo(target: number) {
   const v = store.v;
   if (!v || store.ui.screen !== 'game') return;
   const sel = myReady();
   if (!sel.length || !target) return;
-  const res = call<{ msg: string | null; battle: { prov: number; won: boolean; atkLoss: number; defLoss: number } | null; view: View }>('move', { units: sel.map((u) => u.id), target });
-  applyView(res.view);
-  if (res.battle) {
-    const b = res.battle;
-    const [x, z] = provWorld(b.prov);
-    units?.battle(nearestCopy(x, renderer!.rig.target.x), z);
-    store.toast(`${b.won ? 'Victory' : 'Repulsed'} at ${provName(b.prov)}: we lost ${Math.round(b.atkLoss).toLocaleString('en')} men, they lost ${Math.round(b.defLoss).toLocaleString('en')}.`, b.won ? 'good' : 'bad');
-  } else if (res.msg) store.toast(res.msg);
+  const res = await call<{ msg: string | null; view: Update }>('move', { units: sel.map((u) => u.id), target });
+  applyUpdate(res.view, 400);
+  if (res.msg) store.toast(res.msg);
 }
 
-export function disbandSelected() {
+export async function setStance(stance: 'Idle' | 'March' | 'Entrench') {
   const ids = myReady().map((u) => u.id);
   if (!ids.length) return;
-  applyView(call<View>('disband', { units: ids }));
+  const res = await call<{ msg: string | null; view: Update }>('stance', { units: ids, stance });
+  applyUpdate(res.view);
+  store.toast(res.msg ?? (stance === 'Entrench' ? 'The divisions start digging in.' : stance === 'March' ? 'Formed up in march columns, ready to move off.' : 'The divisions stand easy.'), res.msg ? 'bad' : 'info');
+}
+
+export async function disbandSelected() {
+  const ids = myReady().map((u) => u.id);
+  if (!ids.length) return;
+  applyUpdate(await call<View>('disband', { units: ids }));
   store.set({ selectedUnits: [] });
 }
 
 export function focusProvince(id: number, height?: number) {
   if (!renderer || !id || !store.map?.provinces[id]) return;
   const [x, z] = provWorld(id);
-  renderer.rig.flyTo(x, z + 1, height ?? Math.min(renderer.rig.goalHeight, 35));
+  renderer.rig.flyTo(x, z + 1, height ?? Math.min(renderer.rig.goalHeight, 30));
+}
+
+export function openBattle(b: BattleView) {
+  store.set({ battle: b, panel: 'battle' });
 }
 
 export function setMapMode(m: MapMode) {
@@ -343,10 +458,10 @@ export function setMapMode(m: MapMode) {
 }
 
 /** Run an order through the engine; show its message and redraw. */
-export function act(method: string, args: object = {}, okMsg?: string) {
-  const res = tryCall<any>(method, args);
-  const view: View | undefined = res.data && 'prov' in res.data ? res.data : res.data?.view;
-  applyView(view);
+export async function act(method: string, args: object = {}, okMsg?: string) {
+  const res = await tryCall<any>(method, args);
+  const view: Update | undefined = res.data && typeof res.data === 'object' && 'prov' in res.data ? res.data : res.data?.view;
+  applyUpdate(view);
   if (!res.ok) store.toast(res.error ?? 'That cannot be done.', 'bad');
   else if (res.data?.msg) store.toast(res.data.msg, res.data.ok === false ? 'bad' : 'good');
   else if (okMsg) store.toast(okMsg, 'good');
@@ -357,8 +472,9 @@ export function act(method: string, args: object = {}, okMsg?: string) {
 // ---- roads and railways --------------------------------------------------------------------------------
 
 export function toggleRoads(on = !store.ui.roads.on) {
-  store.set({ roads: { ...store.ui.roads, on, build: on ? store.ui.roads.build : null, from: 0, to: 0 }, panel: on ? 'roads' : store.ui.panel === 'roads' ? null : store.ui.panel });
+  store.set({ roads: { ...store.ui.roads, on, build: on ? store.ui.roads.build : null, from: 0, to: 0, quote: null, draw: null }, panel: on ? 'roads' : store.ui.panel === 'roads' ? null : store.ui.panel });
   syncRoads(true);
+  syncPlan();
   syncMap();
 }
 
@@ -368,80 +484,315 @@ export function setRoadView(view: RoadView) {
 }
 
 export function setRoadBuild(build: { kind: 'road' | 'rail'; level: number } | null) {
-  store.set({ roads: { ...store.ui.roads, build, from: 0, to: 0 } });
+  store.set({ roads: { ...store.ui.roads, build, from: 0, to: 0, quote: null, draw: null } });
+  syncPlan();
   syncMap();
 }
 
-export function roadQuote(): RouteQuote | null {
-  const r = store.ui.roads;
-  if (!r.build || !r.from || !r.to) return null;
-  return call<RouteQuote>('roadQuote', { from: r.from, to: r.to, level: r.build.level, rail: r.build.kind === 'rail' });
+export function setRoadMode(mode: 'route' | 'draw') {
+  store.set({ roads: { ...store.ui.roads, mode, from: 0, to: 0, quote: null, draw: null } });
+  syncPlan();
+  syncMap();
 }
 
-export function buildRoad() {
+export function setRoadCurve(curve: boolean) {
+  store.set({ roads: { ...store.ui.roads, curve } });
+  syncPlan();
+}
+
+/** Cost and time of the route being planned (route mode: from one province to another). */
+async function refreshRoadQuote() {
   const r = store.ui.roads;
   if (!r.build || !r.from || !r.to) return;
+  const q = await call<RouteQuote>('roadQuote', { from: r.from, to: r.to, level: r.build.level, rail: r.build.kind === 'rail' });
+  store.set({ roads: { ...store.ui.roads, quote: q } });
+  syncPlan();
+  syncMap();
+}
+
+export async function buildRoad() {
+  const r = store.ui.roads;
+  if (!r.build) return;
   const what = r.build.kind === 'rail' ? (r.build.level === 2 ? 'double-track railway' : 'railway') : store.cat!.roadNames[r.build.level].toLowerCase();
-  if (act('road', { from: r.from, to: r.to, level: r.build.level, rail: r.build.kind === 'rail' }, `Construction of a ${what} to ${provName(r.to)} has begun.`)) {
-    store.set({ roads: { ...store.ui.roads, from: r.to, to: 0 } });
+  if (r.mode === 'draw') {
+    const plan = drawPlan();
+    if (!plan) return;
+    if (await act('roadPath', { provs: plan.provs, level: r.build.level, rail: r.build.kind === 'rail', shapes: plan.shapes }, `Construction of the ${what} has begun.`)) {
+      store.set({ roads: { ...store.ui.roads, draw: null, quote: null } });
+      syncRoads(true);
+      syncPlan();
+    }
+    return;
+  }
+  if (!r.from || !r.to) return;
+  if (await act('road', { from: r.from, to: r.to, level: r.build.level, rail: r.build.kind === 'rail' }, `Construction of a ${what} to ${provName(r.to)} has begun.`)) {
+    store.set({ roads: { ...store.ui.roads, from: r.to, to: 0, quote: null } });
     syncRoads(true);
+    syncPlan();
   }
 }
 
-function roadClick(id: number) {
+function roadClick(id: number, px: number, py: number) {
   const r = store.ui.roads;
-  if (!r.build || !id) return false;
-  if (!r.from) store.set({ roads: { ...r, from: id, to: 0 } });
-  else if (id !== r.from) store.set({ roads: { ...r, to: id } });
+  if (!r.build) return false;
+  if (r.mode === 'draw') {
+    drawClick(px, py);
+    return true;
+  }
+  if (!id) return true;
+  if (!r.from) store.set({ roads: { ...r, from: id, to: 0, quote: null } });
+  else if (id !== r.from) {
+    store.set({ roads: { ...r, to: id, quote: null } });
+    refreshRoadQuote();
+  }
+  syncPlan();
   syncMap();
   return true;
 }
 
-const ROAD_COL: [number, number, number, number][] = [[0, 0, 0, 0], [0.62, 0.55, 0.42, 0.7], [0.78, 0.66, 0.44, 0.9], [0.95, 0.78, 0.36, 1]];
+// ---- free drawing with curves --------------------------------------------------------------------------------
+
+/** Snap a point to a town if one is close by. */
+function snap(px: number, py: number): [number, number] {
+  const id = store.map!.ids[Math.floor(py) * MAP_W + Math.floor(((px % MAP_W) + MAP_W) % MAP_W)];
+  if (id) {
+    const [sx, sy] = seat(id);
+    if (Math.hypot(sx - px, sy - py) < 9) return [sx, sy];
+  }
+  return [px, py];
+}
+
+function drawClick(px: number, py: number) {
+  const r = store.ui.roads;
+  const [x, y] = snap(px, py);
+  const d = r.draw ?? { pts: [], cursor: null };
+  if (!d.pts.length) {
+    store.set({ roads: { ...r, draw: { pts: [[x, y]], cursor: [x, y] }, quote: null } });
+  } else {
+    // commit the segment to the cursor (the curve bends from the last direction towards the mouse)
+    const seg = segmentTo(d.pts, [x, y], r.curve);
+    store.set({ roads: { ...r, draw: { pts: [...d.pts, ...seg.slice(1)], cursor: [x, y] }, quote: null } });
+  }
+  syncPlan();
+  refreshDrawQuote();
+}
+
+/** The next segment from the last point of the drawing to `to`: straight, or a curve continuing the last heading. */
+function segmentTo(pts: [number, number][], to: [number, number], curve: boolean): [number, number][] {
+  const a = pts[pts.length - 1];
+  let bx = to[0];
+  if (bx - a[0] > MAP_W / 2) bx -= MAP_W;
+  else if (a[0] - bx > MAP_W / 2) bx += MAP_W;
+  const b: [number, number] = [bx, to[1]];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!curve || pts.length < 2 || len < 2) return [a, b];
+  const p = pts[pts.length - 2];
+  const hl = Math.hypot(a[0] - p[0], a[1] - p[1]) || 1;
+  const c: [number, number] = [a[0] + ((a[0] - p[0]) / hl) * len * 0.5, a[1] + ((a[1] - p[1]) / hl) * len * 0.5];
+  const out: [number, number][] = [];
+  const n = Math.max(4, Math.ceil(len / 3));
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    out.push([(1 - t) * (1 - t) * a[0] + 2 * (1 - t) * t * c[0] + t * t * b[0], (1 - t) * (1 - t) * a[1] + 2 * (1 - t) * t * c[1] + t * t * b[1]]);
+  }
+  return out;
+}
+
+function drawCursor(px: number, py: number) {
+  const r = store.ui.roads;
+  if (!r.draw || !r.draw.pts.length) return;
+  r.draw.cursor = snap(px, py);
+  syncPlan();
+}
+
+/** The drawn line as provinces crossed in order, with the shape of each link (town to town along the drawing). */
+function drawPlan(): { provs: number[]; shapes: number[][] } | null {
+  const d = store.ui.roads.draw;
+  const map = store.map!;
+  if (!d || d.pts.length < 2) return null;
+  // sample the drawing densely and read the province under each point
+  const samples: { x: number; y: number; id: number }[] = [];
+  for (let i = 0; i + 1 < d.pts.length; i++) {
+    const [x0, y0] = d.pts[i], [x1, y1] = d.pts[i + 1];
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+    for (let k = 0; k < n; k++) {
+      const x = x0 + ((x1 - x0) * k) / n, y = y0 + ((y1 - y0) * k) / n;
+      samples.push({ x, y, id: map.ids[Math.floor(y) * MAP_W + Math.floor(((x % MAP_W) + MAP_W) % MAP_W)] });
+    }
+  }
+  const last = d.pts[d.pts.length - 1];
+  samples.push({ x: last[0], y: last[1], id: map.ids[Math.floor(last[1]) * MAP_W + Math.floor(((last[0] % MAP_W) + MAP_W) % MAP_W)] });
+  const provs: number[] = [];
+  for (const s of samples) if (s.id && provs[provs.length - 1] !== s.id) provs.push(s.id);
+  if (provs.length < 2) return null;
+  // each link runs from one town to the next through the part of the drawing between them
+  const shapes: number[][] = [];
+  const nearest = (id: number, from: number) => {
+    const [sx, sy] = seat(id);
+    let best = from, bd = Infinity;
+    for (let i = from; i < samples.length; i++) {
+      const dd = Math.hypot(samples[i].x - sx, samples[i].y - sy);
+      if (dd < bd) { bd = dd; best = i; }
+    }
+    return best;
+  };
+  let cursor = 0;
+  for (let k = 0; k + 1 < provs.length; k++) {
+    const i0 = nearest(provs[k], cursor), i1 = nearest(provs[k + 1], i0);
+    const pts: number[] = [...seat(provs[k])];
+    for (let i = i0 + 1; i < i1; i += 2) pts.push(samples[i].x, samples[i].y);
+    pts.push(...seat(provs[k + 1]));
+    shapes.push(pts.map((v) => Math.round(v * 10) / 10));
+    cursor = i0;
+  }
+  return { provs, shapes };
+}
+
+async function refreshDrawQuote() {
+  const r = store.ui.roads;
+  const plan = drawPlan();
+  if (!r.build || !plan) return;
+  const q = await call<RouteQuote>('roadPathQuote', { provs: plan.provs, level: r.build.level, rail: r.build.kind === 'rail', shapes: plan.shapes });
+  store.set({ roads: { ...store.ui.roads, quote: q } });
+}
+
+export function undoDrawPoint() {
+  const r = store.ui.roads;
+  if (!r.draw) return;
+  const pts = r.draw.pts.slice(0, Math.max(0, r.draw.pts.length - 6));
+  store.set({ roads: { ...r, draw: pts.length ? { pts, cursor: r.draw.cursor } : null, quote: null } });
+  syncPlan();
+  refreshDrawQuote();
+}
+
+export function clearDraw() {
+  store.set({ roads: { ...store.ui.roads, draw: null, quote: null, from: 0, to: 0 } });
+  syncPlan();
+  syncMap();
+}
+
+// ---- network drawing ------------------------------------------------------------------------------------------
 
 /** Rebuild the network layer: road classes and railways, or in the traffic views the flows they carry. */
-export function syncRoads(force = false) {
+export async function syncRoads(force = false) {
   if (!renderer || !store.v || !store.map) return;
   const view = store.ui.roads.view;
-  const key = `${store.v.turn}|${view}|${store.ui.roads.on}`;
+  const key = `${store.v.turn}|${view}|${store.ui.roads.on}|${store.v.me?.roadProjects.length ?? 0}`;
   if (!force && key === roadKey) return;
   roadKey = key;
-  roadLinks = call<RoadLink[]>('roads');
-  const map = store.map;
+  roadLinks = await call<RoadLink[]>('roads');
+  setCustomShapes(roadLinks);
+  const me = store.v.player;
+  const owner = (id: number) => store.v?.prov[id]?.[0];
   const lines: LineSpec[] = [];
-  const seat = (id: number) => {
-    const p = map.provinces[id]!;
-    return [p.seedX, p.seedY];
-  };
-  const flowIdx = view === 'people' ? 5 : view === 'trade' ? 6 : view === 'wealth' ? 7 : view === 'military' ? 8 : -1;
+  const flowIdx = store.ui.roads.on ? (view === 'people' ? 5 : view === 'trade' ? 6 : view === 'wealth' ? 7 : view === 'military' ? 8 : -1) : -1;
   let maxFlow = 1;
-  const flowOf = (l: RoadLink) => (flowIdx > 0 ? ((l as unknown as number[])[flowIdx] ?? 0) : 0);
+  const flowOf = (l: RoadLink) => (flowIdx > 0 ? (((l as unknown as number[])[flowIdx] as number) ?? 0) : 0);
   if (flowIdx > 0) for (const l of roadLinks) maxFlow = Math.max(maxFlow, flowOf(l));
+  const colour = (c: [number, number, number], a = 1): [number, number, number, number] => [c[0], c[1], c[2], a];
   for (const l of roadLinks) {
     const [a, b, road, rail, ferry] = l;
     if (!road && !rail) continue;
-    const [ax, ay] = seat(a);
-    let [bx, by] = seat(b);
-    if (Math.abs(bx - ax) > MAP_W / 2) bx += bx < ax ? MAP_W : -MAP_W;
-    const pts = [ax, ay, bx, by];
+    const pts = route(a, b).pts;
+    const own = !!me && (owner(a) === me || owner(b) === me) ? 10 : 0;
     if (flowIdx > 0) {
       const f = flowOf(l) / maxFlow;
       const t = f > 0 ? Math.min(1, Math.log10(1 + f * 999) / 3) : 0;
       if (t < 0.02) continue;
-      const col: [number, number, number, number] =
-        view === 'military' ? [0.9, 0.3, 0.2, 0.5 + 0.5 * t] : view === 'wealth' ? [0.95, 0.8, 0.3, 0.5 + 0.5 * t] : view === 'trade' ? [0.4, 0.8, 0.5, 0.5 + 0.5 * t] : [0.45, 0.7, 0.95, 0.5 + 0.5 * t];
-      lines.push({ pts, width: 1.2 + 7 * t, kind: 0, color: col });
+      const col: [number, number, number] = view === 'military' ? [0.95, 0.3, 0.2] : view === 'wealth' ? [1, 0.82, 0.3] : view === 'trade' ? [0.4, 0.9, 0.5] : [0.45, 0.72, 1];
+      lines.push({ pts, width: 2 + 9 * t, kind: K.flow + own, color: colour(col, 0.55 + 0.45 * t) });
       continue;
     }
-    if (road) lines.push({ pts, width: road === 3 ? 2.8 : road === 2 ? 1.9 : 1.1, kind: 0, color: ferry ? [0.5, 0.6, 0.7, 0.5] : ROAD_COL[road] });
-    if (rail) lines.push({ pts, width: rail === 2 ? 3.6 : 2.6, kind: 1, color: [0.32, 0.3, 0.28, 1] });
+    if (ferry) {
+      lines.push({ pts, width: NET_WIDTH[K.ferry], kind: K.ferry + own, color: colour(NET_COLORS.ferry, 0.8) });
+      continue;
+    }
+    if (rail) lines.push({ pts, width: NET_WIDTH[rail === 2 ? K.rail2 : K.rail], kind: (rail === 2 ? K.rail2 : K.rail) + own, color: colour(rail === 2 ? NET_COLORS.rail2 : NET_COLORS.rail) });
+    else if (road) {
+      const k = road === 3 ? K.highway : road === 2 ? K.road : K.track;
+      lines.push({ pts, width: NET_WIDTH[k], kind: k + own, color: colour(road === 3 ? NET_COLORS.highway : road === 2 ? NET_COLORS.road : NET_COLORS.track) });
+    }
+  }
+  // works in progress: hatched in the colour of what they will become
+  for (const p of store.v.me?.roadProjects ?? []) {
+    const c = p.rail ? (p.level >= 2 ? NET_COLORS.rail2 : NET_COLORS.rail) : p.level >= 3 ? NET_COLORS.highway : p.level >= 2 ? NET_COLORS.road : NET_COLORS.track;
+    lines.push({ pts: route(p.a, p.b).pts, width: NET_WIDTH[K.building], kind: K.building + 10, color: colour(c, 0.9) });
   }
   if (network) {
     renderer.scene.remove(network);
     (network.children[0] as THREE.Mesh).geometry.dispose();
   }
-  network = tripled(ribbons(lines, 3), netMat, 4);
+  network = networkLayer(lines, netMat, 4);
   renderer.scene.add(network);
+  renderer.invalidate();
+}
+
+/** The route being planned in the roads tool (and the drawing in progress). */
+function syncPlan() {
+  if (!renderer) return;
+  const r = store.ui.roads;
+  const lines: LineSpec[] = [];
+  const white: [number, number, number, number] = [1, 1, 1, 1];
+  if (r.build && r.mode === 'route' && r.from) {
+    const path = r.quote?.path;
+    if (path?.length) {
+      let cur = r.from;
+      for (const nx of path) {
+        lines.push({ pts: route(cur, nx).pts, width: NET_WIDTH[K.plan], kind: K.plan, color: r.quote?.error ? [1, 0.35, 0.3, 1] : white });
+        cur = nx;
+      }
+    }
+  }
+  if (r.build && r.mode === 'draw' && r.draw?.pts.length) {
+    const pts = r.draw.pts.flat();
+    if (pts.length >= 4) lines.push({ pts, width: NET_WIDTH[K.plan], kind: K.plan, color: white });
+    if (r.draw.cursor) {
+      const seg = segmentTo(r.draw.pts, r.draw.cursor, r.curve).flat();
+      if (seg.length >= 4) lines.push({ pts: seg, width: NET_WIDTH[K.plan] * 0.8, kind: K.plan, color: [1, 0.9, 0.5, 0.8] });
+    }
+  }
+  if (overlayNet) {
+    renderer.scene.remove(overlayNet);
+    (overlayNet.children[0] as THREE.Mesh).geometry.dispose();
+    overlayNet = null;
+  }
+  if (lines.length) {
+    overlayNet = networkLayer(lines, netMat, 5);
+    renderer.scene.add(overlayNet);
+  }
+  renderer.invalidate();
+}
+
+/** Our armies' marching orders: dashes along the roads still to travel (bold for the selection). */
+function syncOrders() {
+  if (!renderer || !store.v) return;
+  const v = store.v;
+  const sel = new Set(store.ui.selectedUnits);
+  const lines: LineSpec[] = [];
+  const seen = new Set<string>();
+  for (const u of v.units) {
+    if (u.owner !== v.player || !u.path?.length || u.transit) continue;
+    const key = `${u.prov}|${u.path.join(',')}`;
+    if (seen.has(key) && !sel.has(u.id)) continue;
+    seen.add(key);
+    const selected = sel.has(u.id);
+    const col: [number, number, number, number] = u.battle ? [1, 0.35, 0.25, 1] : selected ? [0.6, 1, 0.45, 1] : [0.85, 0.95, 0.8, 0.7];
+    let cur = u.prov;
+    u.path.forEach((nx, i) => {
+      const r = route(cur, nx);
+      lines.push({ pts: i === 0 ? slice(r, u.prog, 1) : r.pts, width: selected ? 4.5 : 2.6, kind: K.order, color: col });
+      cur = nx;
+    });
+  }
+  if (ordersNet) {
+    renderer.scene.remove(ordersNet);
+    (ordersNet.children[0] as THREE.Mesh).geometry.dispose();
+    ordersNet = null;
+  }
+  if (lines.length) {
+    ordersNet = networkLayer(lines, netMat, 6);
+    renderer.scene.add(ordersNet);
+  }
 }
 
 // ---- rendering sync ------------------------------------------------------------------------------
@@ -450,10 +801,12 @@ export function syncAll(force = false) {
   syncMap();
   syncUnits();
   syncRoads(force);
+  syncOrders();
   const v = store.v;
   if (!v) return;
-  props?.updateCities(v, force);
+  towns?.update(v, force);
   labels?.update(v, force);
+  if (store.cat) names?.update(v, store.cat);
 }
 
 export function syncMap() {
@@ -463,12 +816,11 @@ export function syncMap() {
   const mode = store.ui.mapMode;
   const player = v.player;
   const inGame = store.ui.screen === 'game';
-  const r = inGame ? currentReach() : null;
+  const r = inGame ? reach : null;
   const move = new Set((r?.move ?? []).filter((m) => m[2]).map((m) => m[0]));
   const attack = new Set(r?.attack ?? []);
-  const quote = inGame ? roadQuote() : null;
-  const route = new Set<number>(quote?.path ?? []);
-  if (store.ui.roads.from) route.add(store.ui.roads.from);
+  const route_ = new Set<number>(store.ui.roads.quote?.path ?? []);
+  if (store.ui.roads.from) route_.add(store.ui.roads.from);
   const allies = inGame && player ? warAllies(player) : new Set<Tag>();
   const visible = inGame && v.visible ? new Set(v.visible) : null;
   const nationCol = new Map<Tag, [number, number, number]>();
@@ -520,7 +872,7 @@ export function syncMap() {
     A[i + 2] = c[2];
     let flags = 0;
     if (controller !== owner && (mode === 'political' || mode === 'diplomatic')) flags |= FLAG_STRIPES;
-    if (move.has(id) || route.has(id)) flags |= FLAG_MOVE;
+    if (move.has(id) || route_.has(id)) flags |= FLAG_MOVE;
     if (attack.has(id)) flags |= FLAG_ATTACK;
     if (visible && !visible.has(id)) flags |= FLAG_FOG;
     A[i + 3] = flags;
@@ -537,43 +889,13 @@ export function syncMap() {
   renderer.setSelected(store.ui.selectedProv);
 }
 
-export function syncUnits() {
+export function syncUnits(ms = 350) {
   const v = store.v;
   if (!v || !units) return;
-  units.sync(store.ui.screen === 'game' ? v : { ...v, units: [] }, new Set(store.ui.selectedUnits));
-}
-
-function updateProvinceNames() {
-  const v = store.v;
-  if (!v || !renderer || !provNames || !store.map) return;
-  const h = renderer.rig.height;
-  if (h > 34) {
-    if (provNames.childElementCount) provNames.replaceChildren();
-    return;
-  }
-  const want: { id: number; x: number; y: number }[] = [];
-  const cam = renderer.rig.target;
-  for (let id = 1; id < store.map.provinces.length; id++) {
-    const p = store.map.provinces[id];
-    if (!p || !p.area) continue;
-    let [wx, wz] = pxToWorld(p.seedX, p.seedY);
-    wx = nearestCopy(wx, cam.x);
-    if (Math.abs(wx - cam.x) > h * 1.5 || Math.abs(wz - cam.y) > h * 1.2) continue;
-    const s = renderer.project(new THREE.Vector3(wx, 0.02, wz + 0.12 * Math.max(1, h / 10)));
-    if (!s.visible) continue;
-    want.push({ id, x: s.x, y: s.y });
-    if (want.length > 160) break;
-  }
-  const kids = provNames.children;
-  while (kids.length < want.length) provNames.appendChild(document.createElement('div'));
-  while (kids.length > want.length) provNames.lastChild!.remove();
-  want.forEach((w, i) => {
-    const el = kids[i] as HTMLDivElement;
-    const name = store.cat!.provinces[w.id]!.name;
-    if (el.textContent !== name) el.textContent = name;
-    el.style.transform = `translate(${Math.round(w.x)}px, ${Math.round(w.y)}px) translate(-50%, 0)`;
-    el.style.opacity = String(Math.min(1, (34 - h) / 10));
-  });
+  const list = store.ui.screen === 'game' ? v.units : [];
+  units.sync(v, list, new Set(store.ui.selectedUnits), ms);
+  units.setBattles(store.ui.screen === 'game' ? v.battlesNow ?? [] : []);
+  syncOrders();
 }
 
 // ---- input ------------------------------------------------------------------------------------------
@@ -608,10 +930,12 @@ function bindInput(canvas: HTMLCanvasElement) {
         rig.clampGoal();
         rig.target.copy(rig.goalTarget);
         rig.apply();
+        renderer!.invalidate();
       }
       return;
     }
     const hit = renderer!.pick(e.clientX, e.clientY);
+    if (hit && store.ui.roads.build && store.ui.roads.mode === 'draw') drawCursor(hit.px, hit.py);
     const id = hit?.prov ?? 0;
     if (id !== store.ui.hoverProv) {
       renderer!.setHover(id);
@@ -629,50 +953,64 @@ function bindInput(canvas: HTMLCanvasElement) {
     const hit = renderer!.pick(e.clientX, e.clientY);
     const id = hit?.prov ?? 0;
     if (d.button === 0) {
-      if (store.ui.screen === 'game' && roadClick(id)) return;
+      if (store.ui.screen === 'game' && hit && roadClick(id, hit.px, hit.py)) return;
       if (store.ui.screen === 'game' || store.ui.screen === 'select') selectProvince(id, e.shiftKey);
     } else if (d.button === 2 && store.ui.screen === 'game') {
-      if (store.ui.roads.build) setRoadBuild(null);
-      else if (store.ui.selectedUnits.length) orderTo(id);
+      if (store.ui.roads.build) {
+        if (store.ui.roads.mode === 'draw' && store.ui.roads.draw?.pts.length) refreshDrawQuote();
+        else setRoadBuild(null);
+      } else if (store.ui.selectedUnits.length) orderTo(id);
     }
   });
   canvas.addEventListener(
     'wheel',
     (e) => {
       e.preventDefault();
+      if (down?.moved) return;
       const rig = renderer!.rig;
       const before = renderer!.pick(e.clientX, e.clientY);
-      // quick zoom: each notch covers a lot of ground, and it follows the cursor
-      const factor = Math.exp(THREE.MathUtils.clamp(e.deltaY, -300, 300) * 0.0032);
+      // quick zoom, following the cursor (gently, so the view never lurches)
+      const factor = Math.exp(THREE.MathUtils.clamp(e.deltaY, -240, 240) * 0.003);
       const oldH = rig.goalHeight;
       rig.goalHeight = THREE.MathUtils.clamp(rig.goalHeight * factor, rig.min, rig.max);
-      if (before && store.ui.screen !== 'menu') {
-        const k = 1 - rig.goalHeight / oldH;
+      if (before && store.ui.screen !== 'menu' && rig.goalHeight < oldH) {
+        const k = (1 - rig.goalHeight / oldH) * 0.7;
         const bx = nearestCopy(before.world.x, rig.goalTarget.x);
         rig.goalTarget.x += (bx - rig.goalTarget.x) * k;
         rig.goalTarget.y += (before.world.z - rig.goalTarget.y) * k;
       }
       rig.clampGoal();
+      renderer!.invalidate();
     },
     { passive: false },
   );
   window.addEventListener('keydown', (e) => {
-    if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     keys.add(e.key.toLowerCase());
     if (store.ui.screen !== 'game') return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      togglePause();
+    }
+    if (e.key === '+' || e.key === '=') setSpeed(Math.max(1, store.ui.clock.speed + 1));
+    if (e.key === '-' || e.key === '_') setSpeed(Math.max(1, store.ui.clock.speed - 1));
     if (e.key === 'Escape') {
-      if (store.ui.roads.build) setRoadBuild(null);
-      else if (store.ui.panel) {
+      if (store.ui.roads.build) {
+        if (store.ui.roads.draw) clearDraw();
+        else setRoadBuild(null);
+      } else if (store.ui.panel) {
         if (store.ui.panel === 'roads') toggleRoads(false);
         else store.set({ panel: null });
       } else selectProvince(0);
     }
-    if (e.key === 'Enter') doEndTurn();
+    if (e.key === 'Enter' && store.ui.roads.build && (store.ui.roads.quote && !store.ui.roads.quote.error)) buildRoad();
+    if (e.key === 'Backspace' && store.ui.roads.draw) undoDrawPoint();
     const modes: MapMode[] = ['political', 'diplomatic', 'industry', 'terrain', 'government', 'resources'];
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= modes.length) setMapMode(modes[n - 1]);
-    if (e.key.toLowerCase() === 'r') toggleRoads();
-    if (e.key.toLowerCase() === 'c' && store.v?.player) focusProvince(capitalOf(store.v.player), 30);
+    if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey) toggleRoads();
+    if (e.key.toLowerCase() === 'c' && store.v?.player) focusProvince(capitalOf(store.v.player), 24);
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   window.addEventListener('blur', () => keys.clear());
@@ -684,10 +1022,9 @@ function bindInput(canvas: HTMLCanvasElement) {
     if (keys.has('s') || keys.has('arrowdown')) dz += sp;
     if (keys.has('a') || keys.has('arrowleft')) dx -= sp;
     if (keys.has('d') || keys.has('arrowright')) dx += sp;
-    // screen-edge scrolling in the game
-    // (only while the pointer is really on the map and has moved lately, so a stale position never scrolls away)
+    // screen-edge scrolling (only while the pointer is really on the map and has moved lately)
     if (store.ui.screen === 'game' && mouse.inside && !down && document.hasFocus() && performance.now() - mouse.t < 8000) {
-      const edge = 6;
+      const edge = 5;
       if (mouse.x <= edge) dx -= sp;
       if (mouse.x >= window.innerWidth - edge) dx += sp;
       if (mouse.y <= edge) dz -= sp;
@@ -699,44 +1036,59 @@ function bindInput(canvas: HTMLCanvasElement) {
       rig.goalTarget.x += dx;
       rig.goalTarget.y += dz;
       rig.clampGoal();
+      renderer!.invalidate();
     }
   });
 }
 
-function updateHoverPreview(x: number, y: number) {
+let hoverSeq = 0;
+async function updateHoverPreview(x: number, y: number) {
   const v = store.v;
   const id = store.ui.hoverProv;
+  const seq = ++hoverSeq;
   store.ui.hoverPreview = null;
   if (!v || store.ui.screen !== 'game' || !id) return;
-  if (store.ui.roads.build && store.ui.roads.from && id !== store.ui.roads.from) {
-    const b = store.ui.roads.build;
-    const q = call<RouteQuote>('roadQuote', { from: store.ui.roads.from, to: id, level: b.level, rail: b.kind === 'rail' });
-    store.ui.hoverPreview = {
-      x, y,
-      html: q.error
-        ? `<b>${provName(id)}</b><div class="note bad">${q.error}</div>`
-        : `<b>To ${provName(id)}</b><div>${Math.round(q.km).toLocaleString('en')} km · ${money(q.cost)} · ${q.months} months</div><div class="hint">Click to plan the route</div>`,
-    };
+  const r = store.ui.roads;
+  if (r.build && r.mode === 'route' && r.from && id !== r.from) {
+    const q = await call<RouteQuote>('roadQuote', { from: r.from, to: id, level: r.build.level, rail: r.build.kind === 'rail' });
+    if (seq !== hoverSeq) return;
+    store.set({
+      hoverPreview: {
+        x, y,
+        html: q.error
+          ? `<b>${provName(id)}</b><div class="note bad">${q.error}</div>`
+          : `<b>To ${provName(id)}</b><div>${Math.round(q.km).toLocaleString('en')} km · ${money(q.cost)} · ${q.months} months</div><div class="hint">Click to plan the route</div>`,
+      },
+    });
     return;
   }
-  const r = currentReach();
-  if (!r) return;
-  if (!r.attack.includes(id)) {
-    const m = r.move.find((mv) => mv[0] === id);
+  if (r.build) return;
+  const rr = reach;
+  if (!rr) return;
+  if (!rr.attack.includes(id)) {
+    const m = rr.move.find((mv) => mv[0] === id);
     if (!m) return;
-    const how = m[3] === 'r' ? 'by rail' : m[3] === 'o' ? 'across country (war zone)' : m[3] === 'f' ? 'by ferry' : 'by road';
-    store.ui.hoverPreview = { x, y, html: `<b>${provName(id)}</b><div>${Math.ceil(m[1])} days ${how}${m[2] ? '' : ' (beyond this turn)'}</div><div class="hint">Right-click to march</div>` };
+    const how = m[3] === 'r' ? 'by rail' : m[3] === 'o' ? 'across country (assault)' : m[3] === 'f' ? 'by ferry' : 'by road';
+    store.set({ hoverPreview: { x, y, html: `<b>${provName(id)}</b><div>${Math.max(1, Math.ceil(m[1]))} days ${how}</div><div class="hint">Right-click to march</div>` } });
     return;
   }
   const sel = myReady();
-  const pv = call<{ atk: number; def: number; ratio: number; notes: string[] } | null>('preview', { units: sel.map((u) => u.id), target: id });
-  if (!pv) return;
+  const pv = await call<{ atk: number; def: number; ratio: number; notes: string[] } | null>('preview', { units: sel.map((u) => u.id), target: id });
+  if (seq !== hoverSeq || !pv) return;
   const odds = pv.ratio > 1.5 ? 'Overwhelming' : pv.ratio > 1.15 ? 'Favourable' : pv.ratio > 0.9 ? 'Even' : pv.ratio > 0.6 ? 'Unfavourable' : 'Hopeless';
   const cls = pv.ratio > 1.15 ? 'good' : pv.ratio > 0.9 ? 'even' : 'bad';
-  store.ui.hoverPreview = {
-    x, y,
-    html: `<b>Attack ${provName(id)}</b><div class="odds ${cls}">${odds} (${pv.ratio.toFixed(2)}×)</div><div>Our attack ${pv.atk.toFixed(1)} vs defence ${pv.def.toFixed(1)}</div>${pv.notes.map((n) => `<div class="note">${n}</div>`).join('')}<div class="hint">Right-click to attack</div>`,
-  };
+  store.set({
+    hoverPreview: {
+      x, y,
+      html: `<b>Attack ${provName(id)}</b><div class="odds ${cls}">${odds} (${pv.ratio.toFixed(2)}×)</div><div>Our attack ${pv.atk.toFixed(1)} vs defence ${pv.def.toFixed(1)}</div>${pv.notes.map((n) => `<div class="note">${n}</div>`).join('')}<div class="hint">Right-click to attack — the battle is fought day by day</div>`,
+    },
+  });
 }
 
+/** Where a province's seat lies in map pixels (for panels that want to focus it). */
+export function seatWorld(id: number) {
+  return provWorld(id);
+}
+
+export { worldToPx };
 export type { MapData };

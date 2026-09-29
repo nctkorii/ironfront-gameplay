@@ -5,12 +5,72 @@ using IronFront.Core.Util;
 
 namespace IronFront.Core.Sim
 {
-    /// <summary>The turn loop: the player acts, then End Turn runs the AI, the months and the upkeep.</summary>
+    /// <summary>
+    /// The clock. The world advances a day at a time: armies march, sail and fight daily and divisions assemble in days,
+    /// while the economy, politics, diplomacy and events run on the first of each month, as they always have.
+    /// </summary>
     public static class Turns
     {
+        /// <summary>The year the historical campaign's standings are announced; play carries on afterwards.</summary>
         public const int EndYear = 1946;
 
-        public static int MonthsPerTurnFor(GameState g) => Q.IsAtWar(g, g.Player) || g.GetFlag("world_war") > 0 ? 1 : 3;
+        public static int MonthsPerTurnFor(GameState g) => 1;
+
+        static int TagSeed(string tag) => tag.Length >= 3 ? (tag[0] * 31 + tag[1]) * 31 + tag[2] : tag.GetHashCode() & 0xffff;
+
+        /// <summary>Milliseconds spent in each phase of the day (tools only; null = off).</summary>
+        public static Dictionary<string, double> Profile;
+
+        static void Time(string phase, Action f)
+        {
+            if (Profile == null) { f(); return; }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            f();
+            Profile.TryGetValue(phase, out var t);
+            Profile[phase] = t + sw.Elapsed.TotalMilliseconds;
+        }
+
+        /// <summary>Advance the world by one day.</summary>
+        public static void AdvanceDay(GameState g)
+        {
+            if (g.IsOver) return;
+            g.LastBattles.Clear();
+            // computer generals review their orders every third day at war and once a month in peace (staggered by nation)
+            Time("ai", () =>
+            {
+                foreach (var n in Q.Alive(g).ToList())
+                {
+                    if (n.Tag == g.Player || !n.Alive) continue;
+                    int every = Q.IsAtWar(g, n.Tag) ? 3 : 30;
+                    if ((g.Day + TagSeed(n.Tag)) % every == 0) AI.Military(g, n);
+                }
+            });
+            Time("march", () => Military.MarchDay(g));
+            Time("sail", () => Military.SailDay(g));
+            Time("battle", () => Military.FightBattles(g));
+            Time("upkeep", () => Military.UpkeepDay(g));
+            Time("production", () => Economy.ProductionDay(g));
+            g.Day++;
+            var d = g.Date;
+            if (d.Day >= GameDate.DaysIn(d.Y, d.M)) Time("month", () => NewMonth(g));
+            else g.Date = new GameDate(d.Y, d.M, d.Day + 1);
+            if (g.LastBattles.Count > 0) Cache.TouchUnits(g);
+        }
+
+        /// <summary>The first of the month: the AI's strategy, then the month's economy, politics and events.</summary>
+        static void NewMonth(GameState g)
+        {
+            AiPhase(g);
+            MonthTick(g);
+            Diplomacy.CheckCapitulations(g);
+            Diplomacy.CheckDeaths(g);
+            Military.EvictUnits(g);
+            g.Turn++;
+            Cache.TouchMods(g);
+            Cache.TouchUnits(g);
+            if (g.Now % 3 == 0) Roads.ComputeFlows(g);
+            CheckGameEnd(g);
+        }
 
         public static void MonthTick(GameState g)
         {
@@ -31,10 +91,13 @@ namespace IronFront.Core.Sim
             Diplomacy.CheckCapitulations(g);
             Diplomacy.CheckDeaths(g);
             Roads.CheckHistoricalLines(g);
+            Trade.Monthly(g);
+            Leaders.Monthly(g);
             if (g.Date.M == 12 || g.Date.M == 6) Diplomacy.RelationsDrift(g);
             var d = g.Date;
             d.M++;
             if (d.M > 12) { d.M = 1; d.Y++; }
+            d.D = 1;
             g.Date = d;
         }
 
@@ -72,27 +135,17 @@ namespace IronFront.Core.Sim
             foreach (var t in tags) AI.Turn(g, t);
         }
 
-        /// <summary>Resolves the rest of the turn after the player pressed End Turn.</summary>
+        /// <summary>Run the clock to the first of next month (the tools' simulation loop).</summary>
         public static void EndTurn(GameState g)
         {
-            if (g.IsOver) return;
-            g.LastBattles.Clear();
-            AiPhase(g);
-            Military.ProcessTransports(g);
-            int months = g.MonthsPerTurn;
-            for (int m = 0; m < months; m++) MonthTick(g);
-            Military.TurnUnitUpkeep(g, months);
-            Diplomacy.CheckCapitulations(g);
-            Diplomacy.CheckDeaths(g);
-            Military.EvictUnits(g);
-            g.Turn++;
-            g.MonthsPerTurn = MonthsPerTurnFor(g);
-            Military.ResetDays(g);
-            Military.ContinuePaths(g, g.Player);
-            Cache.TouchMods(g);
-            Cache.TouchUnits(g);
-            if (g.Now % 3 == 0) Roads.ComputeFlows(g);
-            CheckGameEnd(g);
+            int month = g.Now, guard = 0;
+            var battles = new List<BattleReport>();
+            while (g.Now == month && !g.IsOver && guard++ < 40)
+            {
+                AdvanceDay(g);
+                battles.AddRange(g.LastBattles);
+            }
+            g.LastBattles = battles;
         }
 
         /// <summary>Resolve a pending decision (event choice, peace offer, call to arms, notice).</summary>
@@ -112,6 +165,12 @@ namespace IronFront.Core.Sim
                     if (war != null && option == 0) Diplomacy.EndWar(g, war, p.Terms ?? new PeaceTerms(), p.Terms == null || p.Terms.IsWhite ? "white" : "peace");
                     break;
                 }
+                case PendingKind.TradeOffer:
+                    Trade.AnswerOffer(g, p.Ref, option == 0);
+                    break;
+                case PendingKind.Election:
+                    Leaders.ResolveElectionNotice(g, p, option);
+                    break;
                 case PendingKind.CallToArms:
                 {
                     var war = g.Wars.FirstOrDefault(w => w.Id == p.WarId);
@@ -140,13 +199,13 @@ namespace IronFront.Core.Sim
                 g.GameOverVictory = false;
                 return;
             }
-            if (g.Date.Y >= EndYear)
+            // no forced end: the standings of 1946 are announced and the world carries on
+            if (g.Date.Y >= EndYear && g.GetFlag("standings_1946") == 0)
             {
+                g.Flags["standings_1946"] = 1;
                 var ranking = Q.Alive(g).OrderByDescending(n => Score(g, n.Tag)).ToList();
                 int rank = ranking.FindIndex(n => n.Tag == g.Player) + 1;
-                g.GameOverReason = p == null ? "The age of total war is over." : $"The age of total war is over. {p.Name} finishes #{rank} among the powers of the world.";
-                g.GameOverVictory = rank <= 3;
-                GameLog.Add(g, "The campaign has ended.", LogKind.Info);
+                if (p != null) GameLog.Add(g, $"The age of total war is over. {p.Name} stands #{rank} among the powers of the world — history goes on.", LogKind.Info, 0, p.Tag);
             }
         }
     }

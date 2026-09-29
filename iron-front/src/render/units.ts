@@ -1,39 +1,77 @@
-// Armies on the map, built from the baked procedural models: close up every division is a block of soldiers in their
-// nation's uniform of the year (or its guns, tanks and lorries); from further out an army is one larger-than-life
-// figure with its national flag, growing with the camera height so it always stands out; a counter hangs above each.
+// Armies on the map. Every division moves along the actual roads and railways between the engine's daily updates
+// (smoothly, never hopping from province to province), by train on the railways, by lorry on the roads, on foot or on
+// horseback, and by troopship at sea. Each stack is one period figure (its heaviest arm) that grows as the camera rises,
+// dug-in stacks sit in trench works, battles flash and smoke, and a counter carries the division's designation, a NATO
+// symbol for its arm, its strength and what it is doing. Counters that crowd together when zoomed out merge into one.
 import * as THREE from 'three';
-import type { Tag, UnitView, View } from '../types';
+import type { BattleView, Tag, UnitView, View } from '../types';
 import type { MapRenderer } from './MapRenderer';
 import type { MapData } from '../map/world';
-import { nearestCopy, pxToWorld } from '../map/world';
+import { MAP_W, nearestCopy, pxToWorld } from '../map/world';
 import { groundAt } from './ground';
 import { geometry } from './models';
 import { flagCanvas } from '../ui/flags';
+import { along, route, seat, seaRoute, type Route } from './routes';
+import { natoSvg } from '../ui/nato';
+import { procGeometry } from './vehicles';
 
-/** The short code on each counter. */
-export const TYPE_CODE: Record<string, string> = { inf: 'INF', cav: 'CAV', art: 'ART', tank: 'ARM', mot: 'MOT', ship: 'SEA' };
+export const TYPE_CODE: Record<string, string> = { inf: 'INF', cav: 'CAV', art: 'ART', tank: 'ARM', mot: 'MOT' };
 
 type Kind = 'inf' | 'cav' | 'art' | 'tank' | 'mot';
+
+type Seg =
+  | { kind: 'route'; r: Route; t0: number; t1: number; len: number }
+  | { kind: 'line'; x0: number; y0: number; x1: number; y1: number; len: number };
+
+interface Anim {
+  id: number;
+  segs: Seg[];
+  len: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  /** Last engine state, to chain the next day's movement onto. */
+  prov: number;
+  next: number;
+  prog: number;
+  tFrom: number;
+  tTo: number;
+  seen: boolean;
+}
 
 interface Stack {
   key: string;
   owner: Tag;
   prov: number;
-  units: number[];
-  kinds: Kind[];
+  units: UnitView[];
+  lead: number;
   dominant: Kind;
+  moving: boolean;
+  mode: string;
   transit: boolean;
-  target: THREE.Vector3;
-  pos: THREE.Vector3;
-  yaw: number;
+  entrenched: number;
+  battle: number;
+  stance: string;
+  slot: number;
+  slots: number;
   badge: HTMLDivElement;
+  html: string;
   selected: boolean;
-  radius: number;
+  /** screen position this frame (for decluttering) */
+  sx: number;
+  sy: number;
+  shown: boolean;
+  wx: number;
+  wz: number;
+  merged: string[];
 }
 
 export interface UnitLayerCallbacks {
   onStackClick: (units: number[], owner: Tag, prov: number, ev: MouseEvent) => void;
   onStackContext: (prov: number, ev: MouseEvent) => void;
+  onBattleClick: (battle: BattleView) => void;
+  onClusterClick: (x: number, z: number) => void;
 }
 
 /** Instanced drawing of many models: one InstancedMesh per model key, refilled each frame. */
@@ -50,16 +88,14 @@ class Pool {
     let mesh = this.meshes.get(key);
     const n = this.counts.get(key) ?? 0;
     if (!mesh || n >= mesh.instanceMatrix.count) {
-      const geo = geometry(key);
+      const geo = key.startsWith('proc:') ? procGeometry(key) : geometry(key);
       if (!geo) return;
-      const cap = Math.max(64, (mesh?.instanceMatrix.count ?? 32) * 2);
+      const cap = Math.max(32, (mesh?.instanceMatrix.count ?? 16) * 2);
       const next = new THREE.InstancedMesh(geo, this.material, cap);
-      next.castShadow = true;
-      next.receiveShadow = true;
       next.frustumCulled = false;
       if (mesh) {
+        const t = new THREE.Matrix4();
         for (let i = 0; i < n; i++) {
-          const t = new THREE.Matrix4();
           mesh.getMatrixAt(i, t);
           next.setMatrixAt(i, t);
         }
@@ -79,239 +115,393 @@ class Pool {
       const n = this.counts.get(k) ?? 0;
       mesh.count = n;
       mesh.visible = n > 0;
-      mesh.instanceMatrix.needsUpdate = true;
+      if (n > 0) mesh.instanceMatrix.needsUpdate = true;
     }
   }
 }
+
+const flagUrls = new Map<string, string>();
+function flagUrl(tag: Tag, spec: string) {
+  let u = flagUrls.get(tag);
+  if (!u) flagUrls.set(tag, (u = flagCanvas(spec, 30, 20).toDataURL()));
+  return u;
+}
+
+const STANCE_ICON: Record<string, string> = {
+  March: '<svg viewBox="0 0 12 12"><path d="M2 3l4 3-4 3M6 3l4 3-4 3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  Entrench: '<svg viewBox="0 0 12 12"><path d="M1 8h10M2 8c1-3 7-3 8 0" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 6l-1-4M8 6l1-4" stroke="currentColor" stroke-width="1"/></svg>',
+  Battle: '<svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8"/></svg>',
+  Rail: '<svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3 10l1.5-2M9 10l-1.5-2" stroke="currentColor" stroke-width="1.2"/></svg>',
+  Sea: '<svg viewBox="0 0 12 12"><path d="M6 1v8M3 4h6M2 7c1 3 7 3 8 0" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
+};
 
 export class UnitLayer {
   group = new THREE.Group();
   private material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.05 });
   private pool: Pool;
+  private anims = new Map<number, Anim>();
   private stacks = new Map<string, Stack>();
-  private unitPos = new Map<number, THREE.Vector3>();
   private models: Record<Tag, string[]> = {};
-  private flagGeo = new THREE.PlaneGeometry(1.5, 1.0).translate(0.75, 0, 0);
-  private poleGeo = new THREE.CylinderGeometry(0.035, 0.035, 3.6, 5).translate(0, 1.8, 0);
-  private poleMat = new THREE.MeshStandardMaterial({ color: '#3a2c20', roughness: 0.8 });
-  private flagMats = new Map<string, THREE.MeshStandardMaterial>();
-  private flags = new Map<string, THREE.Group>();
   private ringGeo = new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2);
   private ringMat = new THREE.MeshBasicMaterial({ color: '#ffd76a', transparent: true, opacity: 0.85, depthWrite: false });
   private rings: THREE.Mesh[] = [];
+  private shadowGeo = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+  private shadowMat = new THREE.MeshBasicMaterial({ color: '#000', transparent: true, opacity: 0.18, depthWrite: false });
+  private shadows: THREE.InstancedMesh;
   private effects: { sprite: THREE.Sprite; life: number; max: number; grow: number; rise: number }[] = [];
   private flashTex = radial(['rgba(255,240,180,1)', 'rgba(255,150,40,0.8)', 'rgba(255,80,0,0)']);
-  private smokeTex = radial(['rgba(90,85,80,0.8)', 'rgba(90,85,80,0.4)', 'rgba(90,85,80,0)']);
-  private scale = 0.05;
-  standard = false;
+  private smokeTex = radial(['rgba(90,85,80,0.75)', 'rgba(90,85,80,0.35)', 'rgba(90,85,80,0)']);
+  private battles: BattleView[] = [];
+  private battleEls = new Map<number, HTMLDivElement>();
+  private nextFlash = 0;
+  private view: View | null = null;
+  /** figure height in world units this frame */
+  figure = 0.1;
 
-  constructor(private r: MapRenderer, private map: MapData, private overlay: HTMLDivElement, private cb: UnitLayerCallbacks) {
+  constructor(private r: MapRenderer, _map: MapData, private overlay: HTMLDivElement, private cb: UnitLayerCallbacks) {
     r.scene.add(this.group);
     // period uniforms are dark (Prussian blue, field grey, khaki): a soft fill and a warm rim keep the figures
-    // readable against the ground at campaign distance, like the unit shaders of Total War
+    // readable against the ground at campaign distance
     this.material.onBeforeCompile = (s) => {
       s.fragmentShader = s.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
   float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
-  totalEmissiveRadiance += diffuseColor.rgb * 0.18 + vec3(1.0, 0.9, 0.72) * rim * 0.16;`,
+  totalEmissiveRadiance += diffuseColor.rgb * 0.2 + vec3(1.0, 0.9, 0.72) * rim * 0.18;`,
       );
     };
     this.pool = new Pool(this.group, this.material);
+    this.shadows = new THREE.InstancedMesh(this.shadowGeo, this.shadowMat, 512);
+    this.shadows.frustumCulled = false;
+    this.shadows.renderOrder = 4;
+    this.group.add(this.shadows);
   }
 
-  private flagMat(owner: Tag, spec: string) {
-    let m = this.flagMats.get(owner);
-    if (!m) {
-      const tex = new THREE.CanvasTexture(flagCanvas(spec, 96, 64));
-      tex.colorSpace = THREE.SRGBColorSpace;
-      this.flagMats.set(owner, (m = new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.9 })));
-    }
-    return m;
-  }
+  // ---- engine updates ------------------------------------------------------------------------------
 
-  private posOf(id: number) {
-    const p = this.map.provinces[id]!;
-    return { x: p.poleX, y: p.poleY };
-  }
+  /** Take a day's positions and plan the movement to them over `ms` milliseconds. */
+  sync(v: View, units: UnitView[], selected: Set<number>, ms: number) {
+    this.view = v;
+    this.models = (v as any).models ?? this.models;
+    const now = performance.now();
+    for (const a of this.anims.values()) a.seen = false;
+    for (const u of units) this.plan(u, now, ms);
+    for (const [id, a] of this.anims) if (!a.seen) this.anims.delete(id);
 
-  sync(v: View, selected: Set<number>) {
-    this.models = (v as any).models ?? {};
-    const groups = new Map<string, { owner: Tag; prov: number; units: UnitView[]; transit: UnitView['transit'] }>();
-    for (const u of v.units) {
-      const key = u.transit ? `t|${u.owner}|${u.transit.from}|${u.transit.to}` : `${u.prov}|${u.owner}`;
-      let e = groups.get(key);
-      if (!e) groups.set(key, (e = { owner: u.owner, prov: u.transit ? u.transit.to : u.prov, units: [], transit: u.transit }));
-      e.units.push(u);
+    // stacks: divisions of one owner standing together, marching together on the same stretch, or sailing together
+    const groups = new Map<string, UnitView[]>();
+    for (const u of units) {
+      const state = u.transit ? `T${u.transit.from}-${u.transit.to}-${Math.round((u.transit.done / Math.max(1, u.transit.km)) * 6)}`
+        : u.next > 0 ? `M${u.prov}-${u.next}-${Math.round(u.prog * 8)}-${u.battle}` : `S${u.prov}`;
+      const key = `${u.owner}|${state}`;
+      let l = groups.get(key);
+      if (!l) groups.set(key, (l = []));
+      l.push(u);
     }
-    const perProv = new Map<number, string[]>();
-    for (const [key, e] of groups) {
-      if (e.transit) continue;
-      let l = perProv.get(e.prov);
-      if (!l) perProv.set(e.prov, (l = []));
-      l.push(key);
+    // standing stacks of several owners in one province sit side by side
+    const slots = new Map<number, string[]>();
+    for (const [key, l] of groups) {
+      if (l[0].transit || l[0].next > 0) continue;
+      let s = slots.get(l[0].prov);
+      if (!s) slots.set(l[0].prov, (s = []));
+      s.push(key);
     }
-    for (const l of perProv.values()) l.sort();
-
-    for (const [key, e] of groups) {
-      let tx: number, tz: number;
-      if (e.transit) {
-        const a = this.posOf(e.transit.from), b = this.posOf(e.transit.to);
-        const f = THREE.MathUtils.clamp(1 - (e.transit.turns - 0.5) / e.transit.total, 0.15, 0.85);
-        let bx = b.x;
-        if (Math.abs(bx - a.x) > this.map.width / 2) bx += bx < a.x ? this.map.width : -this.map.width;
-        [tx, tz] = pxToWorld(a.x + (bx - a.x) * f, a.y + (b.y - a.y) * f);
-      } else {
-        const p = this.posOf(e.prov);
-        [tx, tz] = pxToWorld(p.x, p.y);
-        const list = perProv.get(e.prov)!;
-        const k = list.indexOf(key);
-        if (list.length > 1) tx += (k - (list.length - 1) / 2) * 0.55;
-      }
-      const target = new THREE.Vector3(tx, 0, tz);
-      const kinds = e.units.map((u) => (u.type as Kind) ?? 'inf');
-      const weight: Record<string, number> = {};
-      for (const k of kinds) weight[k] = (weight[k] ?? 0) + (k === 'tank' ? 2 : k === 'art' ? 1.2 : 1);
-      const dominant = (Object.keys(weight).sort((a, b) => weight[b] - weight[a])[0] ?? 'inf') as Kind;
-      let s = this.stacks.get(key);
-      if (!s) {
-        const known = e.units.map((u) => this.unitPos.get(u.id)).filter(Boolean) as THREE.Vector3[];
-        const start = known.length ? known.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / known.length) : target.clone();
+    for (const s of slots.values()) s.sort();
+    for (const [key, l] of groups) {
+      let st = this.stacks.get(key);
+      if (!st) {
         const badge = document.createElement('div');
-        badge.className = 'unit-badge';
-        badge.addEventListener('mousedown', (ev) => ev.stopPropagation());
+        badge.className = 'counter';
+        badge.addEventListener('pointerdown', (ev) => ev.stopPropagation());
         badge.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const st = this.stacks.get(key);
-          if (st) this.cb.onStackClick(st.units, st.owner, st.prov, ev);
+          const s = this.stacks.get(key);
+          if (!s) return;
+          if (s.merged.length) {
+            const [x, z] = [s.wx, s.wz];
+            this.cb.onClusterClick(x, z);
+            return;
+          }
+          this.cb.onStackClick(s.units.map((u) => u.id), s.owner, s.prov, ev);
         });
         badge.addEventListener('contextmenu', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const st = this.stacks.get(key);
-          if (st && !st.transit) this.cb.onStackContext(st.prov, ev);
+          const s = this.stacks.get(key);
+          if (s && !s.transit) this.cb.onStackContext(s.prov, ev);
         });
         this.overlay.appendChild(badge);
-        s = { key, owner: e.owner, prov: e.prov, units: [], kinds, dominant, transit: !!e.transit, target, pos: start, yaw: 0, badge, selected: false, radius: 0.3 };
-        this.stacks.set(key, s);
+        st = {
+          key, owner: l[0].owner, prov: l[0].prov, units: l, lead: l[0].id, dominant: 'inf', moving: false, mode: '', transit: false, entrenched: 0, battle: 0,
+          stance: 'Idle', slot: 0, slots: 1, badge, html: '', selected: false, sx: 0, sy: 0, shown: false, wx: 0, wz: 0, merged: [],
+        };
+        this.stacks.set(key, st);
       }
-      s.units = e.units.map((u) => u.id);
-      s.kinds = kinds;
-      s.dominant = dominant;
-      s.target = target;
-      s.prov = e.prov;
-      s.selected = e.units.some((u) => selected.has(u.id));
-      // face where the army marches, else towards the viewer (south)
-      const marching = e.units.find((u) => u.path.length);
-      if (marching && !e.transit) {
-        const here = this.posOf(marching.prov), next = this.posOf(marching.path[0]);
-        let dx = next.x - here.x;
-        if (Math.abs(dx) > this.map.width / 2) dx -= Math.sign(dx) * this.map.width;
-        s.yaw = Math.atan2(dx, next.y - here.y);
-      } else s.yaw = 0;
-      const n = v.nations[e.owner];
-      const avg = e.units.reduce((a, u) => a + u.str, 0) / e.units.length;
-      const mine = e.owner === v.player;
-      const spent = mine && e.units.every((u) => u.days <= 0.5);
-      s.badge.className = `unit-badge${s.selected ? ' selected' : ''}${mine ? ' mine' : ''}${spent ? ' spent' : ''}${e.units.some((u) => u.oos) ? ' oos' : ''}${marching && mine ? ' marching' : ''}`;
-      s.badge.style.setProperty('--nation', n?.color ?? '#888');
-      s.badge.innerHTML = `<span class="ub-type">${e.transit ? 'SEA' : TYPE_CODE[dominant] ?? 'INF'}</span><span class="ub-count">${e.units.length}</span><span class="ub-bar"><i style="width:${Math.round(avg)}%;background:${avg > 66 ? '#8fcf6b' : avg > 33 ? '#e6c14a' : '#e0553b'}"></i></span>`;
-      s.badge.title = `${n?.name ?? e.owner}: ${e.units.length} division${e.units.length > 1 ? 's' : ''}, ${Math.round(avg)}% strength${e.transit ? ' (at sea)' : ''}`;
-      if (!this.flags.has(key)) {
-        const fg = new THREE.Group();
-        const pole = new THREE.Mesh(this.poleGeo, this.poleMat);
-        pole.castShadow = true;
-        const cloth = new THREE.Mesh(this.flagGeo, this.flagMat(e.owner, n?.flag ?? ''));
-        cloth.position.y = 3.05;
-        cloth.castShadow = true;
-        fg.add(pole, cloth);
-        this.group.add(fg);
-        this.flags.set(key, fg);
-      }
+      const weight: Record<string, number> = {};
+      for (const u of l) weight[u.type] = (weight[u.type] ?? 0) + (u.type === 'tank' ? 2 : u.type === 'art' ? 1.2 : 1);
+      st.units = l;
+      st.lead = l[0].id;
+      st.prov = l[0].prov;
+      st.dominant = (Object.keys(weight).sort((a, b) => weight[b] - weight[a])[0] ?? 'inf') as Kind;
+      st.transit = !!l[0].transit;
+      st.moving = !st.transit && l[0].next > 0;
+      st.mode = l[0].mode;
+      st.battle = l.find((u) => u.battle)?.battle ?? 0;
+      st.entrenched = Math.max(...l.map((u) => (u.stance === 'Entrench' && !st!.moving ? Math.max(1, u.ent) : 0)));
+      st.stance = st.battle ? 'Battle' : st.transit ? 'Sea' : st.moving && st.mode === 'r' ? 'Rail' : l.some((u) => u.stance === 'Entrench') ? 'Entrench' : st.moving ? 'March' : 'Idle';
+      st.selected = l.some((u) => selected.has(u.id));
+      const sl = slots.get(st.prov);
+      st.slot = sl && !st.moving && !st.transit ? sl.indexOf(key) : 0;
+      st.slots = sl && !st.moving && !st.transit ? sl.length : 1;
+      this.drawCounter(st, v);
     }
     for (const [key, s] of this.stacks) {
       if (groups.has(key)) continue;
       s.badge.remove();
       this.stacks.delete(key);
-      const fg = this.flags.get(key);
-      if (fg) this.group.remove(fg);
-      this.flags.delete(key);
     }
-    for (const s of this.stacks.values()) for (const id of s.units) this.unitPos.set(id, s.pos);
+  }
+
+  /** Chain a division's movement since the last update onto the roads it took. */
+  private plan(u: UnitView, now: number, ms: number) {
+    let a = this.anims.get(u.id);
+    const target = this.targetOf(u);
+    if (!a) {
+      a = { id: u.id, segs: [], len: 0, x: target.x, y: target.y, dx: target.dx, dy: target.dy, prov: u.prov, next: u.next, prog: u.prog, tFrom: now, tTo: now, seen: true };
+      this.anims.set(u.id, a);
+      return;
+    }
+    a.seen = true;
+    const segs: Seg[] = [];
+    const road = (from: number, to: number, t0: number, t1: number) => {
+      const r = route(from, to);
+      if (t1 > t0 + 1e-4) segs.push({ kind: 'route', r, t0, t1, len: (t1 - t0) * r.len });
+    };
+    if (u.transit) {
+      const r = seaRoute(u.transit.from, u.transit.to);
+      const f1 = u.transit.km > 0 ? u.transit.done / u.transit.km : 0;
+      const f0 = a.next === -2 && a.prov === u.transit.from ? a.prog : 0;
+      if (a.next === -2 && a.prov === u.transit.from && f1 > f0) segs.push({ kind: 'route', r, t0: f0, t1: f1, len: (f1 - f0) * r.len });
+      a.prov = u.transit.from;
+      a.next = -2;
+      a.prog = f1;
+    } else if (u.next > 0) {
+      if (a.prov === u.prov && a.next === u.next) road(u.prov, u.next, a.prog, u.prog);
+      else if (a.next === u.prov && a.next > 0) {
+        road(a.prov, a.next, a.prog, 1);
+        road(u.prov, u.next, 0, u.prog);
+      } else if (a.prov === u.prov && a.next <= 0) road(u.prov, u.next, 0, u.prog);
+      a.prov = u.prov;
+      a.next = u.next;
+      a.prog = u.prog;
+    } else {
+      if (a.next === u.prov && a.next > 0) road(a.prov, a.next, a.prog, 1);
+      else if (a.next === -2 && a.prov !== u.prov) {
+        // landed from the sea
+        const r = seaRoute(a.prov, u.prov);
+        if (a.prog < 1) segs.push({ kind: 'route', r, t0: a.prog, t1: 1, len: (1 - a.prog) * r.len });
+      }
+      a.prov = u.prov;
+      a.next = -1;
+      a.prog = 0;
+    }
+    if (!segs.length) {
+      // anything else (a retreat, a redirected march): go straight to the new place
+      const dist = Math.hypot(target.x - a.x, target.y - a.y);
+      if (dist > 0.01) segs.push({ kind: 'line', x0: a.x, y0: a.y, x1: target.x, y1: target.y, len: dist });
+    } else {
+      // start from wherever the division is drawn now
+      const first = this.segPoint(segs[0], 0);
+      if (Math.hypot(first.x - a.x, first.y - a.y) > 2) segs.unshift({ kind: 'line', x0: a.x, y0: a.y, x1: first.x, y1: first.y, len: Math.hypot(first.x - a.x, first.y - a.y) });
+    }
+    a.segs = segs;
+    a.len = segs.reduce((s, g) => s + g.len, 0);
+    a.tFrom = now;
+    a.tTo = now + Math.max(120, ms);
+  }
+
+  private targetOf(u: UnitView) {
+    if (u.transit) {
+      const r = seaRoute(u.transit.from, u.transit.to);
+      return along(r, u.transit.km > 0 ? u.transit.done / u.transit.km : 0);
+    }
+    if (u.next > 0) return along(route(u.prov, u.next), u.prog);
+    const [x, y] = seat(u.prov);
+    return { x, y, dx: 0, dy: 1 };
+  }
+
+  private segPoint(s: Seg, f: number) {
+    if (s.kind === 'route') return along(s.r, s.t0 + (s.t1 - s.t0) * f);
+    const dx = s.x1 - s.x0, dy = s.y1 - s.y0, l = Math.hypot(dx, dy) || 1;
+    return { x: s.x0 + dx * f, y: s.y0 + dy * f, dx: dx / l, dy: dy / l };
+  }
+
+  private advance(a: Anim, now: number) {
+    if (!a.segs.length) return;
+    const t = a.tTo > a.tFrom ? Math.min(1, (now - a.tFrom) / (a.tTo - a.tFrom)) : 1;
+    let d = t * a.len;
+    for (const s of a.segs) {
+      if (d <= s.len || s === a.segs[a.segs.length - 1]) {
+        const p = this.segPoint(s, s.len > 0 ? Math.min(1, d / s.len) : 1);
+        a.x = p.x;
+        a.y = p.y;
+        if (p.dx || p.dy) { a.dx = p.dx; a.dy = p.dy; }
+        break;
+      }
+      d -= s.len;
+    }
+    if (t >= 1) a.segs = [];
+  }
+
+  /** Are divisions still walking to where the last update put them? */
+  animating() {
+    for (const a of this.anims.values()) if (a.segs.length) return true;
+    return this.effects.length > 0 || this.battles.length > 0;
+  }
+
+  setBattles(b: BattleView[]) {
+    this.battles = b;
+    const keep = new Set(b.map((x) => x.id));
+    for (const [id, el] of this.battleEls) if (!keep.has(id)) { el.remove(); this.battleEls.delete(id); }
+    for (const bt of b) {
+      let el = this.battleEls.get(bt.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'battle-marker';
+        el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const cur = this.battles.find((x) => x.id === bt.id);
+          if (cur) this.cb.onBattleClick(cur);
+        });
+        this.overlay.appendChild(el);
+        this.battleEls.set(bt.id, el);
+      }
+      const v = this.view;
+      const me = v?.player;
+      const ours = me && (bt.atk.includes(me) || bt.def.includes(me));
+      const good = me ? (bt.atk.includes(me) ? bt.progress : 100 - bt.progress) : bt.progress;
+      const ac = v?.nations[bt.attacker]?.color ?? '#a33';
+      const dc = v?.nations[bt.def[0]]?.color ?? '#339';
+      el.className = `battle-marker${ours ? ' ours' : ''}`;
+      el.innerHTML = `<div class="bm-icon">${STANCE_ICON.Battle}</div><div class="bm-bar" style="--a:${ac};--d:${dc}"><i style="width:${Math.round(bt.progress)}%"></i></div><div class="bm-days">${bt.days}d</div>`;
+      el.dataset.tip = `${ours ? (good >= 50 ? 'Winning' : 'Losing') + ' — ' : ''}day ${bt.days}, odds ${bt.ratio.toFixed(2)}×, progress ${Math.round(bt.progress)}%`;
+    }
+  }
+
+  private drawCounter(st: Stack, v: View) {
+    const n = v.nations[st.owner];
+    const me = v.player;
+    const avg = st.units.reduce((a, u) => a + u.str, 0) / st.units.length;
+    const lead = st.units[0];
+    const rel = st.owner === me ? 'mine' : me && v.wars.some((w) => (w.attackers.includes(me) && w.defenders.includes(st.owner)) || (w.defenders.includes(me) && w.attackers.includes(st.owner))) ? 'enemy' : 'other';
+    const title = st.units.length === 1 ? shortName(lead.name) : `${st.units.length} divisions`;
+    const ent = st.entrenched > 0 && st.stance === 'Entrench' ? `<span class="c-pips">${'▮'.repeat(st.entrenched)}</span>` : '';
+    const html = `<img class="c-flag" src="${flagUrl(st.owner, n?.flag ?? '')}" alt=""><span class="c-nato">${natoSvg(st.transit ? 'sea' : st.dominant)}</span>`
+      + `<span class="c-body"><span class="c-name">${title}</span><span class="c-bar"><i style="width:${Math.round(avg)}%;background:${avg > 66 ? '#9ccf6b' : avg > 33 ? '#e6c14a' : '#e0553b'}"></i></span></span>`
+      + (st.stance !== 'Idle' ? `<span class="c-stance s-${st.stance.toLowerCase()}">${STANCE_ICON[st.stance] ?? ''}${ent}</span>` : '')
+      + (st.units.some((u) => u.oos) ? '<span class="c-oos">!</span>' : '');
+    const cls = `counter ${rel}${st.selected ? ' selected' : ''}${st.stance === 'Battle' ? ' fighting' : ''}`;
+    if (html !== st.html) {
+      st.badge.innerHTML = html;
+      st.html = html;
+    }
+    if (st.badge.className !== cls) st.badge.className = cls;
+    st.badge.style.setProperty('--nation', n?.color ?? '#888');
+    const names = st.units.slice(0, 6).map((u) => `${u.name} (${Math.round(u.str)}%)`).join('\n');
+    st.badge.dataset.tip = `${n?.name ?? st.owner}\n${names}${st.units.length > 6 ? `\n… and ${st.units.length - 6} more` : ''}${lead.general ? `\nGeneral ${lead.general}` : ''}`;
+  }
+
+  /** Muzzle flashes and smoke at a place (a battle's front). */
+  flash(x: number, z: number, big = false) {
+    const pos = new THREE.Vector3(x, groundAt(x, z), z);
+    const f = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flashTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    f.position.copy(pos).setY(pos.y + this.figure * 0.3);
+    this.group.add(f);
+    this.effects.push({ sprite: f, life: 0, max: 0.5, grow: big ? 1.6 : 0.9, rise: 0.05 });
+    for (let i = 0; i < (big ? 4 : 2); i++) {
+      const sm = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.smokeTex, transparent: true, depthWrite: false }));
+      sm.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * this.figure * 1.5, this.figure * 0.2, (Math.random() - 0.5) * this.figure * 1.5));
+      this.group.add(sm);
+      this.effects.push({ sprite: sm, life: -i * 0.15, max: 2.2, grow: 1.1, rise: 0.4 });
+    }
   }
 
   battle(x: number, z: number) {
-    const pos = new THREE.Vector3(x, groundAt(x, z), z);
-    const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flashTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-    flash.position.copy(pos).setY(pos.y + 0.2);
-    this.group.add(flash);
-    this.effects.push({ sprite: flash, life: 0, max: 0.8, grow: 1.4, rise: 0.1 });
-    for (let i = 0; i < 5; i++) {
-      const sm = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.smokeTex, transparent: true, depthWrite: false }));
-      sm.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.15, (Math.random() - 0.5) * 0.4));
-      this.group.add(sm);
-      this.effects.push({ sprite: sm, life: -i * 0.12, max: 2.4, grow: 0.9, rise: 0.25 });
-    }
+    this.flash(x, z, true);
   }
 
   private keys(owner: Tag) {
     return this.models[owner] ?? this.models[Object.keys(this.models)[0]] ?? [];
   }
 
-  frame(dt: number, h: number) {
-    const k = 1 - Math.exp(-dt * 5);
+  // ---- drawing -------------------------------------------------------------------------------------------
+
+  frame(dt: number, h: number, t: number) {
+    const now = performance.now();
     const camX = this.r.rig.target.x;
-    this.standard = h > 7;
-    // model scale (world units per metre): figures grow as the camera rises so armies always stand out,
-    // but stay well inside a province (the dense provinces of Europe are ~3 units across)
-    this.scale = this.standard ? THREE.MathUtils.clamp(h * 0.0072, 0.05, 1.3) : 0.03 + h * 0.003;
-    const s = this.scale;
-    const showBadges = h < 230;
-    this.overlay.classList.toggle('far', !showBadges);
-    const showModels = h < 170;
+    for (const a of this.anims.values()) this.advance(a, now);
+    // figure height: a steady size on screen (a little larger close up), so armies always read but never swamp the map
+    const near = THREE.MathUtils.clamp((Math.log(h) - Math.log(3)) / (Math.log(120) - Math.log(3)), 0, 1);
+    const fig = this.r.pxWorld() * THREE.MathUtils.lerp(46, 18, near);
+    this.figure = fig;
+    const s = fig / 1.8;
+    const showModels = h < 150;
     this.pool.begin();
-    let ringN = 0;
+    let ringN = 0, shadowN = 0;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
+    const w = this.overlay.clientWidth || window.innerWidth, hh = this.overlay.clientHeight || window.innerHeight;
+    const shown: Stack[] = [];
     for (const st of this.stacks.values()) {
-      st.pos.lerp(st.target, k);
-      const x = nearestCopy(st.pos.x, camX), z = st.pos.z;
-      const gy = st.transit ? 0.01 : groundAt(x, z);
-      const fg = this.flags.get(st.key)!;
-      fg.visible = showModels;
-      const place = (lx: number, lz: number, key: string, yawExtra = 0, scaleMul = 1) => {
-        const c = Math.cos(st.yaw), sn = Math.sin(st.yaw);
+      const a = this.anims.get(st.lead);
+      if (!a) { st.badge.style.display = 'none'; continue; }
+      let [x, z] = pxToWorld(a.x, a.y);
+      x = nearestCopy(x, camX);
+      if (!st.moving && !st.transit) {
+        // an army standing in a province camps just outside its town (east of it), so neither hides the other;
+        // several armies stand in a row
+        x += fig * 2.1 + (st.slot - (st.slots - 1) / 2) * fig * 1.6;
+        z += fig * 0.5;
+      }
+      const onWater = st.transit;
+      const gy = onWater ? 0 : groundAt(x, z);
+      st.wx = x;
+      st.wz = z;
+      const yaw = Math.atan2(a.dx, a.dy);
+      const place = (lx: number, lz: number, key: string, mul = 1, yawExtra = 0, lift = 0) => {
+        const c = Math.cos(yaw), sn = Math.sin(yaw);
         const wx = x + (lx * c + lz * sn) * s, wz = z + (-lx * sn + lz * c) * s;
-        p.set(wx, st.transit ? gy : Math.max(gy - 0.01, groundAt(wx, wz)), wz);
-        q.setFromAxisAngle(up, st.yaw + yawExtra + Math.PI);
-        sc.setScalar(s * scaleMul);
+        p.set(wx, (onWater ? 0 : Math.max(gy - 0.01, groundAt(wx, wz))) + lift, wz);
+        q.setFromAxisAngle(up, yaw + yawExtra + Math.PI);
+        sc.setScalar(s * mul);
         m4.compose(p, q, sc);
         this.pool.add(key, m4);
       };
-      const [soldier, rider, gun, tank, lorry] = this.keys(st.owner);
-      if (showModels && soldier) {
+      if (showModels) {
+        const [soldier, rider, gun, tank, lorry] = this.keys(st.owner);
+        const bob = st.moving ? Math.abs(Math.sin(t * 7 + st.lead)) * s * 0.12 : 0;
         if (st.transit) {
-          place(0, 0, lorry ?? soldier, Math.PI / 2, 1.3);
-        } else if (this.standard) {
-          // one figure for the army: its heaviest arm, with a soldier beside it
-          // vehicles are drawn smaller than life beside the men, so every army reads at the same size
+          place(0, 0, 'proc:ship', 0.65);
+        } else if (st.moving && st.mode === 'r') {
+          // a short train: engine ahead, two wagons behind
+          place(0, 1.0, 'proc:loco', 0.32);
+          place(0, -0.5, 'proc:wagon', 0.32);
+          place(0, -1.9, 'proc:wagon', 0.32);
+        } else if (st.moving && (st.dominant === 'mot' || st.dominant === 'tank')) {
+          place(0, 0, st.dominant === 'tank' ? tank : lorry, 0.55);
+        } else {
           const main = st.dominant === 'tank' ? tank : st.dominant === 'art' ? gun : st.dominant === 'mot' ? lorry : st.dominant === 'cav' ? rider : soldier + '#0';
           const vehicle = st.dominant === 'tank' || st.dominant === 'art' || st.dominant === 'mot';
-          place(0, 0, main, 0, vehicle ? 0.42 : st.dominant === 'cav' ? 0.8 : 1);
-          if (vehicle) place(-1.5, 0.8, soldier + '#1');
-          else place(0.9, -0.5, soldier + '#2');
-        } else {
-          this.formation(st, place, { soldier, rider, gun, tank, lorry });
+          if (main) place(0, 0, main, vehicle ? 0.5 : st.dominant === 'cav' ? 0.85 : 1, 0, bob);
+          if (soldier && st.units.length > 1 && h < 60) place(vehicle ? -1.4 : 0.95, -0.6, soldier + (st.moving ? '#0' : '#2'), 0.9, 0, bob * 0.8);
+        }
+        if (st.entrenched > 0 && !st.moving && !st.transit) place(0, 0, 'proc:trench', 1 + 0.12 * st.entrenched);
+        if (shadowN < 512 && !onWater) {
+          m4.compose(p.set(x, gy + 0.003, z), q.identity(), sc.set(fig * 0.45, 1, fig * 0.45));
+          this.shadows.setMatrixAt(shadowN++, m4);
         }
       }
-      // the national flag behind the army
-      const fx = this.standard ? -1.0 : -3.2, fz = this.standard ? -0.8 : -3.4;
-      const c = Math.cos(st.yaw), sn = Math.sin(st.yaw);
-      const fwx = x + (fx * c + fz * sn) * s, fwz = z + (-fx * sn + fz * c) * s;
-      fg.position.set(fwx, st.transit ? 0.01 : groundAt(fwx, fwz), fwz);
-      fg.rotation.y = st.yaw;
-      fg.scale.setScalar(s * (this.standard ? 0.75 : 1.3));
-      st.radius = (this.standard ? 2.2 : 7) * s;
       if (st.selected) {
         let ring = this.rings[ringN];
         if (!ring) {
@@ -322,78 +512,144 @@ export class UnitLayer {
         }
         ring.visible = true;
         ring.position.set(x, gy + 0.01, z);
-        ring.scale.setScalar(st.radius);
+        ring.scale.setScalar(fig * 1.1);
         ringN++;
       }
-      if (!showBadges) continue;
-      const pr = this.r.project(new THREE.Vector3(x, gy + (this.standard ? 3.2 : 3.4) * s + 0.03, z));
-      if (!pr.visible) {
+      const pr = this.r.project(new THREE.Vector3(x, gy + fig * 1.35, z));
+      st.sx = pr.x;
+      st.sy = pr.y;
+      st.shown = pr.visible && pr.x > -60 && pr.x < w + 60 && pr.y > -30 && pr.y < hh + 30;
+      st.merged = [];
+      if (st.shown) shown.push(st);
+    }
+    for (let i = ringN; i < this.rings.length; i++) this.rings[i].visible = false;
+    this.shadows.count = shadowN;
+    this.shadows.instanceMatrix.needsUpdate = true;
+    this.pool.end();
+    this.declutter(shown, h);
+    this.drawBattles(h, t, camX);
+    this.runEffects(dt, h);
+  }
+
+  /** Counters that would overlap merge into the one on top (per owner); a click on a merged counter zooms in. */
+  private declutter(shown: Stack[], h: number) {
+    shown.sort((a, b) => (a.selected === b.selected ? a.sy - b.sy : a.selected ? -1 : 1));
+    const placed: Stack[] = [];
+    const W = h > 30 ? 70 : 54, H = 20;
+    for (const st of shown) {
+      const host = placed.find((o) => o.owner === st.owner && Math.abs(o.sx - st.sx) < W && Math.abs(o.sy - st.sy) < H);
+      if (host && !st.selected) {
+        host.merged.push(st.key);
         st.badge.style.display = 'none';
         continue;
       }
-      st.badge.style.display = '';
-      st.badge.style.transform = `translate(${Math.round(pr.x)}px, ${Math.round(pr.y)}px) translate(-50%, -100%)`;
+      placed.push(st);
     }
-    for (let i = ringN; i < this.rings.length; i++) this.rings[i].visible = false;
-    this.pool.end();
-    for (const e of [...this.effects]) {
-      e.life += dt;
-      const t = e.life / e.max;
-      if (t >= 1) {
-        this.group.remove(e.sprite);
-        e.sprite.material.dispose();
-        this.effects.splice(this.effects.indexOf(e), 1);
+    for (const st of this.stacks.values()) {
+      if (!st.shown) {
+        st.badge.style.display = 'none';
         continue;
       }
-      e.sprite.visible = t >= 0;
-      if (t < 0) continue;
-      const sz = (0.25 + t * e.grow) * Math.max(1, h / 12);
-      e.sprite.scale.set(sz, sz, sz);
-      e.sprite.position.y += e.rise * dt * Math.max(1, h / 12);
-      e.sprite.material.opacity = 1 - t;
+      if (!placed.includes(st)) continue;
+      st.badge.style.display = '';
+      st.badge.style.transform = `translate(${Math.round(st.sx)}px, ${Math.round(st.sy)}px) translate(-50%, -100%)`;
+      const total = st.units.length + st.merged.reduce((a, k) => a + (this.stacks.get(k)?.units.length ?? 0), 0);
+      const extra = st.badge.querySelector('.c-more') as HTMLElement | null;
+      if (st.merged.length) {
+        if (extra) extra.textContent = `×${total}`;
+        else st.badge.insertAdjacentHTML('beforeend', `<span class="c-more">×${total}</span>`);
+        st.html = '';
+      } else if (extra) {
+        extra.remove();
+      }
     }
   }
 
-  /** Close up: a block per division — riflemen in ranks, cavalry, guns with their crews, tanks, lorries. */
-  private formation(
-    st: Stack,
-    place: (lx: number, lz: number, key: string, yawExtra?: number, scaleMul?: number) => void,
-    m: { soldier: string; rider: string; gun: string; tank: string; lorry: string },
-  ) {
-    const order: Kind[] = ['tank', 'inf', 'mot', 'cav', 'art'];
-    const kinds = [...st.kinds].sort((a, b) => order.indexOf(a) - order.indexOf(b)).slice(0, 6);
-    const cols = Math.min(3, kinds.length);
-    const bw = 5.2, bd = 5.4;
-    kinds.forEach((kind, i) => {
-      const col = i % cols, row = Math.floor(i / cols);
-      const cx = (col - (cols - 1) / 2) * bw, cz = 2.2 - row * bd;
-      const seed = (st.units[i] ?? i) * 2654435761;
-      const jit = (n: number) => (((seed >>> n) & 255) / 255 - 0.5) * 0.3;
-      switch (kind) {
-        case 'inf':
-          for (let r = 0; r < 2; r++)
-            for (let f = 0; f < 3; f++) place(cx + (f - 1) * 1.25 + jit(f * 3), cz - r * 1.7 + jit(r * 5 + f), `${m.soldier}#${(r + f + i) % 3}`, jit(f + 7) * 0.3);
-          break;
-        case 'cav':
-          place(cx - 1.3, cz, m.rider);
-          place(cx + 1.3, cz - 0.8, m.rider, 0.1);
-          break;
-        case 'art':
-          place(cx, cz, m.gun);
-          place(cx - 1.4, cz - 1.6, `${m.soldier}#2`);
-          place(cx + 1.3, cz - 1.8, `${m.soldier}#0`);
-          break;
-        case 'tank':
-          place(cx, cz, m.tank);
-          break;
-        case 'mot':
-          place(cx, cz + 0.4, m.lorry);
-          place(cx - 1.6, cz - 2.2, `${m.soldier}#0`);
-          place(cx + 1.4, cz - 2.4, `${m.soldier}#1`);
-          break;
+  private drawBattles(h: number, t: number, camX: number) {
+    for (const b of this.battles) {
+      const el = this.battleEls.get(b.id);
+      if (!el) continue;
+      const [px, py] = seat(b.prov);
+      let [x, z] = pxToWorld(px, py);
+      x = nearestCopy(x, camX);
+      const pr = this.r.project(new THREE.Vector3(x, groundAt(x, z) + this.figure * 2.2, z));
+      if (!pr.visible) {
+        el.style.display = 'none';
+        continue;
       }
-    });
+      el.style.display = '';
+      el.style.transform = `translate(${Math.round(pr.x)}px, ${Math.round(pr.y)}px) translate(-50%, -100%)`;
+      // gunfire along the front, now and then
+      if (h < 80 && t > this.nextFlash) {
+        for (const f of b.fronts) {
+          const r = route(f, b.prov);
+          const pt = along(r, 0.35 + Math.random() * 0.2);
+          let [fx, fz] = pxToWorld(pt.x, pt.y);
+          fx = nearestCopy(fx, camX);
+          this.flash(fx + (Math.random() - 0.5) * this.figure, fz + (Math.random() - 0.5) * this.figure);
+        }
+      }
+    }
+    if (t > this.nextFlash) this.nextFlash = t + 0.45 + Math.random() * 0.5;
   }
+
+  private runEffects(dt: number, h: number) {
+    for (let i = this.effects.length - 1; i >= 0; i--) {
+      const e = this.effects[i];
+      e.life += dt;
+      const k = e.life / e.max;
+      if (k >= 1) {
+        this.group.remove(e.sprite);
+        e.sprite.material.dispose();
+        this.effects.splice(i, 1);
+        continue;
+      }
+      e.sprite.visible = k >= 0;
+      if (k < 0) continue;
+      const sz = (0.3 + k * e.grow) * this.figure * 1.2;
+      e.sprite.scale.set(sz, sz, sz);
+      e.sprite.position.y += e.rise * dt * this.figure;
+      e.sprite.material.opacity = 1 - k;
+    }
+    void h;
+  }
+
+  /** The world position of a division as drawn now (for the camera and the orders). */
+  unitWorld(id: number): [number, number] | null {
+    const a = this.anims.get(id);
+    if (!a) return null;
+    return pxToWorld(((a.x % MAP_W) + MAP_W) % MAP_W, a.y);
+  }
+}
+
+/** "3. Infanterie-Division" → "3. Inf.-Div."; "12th Infantry Division" → "12th Inf. Div." */
+export function shortName(name: string) {
+  if (!name) return '';
+  return name
+    .replace('Infanterie-Division (mot.)', 'ID (mot.)')
+    .replace('Infanterie-Division', 'Inf.-Div.')
+    .replace('Kavallerie-Division', 'Kav.-Div.')
+    .replace('Artillerie-Brigade', 'Art.-Brig.')
+    .replace('Panzer-Division', 'Pz.-Div.')
+    .replace("Division d'Infanterie Motorisée", 'DIM')
+    .replace("Division d'Infanterie", 'DI')
+    .replace('Division de Cavalerie', 'DC')
+    .replace("Brigade d'Artillerie", "Brig. d'Art.")
+    .replace('Division Cuirassée', 'DCr')
+    .replace('Infantry Division', 'Inf. Div.')
+    .replace('Cavalry Division', 'Cav. Div.')
+    .replace('Artillery Brigade', 'Art. Bde')
+    .replace('Armoured Division', 'Armd Div.')
+    .replace('Motorised Division', 'Mot. Div.')
+    .replace('Rifle Division', 'Rifle Div.')
+    .replace('Field Artillery Brigade', 'FA Bde')
+    .replace('Divisione di Fanteria', 'Div. Fant.')
+    .replace('Divisione di Cavalleria', 'Div. Cav.')
+    .replace('Divisione Corazzata', 'Div. Cor.')
+    .replace('Divisione Motorizzata', 'Div. Mot.')
+    .replace('Infanterietruppendivision', 'ITD')
+    .replace('Kavalleriedivision', 'KD')
+    .replace('Feldartilleriebrigade', 'FAB');
 }
 
 function radial(stops: string[]) {

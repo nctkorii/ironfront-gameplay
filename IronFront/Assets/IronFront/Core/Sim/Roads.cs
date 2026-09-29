@@ -197,7 +197,7 @@ namespace IronFront.Core.Sim
 
         public const double RailKmPerDay = 320, RailLoadDays = 1.5, FerryKmPerDay = 250, FerryLoadDays = 2;
 
-        /// <summary>'r' railway, 'd' road, 'o' off-road (war zone), 'f' ferry, '\0' impassable.</summary>
+        /// <summary>'r' railway, 'd' road, 'o' off-road (an assault into hostile ground), 'f' ferry, '\0' impassable.</summary>
         public static char Mode(GameState g, string tag, RoadEdge e, int from, int to, bool preferRail = true)
         {
             var dest = g.Provinces[to];
@@ -207,7 +207,9 @@ namespace IronFront.Core.Sim
             var src = g.Provinces[from];
             if (preferRail && e.Rail > 0 && enter == 'm' && Q.Friendly(g, tag, src.Controller) && !Frontline(g, tag, from) && !Frontline(g, tag, to)) return 'r';
             if (e.Road > 0) return 'd';
-            if (enter == 'a' || WarZone(g, tag, from) || WarZone(g, tag, to)) return 'o';
+            // off the roads only in combat: an assault straight into hostile ground (marching, even in a war zone, keeps to
+            // roads, railways and ferries)
+            if (enter == 'a') return 'o';
             return '\0';
         }
 
@@ -337,6 +339,99 @@ namespace IronFront.Core.Sim
             var n = g.Nations[tag];
             if (n.Treasury < qte.Cost) qte.Error = "Needs " + Fmt.Money(qte.Cost);
             return qte;
+        }
+
+        /// <summary>Length of a drawn route relative to the straight line between its ends (at least 1).</summary>
+        static double Detour(float[] shape)
+        {
+            if (shape == null || shape.Length < 4) return 1;
+            double len = 0;
+            for (int i = 2; i + 1 < shape.Length; i += 2)
+                len += Math.Sqrt(Math.Pow(Projection.WrapDx(shape[i - 2], shape[i]), 2) + Math.Pow(shape[i + 1] - shape[i - 1], 2));
+            double straight = Math.Sqrt(Math.Pow(Projection.WrapDx(shape[0], shape[shape.Length - 2]), 2) + Math.Pow(shape[shape.Length - 1] - shape[1], 2));
+            return Math.Max(1, Math.Min(3, len / Math.Max(1, straight)));
+        }
+
+        /// <summary>
+        /// Price a route the player drew: the provinces it crosses in order (gaps between non-adjacent ones are joined by
+        /// the shortest route through our land), each link costed by the length of its drawn curve.
+        /// </summary>
+        public static RouteQuote QuotePath(GameState g, string tag, List<int> provs, int level, bool rail, List<float[]> shapes, out List<float[]> edgeShapes)
+        {
+            var qte = new RouteQuote();
+            edgeShapes = new List<float[]>();
+            bool Own(int id) => id > 0 && id < g.Provinces.Length && g.Provinces[id].Owner == tag && g.Provinces[id].Controller == tag;
+            var seq = new List<int>();
+            foreach (int p in provs) if (seq.Count == 0 || seq[seq.Count - 1] != p) seq.Add(p);
+            if (seq.Count < 2) { qte.Error = "Draw the route across at least two provinces"; return qte; }
+            if (!seq.All(Own)) { qte.Error = "The route must stay within territory we control"; return qte; }
+            qte.Path = new List<int>();
+            var shapeOf = new List<float[]>();
+            for (int k = 0; k + 1 < seq.Count; k++)
+            {
+                var e = Edge(g, seq[k], seq[k + 1]);
+                float[] sh = shapes != null && k < shapes.Count ? shapes[k] : null;
+                if (e != null && !e.Ferry) { qte.Path.Add(seq[k + 1]); shapeOf.Add(sh); continue; }
+                var sub = ShortestLandPath(g, seq[k], seq[k + 1], Own);
+                if (sub == null) { qte.Error = "No overland link between two of the provinces on this route"; return qte; }
+                foreach (int x in sub) { qte.Path.Add(x); shapeOf.Add(null); }
+            }
+            double F = Economy.Cpi(g);
+            double kmPerMonth = rail ? BuildCosts.RailKmPerMonth : BuildCosts.RoadKmPerMonth[level];
+            double longest = 0;
+            int cur = seq[0];
+            for (int k = 0; k < qte.Path.Count; k++)
+            {
+                int nx = qte.Path[k];
+                var e = Edge(g, cur, nx);
+                var sh = shapeOf[k];
+                // shapes run from A to B
+                if (sh != null && e != null && cur != e.A) sh = Reverse(sh);
+                cur = nx;
+                if (e == null) continue;
+                bool needed = rail ? e.Rail < level : (int)e.Road < level;
+                if (!needed && sh == null) continue;
+                int ei = g.RoadIndex[MapData.PairKey(e.A, e.B)];
+                double km = e.Km * Detour(sh);
+                qte.Edges.Add(ei);
+                edgeShapes.Add(sh);
+                qte.Km += km;
+                double perKm = rail ? (level >= 2 && e.Rail >= 1 ? BuildCosts.DoubleTrackPerKm : BuildCosts.RailPerKm + (level >= 2 ? BuildCosts.DoubleTrackPerKm : 0))
+                                    : BuildCosts.RoadPerKm[level];
+                qte.Cost += km * perKm * e.Rough * F;
+                longest = Math.Max(longest, km * e.Rough / kmPerMonth);
+            }
+            if (qte.Edges.Count == 0) { qte.Error = "This route is already built to that standard"; return qte; }
+            qte.Months = (int)Math.Ceiling(Math.Max(1, longest));
+            if (g.Nations[tag].Treasury < qte.Cost) qte.Error = "Needs " + Fmt.Money(qte.Cost);
+            return qte;
+        }
+
+        static float[] Reverse(float[] sh)
+        {
+            var r = new float[sh.Length];
+            for (int i = 0; i < sh.Length; i += 2) { r[i] = sh[sh.Length - 2 - i]; r[i + 1] = sh[sh.Length - 1 - i]; }
+            return r;
+        }
+
+        public static bool BuildPath(GameState g, string tag, List<int> provs, int level, bool rail, List<float[]> shapes)
+        {
+            var q = QuotePath(g, tag, provs, level, rail, shapes, out var edgeShapes);
+            if (q.Error != null) return false;
+            var n = g.Nations[tag];
+            n.Treasury -= q.Cost;
+            for (int k = 0; k < q.Edges.Count; k++)
+            {
+                int ei = q.Edges[k];
+                var e = g.Roads[ei];
+                if (edgeShapes[k] != null) e.Shape = edgeShapes[k];
+                n.RoadProjects.RemoveAll(p => p.Edge == ei && p.Rail == rail);
+                n.RoadProjects.Add(new RoadProject { Edge = ei, Rail = rail, Level = level, KmTotal = e.Km * e.Rough * Detour(e.Shape) });
+            }
+            g.Flags["roadsDirty"] = 1;
+            if (tag == g.Player)
+                GameLog.Add(g, $"Surveyors mark out a new {(rail ? (level >= 2 ? "double-track railway" : "railway") : BuildCosts.RoadNames[level].ToLower())} across {provs.Distinct().Count()} provinces ({Fmt.Km(q.Km)}, {Fmt.Money(q.Cost)}).", LogKind.Econ, provs[0], tag);
+            return true;
         }
 
         public static bool Build(GameState g, string tag, int from, int to, int level, bool rail)

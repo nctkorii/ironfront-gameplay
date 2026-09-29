@@ -51,6 +51,8 @@ export interface MapData {
   provinces: (GeoProvince | null)[];
   borders: Border[];
   rivers: River[];
+  /** Surveyed road routes between neighbouring provinces' seats (map px, from the lower id to the higher), by pair key. */
+  routes: Map<number, Float32Array>;
   /** The raw metadata JSON, handed to the engine so it can rebuild the province graph. */
   metaJson: string;
 }
@@ -92,6 +94,9 @@ export function wrapX(x: number) {
 export function nearestCopy(x: number, ref: number) {
   return x + Math.round((ref - x) / WORLD_W) * WORLD_W;
 }
+
+/** Key of an unordered pair of provinces. */
+export const pairKey = (a: number, b: number) => (a < b ? a * 65536 + b : b * 65536 + a);
 
 // ---- loading ----------------------------------------------------------------------------------------
 
@@ -157,6 +162,7 @@ export async function loadWorld(stage: (s: string) => void): Promise<MapData> {
     provinces: meta.provinces,
     borders: meta.borders.map((b: any) => ({ a: b.a, b: b.b, pts: new Float32Array(b.pts) })),
     rivers: meta.rivers.map((r: any) => ({ name: r.name, rank: r.rank, pts: new Float32Array(r.pts) })),
+    routes: new Map<number, Float32Array>((meta.routes ?? []).map((r: number[]) => [pairKey(r[0], r[1]), new Float32Array(r.slice(2))])),
     metaJson,
   };
 }

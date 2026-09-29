@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { Catalog, Tag, View } from '../types';
+import type { BattleView, Catalog, RouteQuote, Tag, View } from '../types';
 import type { MapData } from '../map/world';
 
 export type Screen = 'loading' | 'menu' | 'select' | 'game';
 export type MapMode = 'political' | 'diplomatic' | 'industry' | 'terrain' | 'government' | 'resources';
-export type Panel = null | 'politics' | 'economy' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'roads' | 'help';
+export type Panel = null | 'politics' | 'laws' | 'government' | 'economy' | 'trade' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'roads' | 'battle' | 'settings' | 'help';
 /** What the road network view shows. */
 export type RoadView = 'network' | 'people' | 'trade' | 'wealth' | 'military';
 
@@ -29,8 +29,25 @@ export interface UIState {
   peaceWar: number | null;
   hoverPreview: null | { x: number; y: number; html: string };
   error: string | null;
-  /** The roads tool: open, what it shows, and the route being planned. */
-  roads: { on: boolean; view: RoadView; build: null | { kind: 'road' | 'rail'; level: number }; from: number; to: number };
+  /**
+   * The roads tool: open, what it shows, what is being built and how — by route (click two towns, the engineers pick
+   * the way) or by drawing (click points; with curves on, each stretch bends on from the last towards the mouse).
+   */
+  roads: {
+    on: boolean;
+    view: RoadView;
+    build: null | { kind: 'road' | 'rail'; level: number };
+    mode: 'route' | 'draw';
+    curve: boolean;
+    from: number;
+    to: number;
+    quote: RouteQuote | null;
+    draw: null | { pts: [number, number][]; cursor: [number, number] | null };
+  };
+  /** The clock: 0 = paused, 1–5 = speed; `last` is the speed to resume at. */
+  clock: { speed: number; last: number };
+  /** The battle open in the battle panel. */
+  battle: BattleView | null;
 }
 
 type Listener = () => void;
@@ -56,7 +73,9 @@ class Store {
     peaceWar: null,
     hoverPreview: null,
     error: null,
-    roads: { on: false, view: 'network', build: null, from: 0, to: 0 },
+    roads: { on: false, view: 'network', build: null, mode: 'route', curve: true, from: 0, to: 0, quote: null, draw: null },
+    clock: { speed: 0, last: 2 },
+    battle: null,
   };
   private subs = new Set<Listener>();
   private toastId = 1;

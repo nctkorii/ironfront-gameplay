@@ -795,44 +795,52 @@ namespace IronFront.Core.Map
             return r;
         }
 
-        /// <summary>Two-pass chamfer distance transform (weights 10/14). Distance to the nearest source pixel ×10.</summary>
+        /// <summary>
+        /// Chamfer distance transform (weights 10/14): distance to the nearest source pixel ×10. The map wraps east–west,
+        /// so neighbours are taken across the date line and the two sweeps run twice to carry distances over the seam.
+        /// </summary>
         public static ushort[] Chamfer(byte[] isSource, int W, int H)
         {
             const int INF = 65000;
             var d = new ushort[W * H];
             for (int i = 0; i < d.Length; i++) d[i] = isSource[i] != 0 ? (ushort)0 : (ushort)INF;
-            for (int y = 0; y < H; y++)
-                for (int x = 0; x < W; x++)
-                {
-                    int i = y * W + x;
-                    int v = d[i];
-                    if (v == 0) continue;
-                    if (x > 0 && d[i - 1] + 10 < v) v = d[i - 1] + 10;
-                    if (y > 0)
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int y = 0; y < H; y++)
+                    for (int x = 0; x < W; x++)
                     {
-                        int u = i - W;
-                        if (d[u] + 10 < v) v = d[u] + 10;
-                        if (x > 0 && d[u - 1] + 14 < v) v = d[u - 1] + 14;
-                        if (x < W - 1 && d[u + 1] + 14 < v) v = d[u + 1] + 14;
+                        int i = y * W + x;
+                        int v = d[i];
+                        if (v == 0) continue;
+                        int xl = x > 0 ? x - 1 : W - 1, xr = x < W - 1 ? x + 1 : 0;
+                        if (d[y * W + xl] + 10 < v) v = d[y * W + xl] + 10;
+                        if (y > 0)
+                        {
+                            int u = (y - 1) * W;
+                            if (d[u + x] + 10 < v) v = d[u + x] + 10;
+                            if (d[u + xl] + 14 < v) v = d[u + xl] + 14;
+                            if (d[u + xr] + 14 < v) v = d[u + xr] + 14;
+                        }
+                        d[i] = (ushort)v;
                     }
-                    d[i] = (ushort)v;
-                }
-            for (int y = H - 1; y >= 0; y--)
-                for (int x = W - 1; x >= 0; x--)
-                {
-                    int i = y * W + x;
-                    int v = d[i];
-                    if (v == 0) continue;
-                    if (x < W - 1 && d[i + 1] + 10 < v) v = d[i + 1] + 10;
-                    if (y < H - 1)
+                for (int y = H - 1; y >= 0; y--)
+                    for (int x = W - 1; x >= 0; x--)
                     {
-                        int u = i + W;
-                        if (d[u] + 10 < v) v = d[u] + 10;
-                        if (x < W - 1 && d[u + 1] + 14 < v) v = d[u + 1] + 14;
-                        if (x > 0 && d[u - 1] + 14 < v) v = d[u - 1] + 14;
+                        int i = y * W + x;
+                        int v = d[i];
+                        if (v == 0) continue;
+                        int xl = x > 0 ? x - 1 : W - 1, xr = x < W - 1 ? x + 1 : 0;
+                        if (d[y * W + xr] + 10 < v) v = d[y * W + xr] + 10;
+                        if (y < H - 1)
+                        {
+                            int u = (y + 1) * W;
+                            if (d[u + x] + 10 < v) v = d[u + x] + 10;
+                            if (d[u + xr] + 14 < v) v = d[u + xr] + 14;
+                            if (d[u + xl] + 14 < v) v = d[u + xl] + 14;
+                        }
+                        d[i] = (ushort)v;
                     }
-                    d[i] = (ushort)v;
-                }
+            }
             return d;
         }
 

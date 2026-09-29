@@ -11,24 +11,49 @@ export interface PickResult {
   world: THREE.Vector3;
 }
 
+export type Quality = 'low' | 'medium' | 'high';
+
+const QUALITY_KEY = 'iron-front:quality';
+
+export function savedQuality(): Quality {
+  try {
+    const q = localStorage.getItem(QUALITY_KEY);
+    if (q === 'low' || q === 'medium' || q === 'high') return q;
+  } catch {
+    /* storage may be unavailable */
+  }
+  // a modest default: most machines run medium smoothly, and the frame governor adapts from there
+  return 'medium';
+}
+
+export function saveQuality(q: Quality) {
+  try {
+    localStorage.setItem(QUALITY_KEY, q);
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * A map camera in the manner of Hearts of Iron: high over the world it looks straight down; coming down it tilts
  * towards the horizon so the land, cities and armies are seen at an angle. Zooming is quick and follows the cursor;
- * panning past the date line wraps around the world.
+ * panning past the date line wraps around the world. The view is held inside the map: it never shows the world's
+ * top or bottom edge, and it stops at a height where the land still reads.
  */
 export class CameraRig {
   target = new THREE.Vector2(0, 0);
   goalTarget = new THREE.Vector2(0, 0);
-  height = 140;
-  goalHeight = 140;
-  readonly min = 1.4;
-  readonly max = 320;
+  height = 120;
+  goalHeight = 120;
+  readonly min = 2.8;
+  readonly max = 150;
   private groundY = 0;
+  aspect = 1.6;
   constructor(public camera: THREE.PerspectiveCamera) {}
 
   tilt(h = this.height) {
     const t = (Math.log(h) - Math.log(this.min)) / (Math.log(this.max) - Math.log(this.min));
-    return THREE.MathUtils.lerp(1.05, 0.1, THREE.MathUtils.clamp(t, 0, 1)); // radians from vertical
+    return THREE.MathUtils.lerp(0.8, 0.1, THREE.MathUtils.clamp(t, 0, 1)); // radians from vertical
   }
 
   /** 0 close to the ground … 1 the strategic view. */
@@ -36,9 +61,21 @@ export class CameraRig {
     return THREE.MathUtils.clamp((Math.log(h) - Math.log(14)) / (Math.log(150) - Math.log(14)), 0, 1);
   }
 
+  /** Half the view's north–south extent on the ground (world units), with a margin. */
+  private halfSpan(h: number) {
+    const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const t = this.tilt(h);
+    // the far edge of a tilted view reaches further than the near edge
+    const north = h * Math.cos(t) * Math.tan(t + Math.atan(half)) - h * Math.sin(t);
+    const south = h * Math.sin(t) - h * Math.cos(t) * Math.tan(t - Math.atan(half));
+    return { north: north + 2, south: south + 2 };
+  }
+
   clampGoal() {
     this.goalHeight = THREE.MathUtils.clamp(this.goalHeight, this.min, this.max);
-    this.goalTarget.y = THREE.MathUtils.clamp(this.goalTarget.y, -WORLD_H / 2 + 4, WORLD_H / 2 - 4);
+    const s = this.halfSpan(this.goalHeight);
+    const lo = -WORLD_H / 2 + s.north, hi = WORLD_H / 2 - s.south;
+    this.goalTarget.y = lo < hi ? THREE.MathUtils.clamp(this.goalTarget.y, lo, hi) : (lo + hi) / 2;
   }
 
   /** Keep the camera on the central copy of the world (the neighbours are drawn either side). */
@@ -50,12 +87,17 @@ export class CameraRig {
     }
   }
 
+  /** Is the camera still gliding towards where it was sent? */
+  moving() {
+    return Math.abs(this.target.x - this.goalTarget.x) + Math.abs(this.target.y - this.goalTarget.y) > 1e-3 || Math.abs(this.height / this.goalHeight - 1) > 1e-3;
+  }
+
   update(dt: number) {
-    const k = 1 - Math.exp(-dt * 14);
+    const k = 1 - Math.exp(-dt * 12);
     this.target.lerp(this.goalTarget, k);
     this.height = Math.exp(THREE.MathUtils.lerp(Math.log(this.height), Math.log(this.goalHeight), k));
     this.wrap();
-    this.groundY += (groundAt(this.target.x, this.target.y) - this.groundY) * (1 - Math.exp(-dt * 5));
+    this.groundY += (groundAt(this.target.x, this.target.y) - this.groundY) * (1 - Math.exp(-dt * 4));
     this.apply();
   }
 
@@ -65,7 +107,7 @@ export class CameraRig {
     this.camera.position.set(this.target.x, gy + this.height * Math.cos(t), this.target.y + this.height * Math.sin(t));
     this.camera.lookAt(this.target.x, gy, this.target.y);
     this.camera.near = Math.max(0.01, this.height * 0.02);
-    this.camera.far = this.height * 5 + 80;
+    this.camera.far = this.height * 4 + 60;
     this.camera.updateProjectionMatrix();
   }
 
@@ -93,30 +135,43 @@ export class MapRenderer {
   borders: ReturnType<typeof borderLayer>;
   rivers: ReturnType<typeof riverLayer>;
   physical = false;
+  quality: Quality;
+  /** Frames per second over the last second (for the status bar). */
+  fps = 60;
   private raycaster = new THREE.Raycaster();
   private timer = new THREE.Timer();
   private frameHooks: ((dt: number, t: number) => void)[] = [];
+  private busyChecks: (() => boolean)[] = [];
   private running = false;
+  private dirty = 3;
+  private lastRender = 0;
+  private dpr = 1;
+  private maxDpr = 1;
+  private frameTimes: number[] = [];
+  private lastAdjust = 0;
 
   constructor(public canvas: HTMLCanvasElement, public map: MapData) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.quality = savedQuality();
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.quality !== 'low', powerPreference: 'high-performance', stencil: false });
+    this.maxDpr = this.quality === 'high' ? Math.min(window.devicePixelRatio, 2) : this.quality === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : 1;
+    this.dpr = this.maxDpr;
+    this.renderer.setPixelRatio(this.dpr);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.scene.background = new THREE.Color('#0b1620');
+    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.shadowMap.enabled = this.quality === 'high';
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.scene.background = new THREE.Color('#0d1a24');
     this.scene.fog = new THREE.Fog('#8fa2b0', 100, 600);
 
     this.camera = new THREE.PerspectiveCamera(36, 1, 0.1, 2000);
     this.rig = new CameraRig(this.camera);
 
-    const hemi = new THREE.HemisphereLight(0xdfe8f2, 0x3a3326, 1.05);
+    const hemi = new THREE.HemisphereLight(0xdfe8f2, 0x3a3326, 1.15);
     this.scene.add(hemi);
-    this.sun = new THREE.DirectionalLight(0xfff0dc, 2.5);
-    this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun = new THREE.DirectionalLight(0xfff0dc, 2.4);
+    this.sun.castShadow = this.quality === 'high';
+    this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.02;
     this.scene.add(this.sun, this.sun.target);
@@ -138,7 +193,30 @@ export class MapRenderer {
     const h = this.canvas.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
+    this.rig.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.invalidate();
+  }
+
+  /** Ask for a redraw (something changed on the map). */
+  invalidate(frames = 2) {
+    this.dirty = Math.max(this.dirty, frames);
+  }
+
+  /** Register a check that keeps the map redrawing every frame while it returns true (moving armies, effects). */
+  keepBusy(fn: () => boolean) {
+    this.busyChecks.push(fn);
+  }
+
+  setQuality(q: Quality) {
+    saveQuality(q);
+    this.quality = q;
+    this.maxDpr = q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : 1;
+    this.dpr = this.maxDpr;
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.shadowMap.enabled = q === 'high';
+    this.sun.castShadow = q === 'high';
+    this.resize();
   }
 
   /** World units covered by one screen pixel at the view centre. */
@@ -150,14 +228,17 @@ export class MapRenderer {
   setSelected(id: number) {
     this.terrain.uniforms.uSelected.value = id;
     this.borders.material.uniforms.uSelected.value = id;
+    this.invalidate();
   }
 
   setHover(id: number) {
     this.terrain.uniforms.uHover.value = id;
+    this.invalidate();
   }
 
   setPhysical(on: boolean) {
     this.physical = on;
+    this.invalidate();
   }
 
   pick(clientX: number, clientY: number): PickResult | null {
@@ -181,16 +262,47 @@ export class MapRenderer {
     this.frameHooks.push(fn);
   }
 
+  /** Lower the resolution when frames run long, raise it again when there is headroom. */
+  private govern(ms: number, now: number) {
+    this.frameTimes.push(ms);
+    if (this.frameTimes.length > 90) this.frameTimes.shift();
+    if (now - this.lastAdjust < 1500 || this.frameTimes.length < 60) return;
+    const sorted = [...this.frameTimes].sort((a, b) => a - b);
+    const p80 = sorted[Math.floor(sorted.length * 0.8)];
+    if (p80 > 21 && this.dpr > 0.75) {
+      this.dpr = Math.max(0.75, this.dpr - 0.25);
+      this.renderer.setPixelRatio(this.dpr);
+      this.resize();
+      this.lastAdjust = now;
+      this.frameTimes = [];
+    } else if (p80 < 11 && this.dpr < this.maxDpr) {
+      this.dpr = Math.min(this.maxDpr, this.dpr + 0.25);
+      this.renderer.setPixelRatio(this.dpr);
+      this.resize();
+      this.lastAdjust = now;
+      this.frameTimes = [];
+    }
+  }
+
   start() {
     if (this.running) return;
     this.running = true;
+    let fpsCount = 0, fpsT = performance.now();
+    let lastFrame = performance.now();
     const loop = () => {
       if (!this.running) return;
       requestAnimationFrame(loop);
       this.timer.update();
       const dt = Math.min(0.05, this.timer.getDelta());
       const t = this.timer.getElapsed();
+      const now = performance.now();
+      const moving = this.rig.moving();
       this.rig.update(dt);
+      const busy = moving || this.busyChecks.some((f) => f());
+      // idle: redraw at a gentle pace (the sea still moves); busy: every frame
+      if (!busy && this.dirty <= 0 && now - this.lastRender < 66) return;
+      if (this.dirty > 0) this.dirty--;
+      this.lastRender = now;
       const pxw = this.pxWorld();
       const h = this.rig.height;
       const far = this.rig.far();
@@ -198,6 +310,7 @@ export class MapRenderer {
       const s = far * far * (3 - 2 * far);
       const pol = THREE.MathUtils.lerp(0.06, 0.8, s);
       this.terrain.frame(t, far, pxw, this.terrain.uniforms.uSelected.value, this.terrain.uniforms.uHover.value, this.physical, pol);
+      this.terrain.updateLod(this.camera, this.canvas.clientHeight || window.innerHeight);
       for (const m of [this.borders.material, this.rivers.material]) {
         m.uniforms.uPx.value = pxw;
         m.uniforms.uFar.value = far;
@@ -205,19 +318,30 @@ export class MapRenderer {
       }
       const fog = this.scene.fog as THREE.Fog;
       fog.near = h * 2.2;
-      fog.far = h * 7 + 60;
+      fog.far = h * 6 + 50;
       // keep the sun's shadow frustum on what the camera looks at
       const tx = this.rig.target.x, tz = this.rig.target.y;
-      const span = Math.min(70, Math.max(3, h * 1.1));
+      const span = Math.min(40, Math.max(3, h * 1.1));
       this.sun.position.set(tx - span * 0.55, span * 1.5, tz + span * 0.45);
       this.sun.target.position.set(tx, 0, tz);
-      const cam = this.sun.shadow.camera as THREE.OrthographicCamera;
-      cam.left = -span; cam.right = span; cam.top = span; cam.bottom = -span;
-      cam.near = 0.1; cam.far = span * 4;
-      cam.updateProjectionMatrix();
-      this.sun.castShadow = h < 80;
+      if (this.sun.castShadow) {
+        const cam = this.sun.shadow.camera as THREE.OrthographicCamera;
+        cam.left = -span; cam.right = span; cam.top = span; cam.bottom = -span;
+        cam.near = 0.1; cam.far = span * 4;
+        cam.updateProjectionMatrix();
+        this.sun.shadow.needsUpdate = true;
+      }
       for (const f of this.frameHooks) f(dt, t);
       this.renderer.render(this.scene, this.camera);
+      const ms = performance.now() - now;
+      if (busy) this.govern(Math.max(ms, now - lastFrame), now);
+      lastFrame = now;
+      fpsCount++;
+      if (now - fpsT > 1000) {
+        this.fps = Math.round((fpsCount * 1000) / (now - fpsT));
+        fpsCount = 0;
+        fpsT = now;
+      }
     };
     loop();
   }

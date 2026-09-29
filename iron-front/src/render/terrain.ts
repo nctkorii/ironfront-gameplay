@@ -71,14 +71,33 @@ const COLOUR = /* glsl */ `
   vec3 water = mix(vec3(0.030, 0.105, 0.135), vec3(0.006, 0.026, 0.058), sqrt(dn));
   float w1 = fbm(wp * 1.3 + vec2(uTime * 0.03, uTime * 0.02));
   float w2 = fbm(wp * 4.1 - vec2(uTime * 0.05, -uTime * 0.035));
-  gWaterN = normalize(vec3((w1 - 0.5) * 0.28 + (w2 - 0.5) * 0.12, 1.0, (w2 - 0.5) * 0.28 - (w1 - 0.5) * 0.1));
+  // the swell only close up: from afar it would alias into glitter
+  float swell = near * near;
+  gWaterN = normalize(vec3(((w1 - 0.5) * 0.28 + (w2 - 0.5) * 0.12) * swell, 1.0, ((w2 - 0.5) * 0.28 - (w1 - 0.5) * 0.1) * swell));
   float surf = smoothstep(0.55, 1.0, sin(depth * 1.4 - uTime * 1.2)) * (1.0 - smoothstep(0.0, 6.0, depth));
   water += vec3(0.02, 0.035, 0.04) * surf * near;
 
-  // ---- land: the painted colours, with fields, meadows and scrub close up
+  // ---- land: the painted colours, with forest canopy, fields, meadows and desert dunes close up
   vec3 paint = texture(uPaint, uvm).rgb;
   paint *= 0.9 + 0.18 * fbm(wp * 3.1 + 17.0) * (0.4 + 0.6 * near);
   paint *= 0.94 + 0.1 * vnoise(wp * 23.0) * near;
+  {
+    // woodland (the painted dark greens): a mottled canopy of crowns and clearings
+    float green = paint.g - max(paint.r, paint.b);
+    float forest = smoothstep(0.015, 0.06, green) * (1.0 - smoothstep(0.14, 0.3, paint.g));
+    float crowns = fbm(wp * 42.0) * 0.6 + vnoise(wp * 140.0) * 0.4;
+    paint *= mix(1.0, 0.72 + 0.42 * crowns, forest * near);
+    paint = mix(paint, paint * vec3(0.86, 1.0, 0.84), forest * 0.35);
+    // sand seas: long dune ripples
+    float sand = smoothstep(0.06, 0.16, paint.r - paint.b) * smoothstep(0.2, 0.4, paint.r) * (1.0 - forest);
+    float dune = sin(wp.x * 38.0 + wp.y * 12.0 + fbm(wp * 4.0) * 9.0) * 0.5 + 0.5;
+    paint *= mix(1.0, 0.9 + 0.16 * dune, sand * near);
+    // open farmland: a faint patchwork of fields
+    float farm = smoothstep(0.02, 0.05, green) * smoothstep(0.12, 0.2, paint.g) * (1.0 - forest);
+    vec2 fc = floor(wp * 9.0 + vec2(fbm(wp * 2.0), fbm(wp * 2.0 + 7.0)) * 3.0);
+    float field = hash21(fc);
+    paint *= mix(1.0, 0.9 + 0.2 * field, farm * near * 0.8);
+  }
   vec4 A = provA(id);
   int flags = int(A.a * 255.0 + 0.5);
   float pol = uMode == 1 ? 0.1 : uPol;
@@ -103,6 +122,9 @@ const COLOUR = /* glsl */ `
   col = mix(col, vec3(0.55, 0.49, 0.36), (1.0 - smoothstep(0.0, 0.8, sd)) * land * near * 0.6);
 
   vec3 c = mix(water, col, land);
+  // the ends of the world: a polar mist rather than an edge
+  float polar = 1.0 - smoothstep(0.0, 0.045, uvm.y) * (1.0 - smoothstep(0.955, 1.0, uvm.y));
+  c = mix(c, uvm.y < 0.5 ? vec3(0.78, 0.84, 0.88) : vec3(0.2, 0.27, 0.32), polar * 0.85);
   float outline = 1.0 - smoothstep(0.0, aa * 1.6 + 0.08, abs(sd));
   c = mix(c, vec3(0.03, 0.03, 0.028), outline * mix(0.3, 0.6, uFar));
   diffuseColor.rgb = c;
@@ -241,15 +263,27 @@ export class Terrain {
     return out;
   }
 
+  /** Chunks of the terrain, each with three levels of detail (every vertex, every 2nd, every 4th). */
+  private chunks: { lods: THREE.BufferGeometry[]; meshes: THREE.Mesh[]; cx: number; cz: number; lod: number }[] = [];
+
   private buildMesh() {
     const { gw, gh, grid } = initGround(this.map);
     const C = 64;
+    const SKIRT = 0.06;
     for (let cy = 0; cy < gh - 1; cy += C)
       for (let cx = 0; cx < gw - 1; cx += C) {
         const w = Math.min(C, gw - 1 - cx), h = Math.min(C, gh - 1 - cy);
-        const pos = new Float32Array((w + 1) * (h + 1) * 3);
-        const nrm = new Float32Array((w + 1) * (h + 1) * 3);
-        const uv = new Float32Array((w + 1) * (h + 1) * 2);
+        const nv = (w + 1) * (h + 1);
+        // perimeter vertices get a copy hanging below the surface (the skirt that hides seams between levels of detail)
+        const perim: number[] = [];
+        for (let i = 0; i <= w; i++) perim.push(i);
+        for (let j = 1; j <= h; j++) perim.push(j * (w + 1) + w);
+        for (let i = w - 1; i >= 0; i--) perim.push(h * (w + 1) + i);
+        for (let j = h - 1; j >= 1; j--) perim.push(j * (w + 1));
+        const total = nv + perim.length;
+        const pos = new Float32Array(total * 3);
+        const nrm = new Float32Array(total * 3);
+        const uv = new Float32Array(total * 2);
         for (let j = 0; j <= h; j++)
           for (let i = 0; i <= w; i++) {
             const gx = cx + i, gy = cy + j;
@@ -266,29 +300,78 @@ export class Terrain {
             const l = Math.hypot(nx, ny, nz);
             nrm[k * 3] = nx / l; nrm[k * 3 + 1] = ny / l; nrm[k * 3 + 2] = nz / l;
           }
-        const idx = new Uint32Array(w * h * 6);
-        let t = 0;
-        for (let j = 0; j < h; j++)
-          for (let i = 0; i < w; i++) {
-            const a = j * (w + 1) + i, b = a + 1, c = a + (w + 1), d = c + 1;
-            idx[t++] = a; idx[t++] = c; idx[t++] = b;
-            idx[t++] = b; idx[t++] = c; idx[t++] = d;
-          }
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-        geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-        geo.setAttribute('aMapUv', new THREE.BufferAttribute(uv, 2));
-        geo.setIndex(new THREE.BufferAttribute(idx, 1));
-        geo.computeBoundingSphere();
-        geo.computeBoundingBox();
+        perim.forEach((src, n) => {
+          const k = nv + n;
+          pos[k * 3] = pos[src * 3]; pos[k * 3 + 1] = pos[src * 3 + 1] - SKIRT; pos[k * 3 + 2] = pos[src * 3 + 2];
+          nrm[k * 3] = nrm[src * 3]; nrm[k * 3 + 1] = nrm[src * 3 + 1]; nrm[k * 3 + 2] = nrm[src * 3 + 2];
+          uv[k * 2] = uv[src * 2]; uv[k * 2 + 1] = uv[src * 2 + 1];
+        });
+        const skirtOf = new Map<number, number>();
+        perim.forEach((src, n) => skirtOf.set(src, nv + n));
+        const aPos = new THREE.BufferAttribute(pos, 3), aNrm = new THREE.BufferAttribute(nrm, 3), aUv = new THREE.BufferAttribute(uv, 2);
+        const lods: THREE.BufferGeometry[] = [];
+        for (const step of [1, 2, 4]) {
+          const cols: number[] = [], rows: number[] = [];
+          for (let i = 0; i < w; i += step) cols.push(i);
+          cols.push(w);
+          for (let j = 0; j < h; j += step) rows.push(j);
+          rows.push(h);
+          const idx: number[] = [];
+          for (let r = 0; r + 1 < rows.length; r++)
+            for (let c = 0; c + 1 < cols.length; c++) {
+              const a = rows[r] * (w + 1) + cols[c], b = rows[r] * (w + 1) + cols[c + 1];
+              const cc = rows[r + 1] * (w + 1) + cols[c], d = rows[r + 1] * (w + 1) + cols[c + 1];
+              idx.push(a, cc, b, b, cc, d);
+            }
+          // skirts along the four edges at this level's spacing
+          const edge = (list: number[]) => {
+            for (let k = 0; k + 1 < list.length; k++) {
+              const a = list[k], b = list[k + 1];
+              const sa = skirtOf.get(a)!, sb = skirtOf.get(b)!;
+              idx.push(a, sa, b, b, sa, sb, a, b, sa, b, sb, sa);
+            }
+          };
+          edge(cols.map((i) => i));
+          edge(cols.map((i) => h * (w + 1) + i));
+          edge(rows.map((j) => j * (w + 1)));
+          edge(rows.map((j) => j * (w + 1) + w));
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', aPos);
+          geo.setAttribute('normal', aNrm);
+          geo.setAttribute('aMapUv', aUv);
+          geo.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
+          geo.computeBoundingSphere();
+          lods.push(geo);
+        }
+        const meshes: THREE.Mesh[] = [];
         // three copies: west, centre, east, so the world wraps
         for (const off of [-WORLD_W, 0, WORLD_W]) {
-          const mesh = new THREE.Mesh(geo, this.material);
+          const mesh = new THREE.Mesh(lods[0], this.material);
           mesh.position.x = off;
           mesh.receiveShadow = true;
           this.group.add(mesh);
+          meshes.push(mesh);
         }
+        const bs = lods[0].boundingSphere!;
+        this.chunks.push({ lods, meshes, cx: bs.center.x, cz: bs.center.z, lod: 0 });
       }
+  }
+
+  /** Pick each chunk's level of detail from its distance to the camera (a quad should span at least ~10 pixels). */
+  updateLod(camera: THREE.Camera, viewportH: number) {
+    const cp = camera.position;
+    const pxPerUnitAt1 = viewportH / (2 * Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov / 2)));
+    const quad = STEP * WORLD_PER_PX;
+    for (const ch of this.chunks) {
+      for (let k = 0; k < 3; k++) {
+        const m = ch.meshes[k];
+        const dx = ch.cx + m.position.x - cp.x, dz = ch.cz - cp.z;
+        const dist = Math.max(0.1, Math.hypot(dx, dz, cp.y) - 18);
+        const px = (quad * pxPerUnitAt1) / dist;
+        const lod = px > 10 ? 0 : px * 2 > 10 ? 1 : 2;
+        if (m.geometry !== ch.lods[lod]) m.geometry = ch.lods[lod];
+      }
+    }
   }
 
   upload() {

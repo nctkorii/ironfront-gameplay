@@ -5,6 +5,17 @@ const SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'O
 
 export const fmtDate = (d: GameDate) => `${SHORT[d.m - 1]} ${d.y}`;
 export const fmtMonth = (d: GameDate) => `${MONTHS[d.m - 1]} ${d.y}`;
+/** "12 March 1905" */
+export const fmtDay = (d: GameDate) => `${d.d ?? 1} ${MONTHS[d.m - 1]} ${d.y}`;
+/** "3 days", "2 months", "1 year 4 months" */
+export const fmtSpan = (days: number) => {
+  const d = Math.max(0, Math.ceil(days));
+  if (d < 45) return `${d} day${d === 1 ? '' : 's'}`;
+  const m = Math.round(d / 30.4);
+  if (m < 12) return `${m} months`;
+  const y = Math.floor(m / 12), r = m % 12;
+  return `${y} year${y > 1 ? 's' : ''}${r ? ` ${r} month${r > 1 ? 's' : ''}` : ''}`;
+};
 
 function big(a: number, digits = 2): string {
   const x = Math.abs(a);

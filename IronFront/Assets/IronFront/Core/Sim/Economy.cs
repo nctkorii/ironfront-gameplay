@@ -118,8 +118,14 @@ namespace IronFront.Core.Sim
             a.Exports = a.Gdp * openness * 0.5 / 12;
             a.Tariffs = a.Exports * trade.Tariff;
 
+            // contracted trade: coal and iron shipments make good missing raw materials
+            coal += (int)Math.Round(Trade.In(g, tag, Good.Coal));
+            iron += (int)Math.Round(Trade.In(g, tag, Good.Iron));
+            a.TradeIn = Trade.Received(g, tag);
+            a.TradeOut = Trade.Paid(g, tag);
+
             // oil
-            a.OilProd = oil + (m.Oil > 0 ? factories * m.Oil * 25_000 : 0);
+            a.OilProd = oil + (m.Oil > 0 ? factories * m.Oil * 25_000 : 0) + Trade.In(g, tag, Good.Oil) - Trade.Out(g, tag, Good.Oil);
             double oilUse = 0;
             foreach (var u in g.Units.Values)
             {
@@ -145,12 +151,12 @@ namespace IronFront.Core.Sim
             else a.OilShortage = true;
 
             a.GoldIncome = gold * F * 0.15 / 12;
-            a.Revenue = a.Tax + a.Tariffs + a.OilIncome + a.GoldIncome;
+            a.Revenue = a.Tax + a.Tariffs + a.OilIncome + a.GoldIncome + a.TradeIn;
 
             // spending
             var econ = LawData.ById.TryGetValue(n.Law(LawCategory.Economy) ?? "mixed", out var el) ? el : LawData.ById["mixed"];
             double civilShare = Math.Min(0.9, n.CivilBase * CivilLawFactor(n, econ));
-            a.Civil = a.Revenue * civilShare;
+            a.Civil = (a.Revenue - a.TradeIn) * civilShare;
             double upkeepF = F * MilitaryUpkeepFactor(g, n);
             foreach (var u in g.Units.Values) if (u.Owner == tag) a.Army += UnitData.Land[u.Type].Upkeep * upkeepF * (0.3 + 0.7 * u.Str / 100);
             foreach (var d in UnitData.Ships.Values) a.Navy += n.Navy[(int)d.Type] * d.Upkeep * F * (atWar ? 1.5 : 1) * (1 + (d.Type == ShipType.BB ? m.NavalBB * 0.5 : 0));
@@ -158,7 +164,7 @@ namespace IronFront.Core.Sim
             a.Interest = n.Debt * InterestRate(g, n, a.Gdp) / 12;
             a.ReparationsOut = n.Reparations.Sum(r => r.Share) * Math.Max(0, a.Revenue);
             a.Intel = n.IntelBudget.Values.Sum();
-            a.Net = a.Revenue - a.Civil - a.Army - a.Navy - a.Air - a.Interest - a.ReparationsOut - a.OilImports - a.Intel;
+            a.Net = a.Revenue - a.Civil - a.Army - a.Navy - a.Air - a.Interest - a.ReparationsOut - a.OilImports - a.Intel - a.TradeOut;
 
             // industry: military production capacity in dollars per month
             double resF = 1 + Math.Min(0.2, (coal + iron) * 0.02);
@@ -170,6 +176,8 @@ namespace IronFront.Core.Sim
                 a.ResourceNote = $"Missing {(coal == 0 ? "coal" : "")}{(miss == 2 ? " & " : "")}{(iron == 0 ? "iron ore" : "")} (−{Math.Round(pen * 100)}% industry{(imports ? ", imported" : "")})";
             }
             a.MilitaryCapacity = factories * 350_000 * F * Math.Max(0.2, 1 + m.Industry) * resF * (0.8 + 0.4 * n.Stability / 100);
+            // imported manufactures add to what the arsenals can turn out; exporting them takes a share away
+            a.MilitaryCapacity = Math.Max(0, a.MilitaryCapacity + (Trade.In(g, tag, Good.Goods) * 0.8 - Trade.Out(g, tag, Good.Goods) * 0.5) * F);
 
             var law = LawData.ById.TryGetValue(n.Law(LawCategory.Conscription) ?? "limited", out var cl) ? cl : LawData.ById["limited"];
             double rate = law.Conscription * (1 + m.Manpower);
@@ -318,14 +326,12 @@ namespace IronFront.Core.Sim
             n.Constructions.RemoveAll(c => c.Months <= 0);
             foreach (var c in finished) CompleteConstruction(g, tag, c.Prov, c.Kind);
 
-            // military production, throttled by industrial capacity
-            double demand = n.Production.Sum(it => ItemMonthlyCost(g, tag, it));
+            // warships, aircraft and armour are throttled by industrial capacity (the work itself goes on day by day);
+            // divisions of foot and horse assemble from the reserves in days
+            double demand = n.Production.Where(it => Industrial(it.Kind)).Sum(it => ItemMonthlyCost(g, tag, it));
             double speed = demand <= 0 ? 1 : Math.Min(1, a.MilitaryCapacity / demand);
             a.Production = Math.Min(demand, a.MilitaryCapacity);
-            foreach (var it in n.Production) it.Months -= speed;
-            var built = n.Production.Where(i => i.Months <= 0).ToList();
-            n.Production.RemoveAll(i => i.Months <= 0);
-            foreach (var b in built) Deliver(g, tag, b.Kind, b.Prov);
+            a.ProdSpeed = speed;
 
             // road & railway projects, spy networks
             Roads.MonthlyProjects(g, n, m);
@@ -399,13 +405,36 @@ namespace IronFront.Core.Sim
             return 0;
         }
 
-        public static int BuildMonths(string kind)
+        /// <summary>Days from order to delivery: a division assembles from its reservists in days; a battleship takes two years.</summary>
+        public static int BuildDays(string kind)
         {
             var land = UnitData.LandById(kind);
-            if (land != null) return land.Months;
+            if (land != null) return land.Days;
             var ship = UnitData.ShipById(kind);
-            if (ship != null) return ship.Months;
-            return UnitData.AirById(kind)?.Months ?? 3;
+            if (ship != null) return ship.Months * 30;
+            return (UnitData.AirById(kind)?.Months ?? 3) * 30;
+        }
+
+        /// <summary>Items made in factories (and so limited by industrial capacity).</summary>
+        public static bool Industrial(string kind)
+        {
+            var land = UnitData.LandById(kind);
+            return land == null || land.Motor;
+        }
+
+        /// <summary>A day of work on every order in every nation.</summary>
+        public static void ProductionDay(GameState g)
+        {
+            foreach (var n in g.Nations.Values)
+            {
+                if (!n.Alive || n.Production.Count == 0) continue;
+                double speed = n.Last != null && n.Last.ProdSpeed > 0 ? n.Last.ProdSpeed : 1;
+                foreach (var it in n.Production) it.Days -= Industrial(it.Kind) ? speed : 1;
+                if (!n.Production.Any(i => i.Days <= 0)) continue;
+                var built = n.Production.Where(i => i.Days <= 0).ToList();
+                n.Production.RemoveAll(i => i.Days <= 0);
+                foreach (var b in built) Deliver(g, n.Tag, b.Kind, b.Prov);
+            }
         }
 
         public static double BuildMen(string kind)
@@ -424,7 +453,7 @@ namespace IronFront.Core.Sim
             UnitData.LandById(kind)?.Tech ?? UnitData.ShipById(kind)?.Tech ?? UnitData.AirById(kind)?.Tech;
 
         /// <summary>Money flowing into an item each month of production (its cost spread over its build time).</summary>
-        static double ItemMonthlyCost(GameState g, string tag, ProductionItem it) => BuildCost(g, tag, it.Kind) / Math.Max(1, it.Total);
+        static double ItemMonthlyCost(GameState g, string tag, ProductionItem it) => BuildCost(g, tag, it.Kind) / Math.Max(1, it.TotalDays / 30);
 
         public static string CanBuild(GameState g, string tag, string kind)
         {
@@ -445,8 +474,8 @@ namespace IronFront.Core.Sim
             var n = g.Nations[tag];
             n.Treasury -= BuildCost(g, tag, kind);
             n.Manpower -= BuildMen(kind);
-            int months = BuildMonths(kind);
-            n.Production.Add(new ProductionItem { Kind = kind, Prov = prov, Months = months, Total = months });
+            int days = BuildDays(kind);
+            n.Production.Add(new ProductionItem { Kind = kind, Prov = prov, Days = days, TotalDays = days });
             return true;
         }
 
@@ -466,9 +495,9 @@ namespace IronFront.Core.Sim
                     target = any.Id;
                 }
                 int id = g.NextUnitId++;
-                g.Units[id] = new Unit { Id = id, Owner = tag, Type = land.Type, Prov = target };
+                g.Units[id] = new Unit { Id = id, Owner = tag, Type = land.Type, Prov = target, Name = DivisionNames.Next(g, tag, land.Type), Days = 1 };
                 Cache.TouchUnits(g);
-                if (tag == g.Player) GameLog.Add(g, $"A new {land.Name} is ready in {g.Provinces[target].Name}.", LogKind.Good, target, tag);
+                if (tag == g.Player) GameLog.Add(g, $"The {g.Units[id].Name} has assembled in {g.Provinces[target].Name}.", LogKind.Good, target, tag);
                 return;
             }
             var ship = UnitData.ShipById(kind);
@@ -513,6 +542,23 @@ namespace IronFront.Core.Sim
             return baseCost * F * colonial;
         }
 
+        /// <summary>
+        /// The most factory levels a province can support: set by its development, its population and whether it
+        /// mines coal or iron (Manchester or the Ruhr can grow to 11; a rural district only to 3 or 4).
+        /// </summary>
+        public static int MaxFactories(Province p)
+        {
+            double pop = Math.Sqrt(Math.Max(0, p.Pop) / 1e6);
+            int cap = (int)Math.Round(p.Dev * 0.8 + pop * 1.2 + (p.Res == Resource.Coal || p.Res == Resource.Iron ? 1 : 0));
+            return Math.Max(Math.Max(1, p.Ind), Math.Min(12, cap));
+        }
+
+        public static readonly string[] FactoryLevelNames =
+        {
+            "No industry", "Workshops", "Mill town", "Manufacturing town", "Industrial town", "Factory district",
+            "Industrial city", "Industrial centre", "Industrial region", "Heavy-industry region", "Industrial heartland", "Arsenal of the nation", "Arsenal of the nation",
+        };
+
         public static int ConstructionMonths(ConstructionKind k) => k == ConstructionKind.Factory ? BuildCosts.FactoryMonths : k == ConstructionKind.Fort ? BuildCosts.FortMonths : BuildCosts.DevelopMonths;
 
         public static int ConstructionSlots(GameState g, string tag)
@@ -528,7 +574,7 @@ namespace IronFront.Core.Sim
             if (p.Owner != tag || p.Controller != tag) return "Not under your control";
             if (n.Constructions.Count >= ConstructionSlots(g, tag)) return "All construction slots busy";
             if (n.Constructions.Any(c => c.Prov == prov && c.Kind == kind)) return "Already under construction";
-            if (kind == ConstructionKind.Factory && p.Ind >= Math.Max(2, p.Dev + 2)) return "Needs more development first";
+            if (kind == ConstructionKind.Factory && p.Ind >= MaxFactories(p)) return $"Factory level {p.Ind}/{MaxFactories(p)} — the province can hold no more industry (raise its development)";
             if (kind == ConstructionKind.Fort && p.Fort >= 3) return "Maximum reached";
             if (kind == ConstructionKind.Develop && p.Dev >= 10) return "Maximum reached";
             double cost = ConstructionCost(g, tag, prov, kind);

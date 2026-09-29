@@ -22,6 +22,9 @@ namespace IronFront.Tools
         /// <summary>River polylines in map pixels, added by the caller (Natural Earth centrelines).</summary>
         public static List<object> Rivers;
 
+        /// <summary>Surveyed road routes between neighbouring provinces, added by the caller.</summary>
+        public static List<(int a, int b, float[] pts)> Routes;
+
         public static void Write(MapData map, string dir)
         {
             Directory.CreateDirectory(dir);
@@ -138,6 +141,7 @@ namespace IronFront.Tools
             {
                 ["width"] = map.Width, ["height"] = map.Height, ["worldPerPx"] = (double)Projection.WorldPerPx, ["oceanBody"] = map.OceanBody,
                 ["provinces"] = provs, ["borders"] = borders, ["rivers"] = Rivers ?? new List<object>(),
+                ["routes"] = (Routes ?? new List<(int, int, float[])>()).Select(r => (object)new List<object> { r.a, r.b }.Concat(Nums(r.pts)).ToList()).ToList(),
             };
             using var fs = File.Create(file);
             using var gz = new GZipStream(fs, CompressionLevel.Optimal);

@@ -189,6 +189,8 @@ namespace IronFront.Core.Sim
             g.Wars.Add(boer);
             g.Flags["boer_war"] = 1;
 
+            // the governments of 1900 take office before the economy is calibrated (their ministers' traits count)
+            Leaders.Init(g);
             Roads.BuildInitialNetwork(g);
             Cache.TouchMods(g);
             Cache.TouchUnits(g);
@@ -211,7 +213,7 @@ namespace IronFront.Core.Sim
         static void Place(GameState g, string tag, int prov, UnitType type)
         {
             int id = g.NextUnitId++;
-            g.Units[id] = new Unit { Id = id, Owner = tag, Type = type, Prov = prov, Entrench = 1, Exp = 0.1 };
+            g.Units[id] = new Unit { Id = id, Owner = tag, Type = type, Prov = prov, Entrench = 1, Exp = 0.1, Name = DivisionNames.Next(g, tag, type) };
         }
 
         /// <summary>Copy the map geometry (not saved) onto the provinces. Call after loading a save too.</summary>

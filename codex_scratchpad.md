@@ -1,5 +1,8 @@
 ## Session Log
 
+- 2026-09-29 — GitHub folder upload: identified the top-level Git repo as the source of truth, including both `IronFront/` and `iron-front/`; the nested web repo has a placeholder remote, but top-level files are tracked normally. User chose a new private `ironfront-gameplay` repo. No mistakes or corrections so far. Next time, stage and push from the top level so GitHub preserves the folder tree.
+- 2026-09-29 — Unity folder dependency question: traced the web WebAssembly build to C# under `IronFront/Assets/IronFront/Core/` and map generation to `IronFront/Assets/IronFront/Resources/`. No mistakes or user corrections. Project references showed why web development edits Unity-folder files. Next time, warn that deleting the whole Unity folder breaks engine and map rebuilds; only separate it after relocating shared sources and updating paths.
+- 2026-09-28 16:55 EDT — Folder roles: confirmed `iron-front/` is the playable Vite/Preact web and Electron app, while `IronFront/` is the Unity project and source of the shared C# rules compiled into browser WebAssembly. No mistakes or user corrections. Project references made the dependency clear. Next time, describe both as parts of the game and specify which folder to edit for UI versus rules.
 - 2026-09-28 16:05 EDT — Feature inventory: reviewed the edited Vite UI and shared C# simulation, grouped implemented systems by sector, and ran the `webtest` smoke test through 12 turns with save/load. No mistakes or user corrections. Source review and the API test worked; a full browser playthrough was not performed. Next time, distinguish code-backed features from depth limits and verify marketing copy against simulation rules.
 - 2026-09-28 15:58 EDT — Public hosting guidance: confirmed `iron-front/dist/` is a 25 MB self-contained static build with the browser engine; no deployment target or Git remote is configured. No mistakes or user corrections. Netlify Drop documentation supports deploying this prebuilt folder directly. Next time, distinguish a local preview from a public live URL before describing hosting.
 - 2026-09-28 15:54 EDT — Iron Front browser preview: identified `iron-front/` as the editable web app, rebuilt its .NET browser engine and Vite app, and started a local preview at http://127.0.0.1:5173/. Mistake: initially looked for this scratchpad at the repo root before finding the older copy inside `iron-front/`; created the required root file. No user corrections. Builds and HTTP checks passed; full gameplay remains for the user to inspect. Next time, read this root scratchpad first and check for nested history.
@@ -18,12 +21,15 @@
 
 ## User Preferences
 
+- For the whole `Mandate of Heaven` project, preserve the directory structure in a private GitHub repository named `ironfront-gameplay`.
 - The user wants Iron Front available at a public live URL for progress checks.
 - For progress checks, run the latest edited web game locally and provide a direct browser link.
 - Preserve existing game features while preparing previews.
 
 ## Repo-Specific Conventions
 
+- Do not remove `IronFront/` wholesale while `tools/Core/IronFront.Core.csproj` and `tools/Sim/Program.cs` reference its Core and Resources files.
+- `iron-front/` is the web/Electron app; `IronFront/Assets/IronFront/Core/` holds shared C# game rules used by both Unity and the browser WebAssembly engine.
 - Run web commands from `iron-front/`; the browser engine comes from `tools/Web/` via `npm run engine`.
 - An older scratchpad with desktop packaging history lives at `iron-front/codex_scratchpad.md`.
 

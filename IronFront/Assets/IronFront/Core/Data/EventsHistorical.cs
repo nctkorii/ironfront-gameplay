@@ -255,7 +255,8 @@ namespace IronFront.Core.Data
             L.Add(new EventDef
             {
                 Id = "young_turks", Title = "The Young Turk Revolution", Pic = "revolution", Who = new[] { "OTT" }, FromY = 1908, FromM = 7, News = true,
-                Trigger = (g, t) => g.Nations["OTT"].Gov == Gov.AbsoluteMonarchy,
+                // a revolution needs discontent: an unstable empire or a strong nationalist movement in the army
+                Trigger = (g, t) => g.Nations["OTT"].Gov == Gov.AbsoluteMonarchy && (g.Nations["OTT"].Stability < 55 || g.Nations["OTT"].Pop[(int)Ideology.Nat] >= 15 || g.Nations["OTT"].WarExhaustion > 20),
                 Desc = "Officers of the Committee of Union and Progress march on Constantinople and force the Sultan to restore the constitution of 1876. Crowds of Turks, Greeks, Armenians and Arabs celebrate together — for now.",
                 Options =
                 {
@@ -294,7 +295,7 @@ namespace IronFront.Core.Data
             L.Add(new EventDef
             {
                 Id = "xinhai_revolution", Title = "The Xinhai Revolution", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1911, FromM = 10, News = true,
-                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy && (g.Nations["CHI"].Stability < 50 || g.Nations["CHI"].WarExhaustion > 20 || g.Nations["CHI"].Pop[(int)Ideology.Nat] >= 20),
                 Desc = "An accidental bomb blast in Wuchang sparks a mutiny, and province after province declares for the revolutionaries. Sun Yat-sen returns from exile. The child emperor's regents weigh abdication.",
                 Options =
                 {
@@ -607,7 +608,8 @@ namespace IronFront.Core.Data
             L.Add(new EventDef
             {
                 Id = "irish_free_state", Title = "The Anglo-Irish Treaty", Pic = "diplomacy", Who = new[] { "GBR" }, FromY = 1921, FromM = 12, News = true,
-                Trigger = (g, t) => Owns(g, "GBR", "Dublin"),
+                // only after a war has exhausted Britain or unrest has shaken it — not out of a clear sky
+                Trigger = (g, t) => Owns(g, "GBR", "Dublin") && (g.Nations["GBR"].WarExhaustion > 10 || g.Nations["GBR"].Stability < 60 || g.GetFlag("great_war") > 0),
                 Desc = "After the Easter Rising and a bitter guerrilla war, Sinn Féin's delegates are in London. They will accept a Free State in the south; the six counties of Ulster will stay British.",
                 Options =
                 {
@@ -807,7 +809,7 @@ namespace IronFront.Core.Data
             L.Add(new EventDef
             {
                 Id = "spanish_civil_war", Title = "The Spanish Civil War", Pic = "revolution", Who = new[] { "SPA" }, FromY = 1936, FromM = 7, News = true,
-                Trigger = (g, t) => g.Nations["SPA"].Gov != Gov.Fascist,
+                Trigger = (g, t) => g.Nations["SPA"].Gov != Gov.Fascist && g.Nations["SPA"].Stability < 50 && (g.Nations["SPA"].Pop[(int)Ideology.Nat] >= 15 || g.Nations["SPA"].Pop[(int)Ideology.Soc] >= 20),
                 Desc = "General Franco's Army of Africa rises against the Popular Front government. Germany and Italy send aid to the Nationalists, the Soviet Union to the Republic.",
                 Options =
                 {

@@ -12,7 +12,12 @@ namespace IronFront.Core.Data
         public UnitType Type;
         public string Id, Name, Short, Tech, Desc;
         public double Cost, Upkeep, Men;
-        public int Months;
+        /// <summary>
+        /// Days to assemble from trained reservists. In August 1914 French active units reached war strength on the
+        /// 2nd–3rd day of mobilisation, reserve regiments on the 3rd–5th, cavalry and artillery moved from the 3rd–4th;
+        /// motorised and armoured formations also wait on vehicles from the depots and factories.
+        /// </summary>
+        public int Days;
         public double Atk, Def;
         /// <summary>March speed on a good road, km per day.</summary>
         public double Speed;
@@ -44,28 +49,28 @@ namespace IronFront.Core.Data
         {
             [UnitType.Inf] = new LandUnitDef
             {
-                Type = UnitType.Inf, Id = "inf", Name = "Infantry Division", Short = "INF", Cost = 1_500_000, Upkeep = 312_500, Men = 15_000, Months = 3,
+                Type = UnitType.Inf, Id = "inf", Name = "Infantry Division", Short = "INF", Cost = 1_500_000, Upkeep = 312_500, Men = 15_000, Days = 3,
                 Atk = 4, Def = 5, Speed = 24, Desc = "15,000 riflemen with machine-gun companies, field kitchens and horse-drawn trains. Cheap, sturdy, good at holding ground.",
             },
             [UnitType.Cav] = new LandUnitDef
             {
-                Type = UnitType.Cav, Id = "cav", Name = "Cavalry Division", Short = "CAV", Cost = 2_000_000, Upkeep = 200_000, Men = 7_000, Months = 3,
+                Type = UnitType.Cav, Id = "cav", Name = "Cavalry Division", Short = "CAV", Cost = 2_000_000, Upkeep = 200_000, Men = 7_000, Days = 3,
                 Atk = 5, Def = 3, Speed = 36, Desc = "Seven thousand sabres and 8,000 horses. Fast scouts and raiders — until they meet a machine gun.",
             },
             [UnitType.Art] = new LandUnitDef
             {
-                Type = UnitType.Art, Id = "art", Name = "Artillery Brigade", Short = "ART", Cost = 1_800_000, Upkeep = 125_000, Men = 4_000, Months = 4,
+                Type = UnitType.Art, Id = "art", Name = "Artillery Brigade", Short = "ART", Cost = 1_800_000, Upkeep = 125_000, Men = 4_000, Days = 4,
                 Atk = 7, Def = 3, Speed = 20, Desc = "72 field guns and howitzers. Breaks fortifications and entrenched defenders; weak on its own.",
             },
             [UnitType.Tank] = new LandUnitDef
             {
-                Type = UnitType.Tank, Id = "tank", Name = "Armoured Division", Short = "ARM", Cost = 6_000_000, Upkeep = 450_000, Men = 10_000, Months = 6,
+                Type = UnitType.Tank, Id = "tank", Name = "Armoured Division", Short = "ARM", Cost = 6_000_000, Upkeep = 450_000, Men = 10_000, Days = 10,
                 Atk = 12, Def = 5, Speed = 40, Motor = true, OilPeace = 4_000, OilWar = 15_000, Tech = "tanks",
                 Desc = "Tanks, half-tracks and motorised support. Punches through trenches and exploits breakthroughs. Burns oil.",
             },
             [UnitType.Mot] = new LandUnitDef
             {
-                Type = UnitType.Mot, Id = "mot", Name = "Motorised Division", Short = "MOT", Cost = 3_500_000, Upkeep = 400_000, Men = 15_000, Months = 4,
+                Type = UnitType.Mot, Id = "mot", Name = "Motorised Division", Short = "MOT", Cost = 3_500_000, Upkeep = 400_000, Men = 15_000, Days = 6,
                 Atk = 6, Def = 6, Speed = 45, Motor = true, OilPeace = 2_500, OilWar = 9_000, Tech = "motorization",
                 Desc = "Truck-borne infantry that keeps pace with the tanks. Burns oil.",
             },

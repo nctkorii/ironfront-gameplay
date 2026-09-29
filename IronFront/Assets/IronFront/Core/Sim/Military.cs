@@ -26,7 +26,7 @@ namespace IronFront.Core.Sim
     {
         public const int CombatWidth = 6;
 
-        public static double DaysPerTurn(GameState g) => 30 * g.MonthsPerTurn;
+        public static double DaysPerTurn(GameState g) => 1;
 
         /// <summary>Divisions a province can feed before over-stacking attrition sets in (better roads, more).</summary>
         public static int StackLimit(GameState g, Province p)
@@ -64,6 +64,7 @@ namespace IronFront.Core.Sim
             if (d.Motor && (target.Terrain == 'M' || target.Terrain == 'J' || target.Terrain == 'S')) v *= 0.6;
             if (amphibious) v *= 0.5;
             else if (strait) v *= 0.75;
+            v *= 1 + Leaders.CommandBonus(g, u, true);
             return v;
         }
 
@@ -78,6 +79,10 @@ namespace IronFront.Core.Sim
             v *= 1 + p.Fort * 0.15;
             int ent = Math.Max(0, Math.Min(u.Entrench, entrenchLevels));
             v *= 1 + ent * (0.15 + m.Entrench);
+            // caught in column on the march, or dug in and waiting
+            if (u.Stance == Stance.March && u.Path.Count > 0) v *= 0.8;
+            else if (u.Stance == Stance.Entrench) v *= 1.1;
+            v *= 1 + Leaders.CommandBonus(g, u, false);
             return v;
         }
 
@@ -266,9 +271,160 @@ namespace IronFront.Core.Sim
             return report;
         }
 
+        // ---- battles fought day by day -----------------------------------------------------------------
+
+        /// <summary>How far along a link attackers stand when they make contact with the defenders.</summary>
+        public static double ContactKm(RoadEdge e) => Math.Max(0, Math.Min(e.Km * 0.42, e.Km - 0.5));
+
+        /// <summary>Divisions of <paramref name="tag"/> committed to a battle.</summary>
+        public static List<Unit> Attackers(GameState g, Battle b) =>
+            g.Units.Values.Where(u => u.Battle == b.Id && u.Transit == null && u.Path.Count > 0 && u.Path[0] == b.Prov).ToList();
+
+        public static List<Unit> Defenders(GameState g, Battle b) => Q.HostileUnitsIn(g, b.Attacker, b.Prov);
+
+        /// <summary>Commit a group that has reached the enemy line to the battle for that province (joining one under way).</summary>
+        public static Battle Engage(GameState g, List<Unit> group, int prov)
+        {
+            string tag = group[0].Owner;
+            var b = g.Battles.FirstOrDefault(x => x.Prov == prov && (x.Attacker == tag || Q.WarAllies(g, tag).Contains(x.Attacker)));
+            if (b == null)
+            {
+                b = new Battle { Id = g.NextBattleId++, Prov = prov, Started = g.Day, Attacker = tag };
+                g.Battles.Add(b);
+                var p = g.Provinces[prov];
+                bool involvesPlayer = g.Player != null && (tag == g.Player || Q.HostileUnitsIn(g, tag, prov).Any(u => u.Owner == g.Player));
+                if (involvesPlayer) GameLog.Add(g, $"Battle of {p.Name} begins: {g.Nations[tag].Adj} troops attack.", LogKind.War, prov, tag, p.Controller);
+            }
+            foreach (var u in group)
+            {
+                u.Battle = b.Id;
+                u.Stance = Stance.March;
+                u.Entrench = 0;
+                if (!b.AttackerTags.Contains(u.Owner)) b.AttackerTags.Add(u.Owner);
+            }
+            foreach (var d in Defenders(g, b)) if (!b.DefenderTags.Contains(d.Owner)) b.DefenderTags.Add(d.Owner);
+            Cache.TouchUnits(g);
+            return b;
+        }
+
+        static void Bookkeep(GameState g, List<string> atkTags, List<string> defTags, double atkLoss, double defLoss, double swingBonus)
+        {
+            if (atkTags.Count == 0 || defTags.Count == 0) return;
+            string tag = atkTags[0];
+            foreach (var w in g.Wars)
+            {
+                char sa = Q.SideOf(w, tag);
+                if (sa == '\0') continue;
+                var opp = sa == 'A' ? w.Defenders : w.Attackers;
+                if (!defTags.Any(opp.Contains)) continue;
+                double swing = Math.Max(-3, Math.Min(3, (defLoss - atkLoss) / 6000.0)) + swingBonus;
+                w.BattleScore = Math.Max(-30, Math.Min(30, w.BattleScore + (sa == 'A' ? swing : -swing)));
+                foreach (var t in atkTags) { w.Casualties.TryGetValue(t, out var c); w.Casualties[t] = c + atkLoss / atkTags.Count; }
+                foreach (var t in defTags) { w.Casualties.TryGetValue(t, out var c); w.Casualties[t] = c + defLoss / defTags.Count; }
+            }
+            foreach (var t in atkTags) g.Nations[t].WarExhaustion += atkLoss / 15000.0 * 0.6 / atkTags.Count;
+            foreach (var t in defTags) g.Nations[t].WarExhaustion += defLoss / 15000.0 * 0.6 / defTags.Count;
+            foreach (var t in atkTags.Concat(defTags))
+            {
+                var cap = g.Nations[t].Capital;
+                if (cap > 0) g.Provinces[cap].Pop = Math.Max(1000, g.Provinces[cap].Pop - (atkTags.Contains(t) ? atkLoss / atkTags.Count : defLoss / defTags.Count) * 0.3);
+            }
+        }
+
+        /// <summary>One day of fighting in every battle: losses by the odds, the attack gaining or losing ground, and the outcome.</summary>
+        public static void FightBattles(GameState g)
+        {
+            foreach (var b in g.Battles.ToList())
+            {
+                var p = g.Provinces[b.Prov];
+                var attackers = Attackers(g, b);
+                var defenders = Defenders(g, b);
+                foreach (var d in defenders) if (!b.DefenderTags.Contains(d.Owner)) b.DefenderTags.Add(d.Owner);
+                if (attackers.Count == 0) { EndBattle(g, b, false, "called off"); continue; }
+                if (defenders.Count == 0) { EndBattle(g, b, true, "the defenders withdrew"); continue; }
+                var pv = Preview(g, attackers, b.Prov);
+                double R = Math.Max(0.05, Math.Min(20, pv.Ratio * Rand.Range(g, 0.9, 1.1)));
+                b.Ratio = R;
+                b.Days++;
+                double atkBefore = Men(attackers), defBefore = Men(defenders);
+                _lossRng = Rand.Next(g) * 233280;
+                ApplyLosses(defenders, 1.7 * Math.Pow(Math.Max(0.3, Math.Min(3.5, R)), 0.9));
+                ApplyLosses(attackers, 1.7 * Math.Pow(Math.Max(0.3, Math.Min(3.5, 1 / R)), 0.9));
+                double atkLoss = atkBefore - Men(attackers.Where(u => u.Str > 0)), defLoss = defBefore - Men(defenders.Where(u => u.Str > 0));
+                b.AtkLoss += atkLoss;
+                b.DefLoss += defLoss;
+                Bookkeep(g, b.AttackerTags, b.DefenderTags, atkLoss, defLoss, 0);
+                foreach (var u in attackers.Concat(defenders)) if (u.Str <= 0) g.Units.Remove(u.Id);
+                attackers = attackers.Where(u => u.Str > 0).ToList();
+                defenders = defenders.Where(u => u.Str > 0).ToList();
+                // trenches crumble under a sustained attack
+                if (R > 1.2) foreach (var d in defenders) if (Rand.Next(g) < 0.08 * R) d.Entrench = Math.Max(0, d.Entrench - 1);
+                b.Progress = Math.Max(0, Math.Min(100, b.Progress + (R - 1) * 9 + 2.5));
+                if (Rand.Next(g) < 0.01) Roads.Damage(g, b.Prov, 0.08);
+                p.Devastation = Math.Min(0.7, p.Devastation + 0.003);
+                Cache.TouchUnits(g);
+                double avgDef = defenders.Count > 0 ? defenders.Average(u => u.Str) : 0;
+                double avgAtk = attackers.Count > 0 ? attackers.Average(u => u.Str) : 0;
+                if (defenders.Count == 0 || b.Progress >= 100 || avgDef < 30) EndBattle(g, b, true, "the line broke");
+                else if (attackers.Count == 0 || avgAtk < 30 || (R < 0.6 && b.Days > 4)) EndBattle(g, b, false, "repulsed");
+            }
+        }
+
+        static void EndBattle(GameState g, Battle b, bool won, string how)
+        {
+            g.Battles.Remove(b);
+            var p = g.Provinces[b.Prov];
+            var attackers = g.Units.Values.Where(u => u.Battle == b.Id).ToList();
+            foreach (var u in attackers)
+            {
+                u.Battle = 0;
+                u.Exp = Math.Min(1, u.Exp + 0.05);
+                if (!won) { u.Path.Clear(); u.EdgeKm = 0; u.Stance = Stance.Idle; u.Prep = 1; }
+            }
+            int retreatedTo = -1, destroyed = 0;
+            if (won)
+            {
+                var defenders = Q.HostileUnitsIn(g, b.Attacker, b.Prov);
+                foreach (var t in defenders.Select(u => u.Owner).Distinct().ToList())
+                {
+                    int r = FindRetreat(g, t, b.Prov, b.Attacker);
+                    foreach (var u in defenders.Where(u => u.Owner == t))
+                    {
+                        if (r < 0) { g.Units.Remove(u.Id); destroyed++; continue; }
+                        u.Str = Math.Max(1, u.Str - 6);
+                        u.Prov = r;
+                        u.Entrench = 0;
+                        u.Stance = Stance.Idle;
+                        u.Prep = 1;
+                        u.Path.Clear();
+                        u.EdgeKm = 0;
+                        u.Battle = 0;
+                        retreatedTo = r;
+                    }
+                }
+                Bookkeep(g, b.AttackerTags, b.DefenderTags, 0, 0, 1);
+            }
+            else Bookkeep(g, b.AttackerTags, b.DefenderTags, 0, 0, -0.5);
+            foreach (var u in Q.UnitsIn(g, b.Prov)) if (b.DefenderTags.Contains(u.Owner)) u.Exp = Math.Min(1, u.Exp + 0.03);
+            Cache.TouchUnits(g);
+            var report = new BattleReport
+            {
+                Prov = b.Prov, Attackers = b.AttackerTags, Defenders = b.DefenderTags, AtkPower = b.Ratio, DefPower = 1,
+                AtkLoss = b.AtkLoss, DefLoss = b.DefLoss, Won = won, Destroyed = destroyed, RetreatedTo = retreatedTo,
+            };
+            g.LastBattles.Add(report);
+            bool involvesPlayer = b.AttackerTags.Contains(g.Player) || b.DefenderTags.Contains(g.Player);
+            string atkAdj = g.Nations.TryGetValue(b.Attacker, out var an) ? an.Adj : b.Attacker;
+            GameLog.Add(g, $"Battle of {p.Name} ({b.Days} days): {atkAdj} {(won ? "victory — " + how : "attack " + how)} (casualties {Util.Fmt.People(b.AtkLoss)} vs {Util.Fmt.People(b.DefLoss)}).",
+                involvesPlayer ? (won == b.AttackerTags.Contains(g.Player) ? LogKind.Good : LogKind.Bad) : LogKind.Battle, b.Prov, b.AttackerTags.Concat(b.DefenderTags).ToArray());
+        }
+
         // ---- orders ---------------------------------------------------------------------------------
 
-        /// <summary>Order a group in one province to march to a target along the fastest route.</summary>
+        /// <summary>Days needed to get moving from a stance: forming columns, or climbing out of the trenches.</summary>
+        public static double PrepDays(Stance s) => s == Stance.Entrench ? 1 : s == Stance.Idle ? 0.5 : 0;
+
+        /// <summary>Order a group in one province to march to a target along the fastest route (the march itself happens day by day).</summary>
         public static MoveResult MoveUnits(GameState g, List<Unit> units, int to)
         {
             if (units.Count == 0) return new MoveResult { Reason = "No units" };
@@ -276,48 +432,111 @@ namespace IronFront.Core.Sim
             var group = units.Where(u => u.Prov == from && u.Transit == null).ToList();
             if (group.Count == 0) return new MoveResult();
             var path = Roads.FindPath(g, group, from, to, out double days);
-            if (path == null || path.Count == 0) return new MoveResult { Reason = "No route — armies must follow roads in peacetime" };
+            if (path == null || path.Count == 0) return new MoveResult { Reason = "No route — divisions march only along roads and railways" };
+            double prep = 0;
             foreach (var u in group)
             {
                 // keep progress if continuing along the same first link
                 if (u.Path.Count == 0 || u.Path[0] != path[0]) u.EdgeKm = 0;
+                if (u.Battle != 0 && (u.Path.Count == 0 || u.Path[0] != path[0] || path.Count > 1)) u.Battle = 0;
+                if (u.Stance != Stance.March) u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
+                if (u.Stance == Stance.Entrench) u.Entrench = 0;
+                u.Stance = Stance.March;
+                u.Dig = 0;
                 u.Path = new List<int>(path);
+                prep = Math.Max(prep, u.Prep);
             }
-            var r = Advance(g, group);
-            r.Days = days;
-            return r;
+            Cache.TouchUnits(g);
+            return new MoveResult { Moved = true, Days = days + prep, Steps = new List<int>(path) };
         }
 
-        /// <summary>Walk a group along its path until its days run out; may fight at the destination.</summary>
+        /// <summary>Change what a group is doing. Entrenching halts a march; marching order forms the columns (ready to move off at once).</summary>
+        public static string SetStance(GameState g, List<Unit> units, Stance s)
+        {
+            string err = null;
+            foreach (var u in units)
+            {
+                if (u.Transit != null) { err = "At sea"; continue; }
+                if (u.Stance == s && !(s == Stance.Idle && (u.Battle != 0 || u.Path.Count > 0))) continue;
+                switch (s)
+                {
+                    case Stance.Entrench:
+                        if (u.Battle != 0) { err = "Attacking — cannot dig in"; continue; }
+                        u.Path.Clear();
+                        u.EdgeKm = 0;
+                        u.Dig = 0;
+                        u.Prep = 0;
+                        break;
+                    case Stance.Idle:
+                        // halt: a march stops where it is; an attack is called off and the division falls back
+                        u.Battle = 0;
+                        u.Path.Clear();
+                        u.EdgeKm = 0;
+                        u.Prep = 0;
+                        break;
+                    case Stance.March:
+                        u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
+                        u.Entrench = 0;
+                        u.Dig = 0;
+                        break;
+                }
+                u.Stance = s;
+            }
+            Cache.TouchUnits(g);
+            return err;
+        }
+
+        /// <summary>Walk a group along its path until the day's march is spent; stops at the enemy line to give battle.</summary>
         public static MoveResult Advance(GameState g, List<Unit> group)
         {
             var res = new MoveResult();
             string tag = group[0].Owner;
+            // getting under way: forming columns, leaving trenches
+            foreach (var u in group)
+            {
+                if (u.Prep <= 0) continue;
+                double use = Math.Min(u.Prep, u.Days);
+                u.Prep -= use;
+                u.Days -= use;
+            }
+            if (group.Any(u => u.Prep > 1e-6)) return res;
             while (group.Count > 0 && group[0].Path.Count > 0)
             {
+                if (group.Any(u => u.Battle != 0)) break; // engaged: the battle decides
                 int cur = group[0].Prov, next = group[0].Path[0];
                 var q = g.Provinces[next];
                 var e = Roads.Edge(g, cur, next);
                 char mode = e == null ? '\0' : Roads.Mode(g, tag, e, cur, next);
-                if (mode == '\0') { foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; } res.Reason = "Route blocked"; break; }
-                double need = group.Max(u => Roads.EdgeDays(g, u, e, mode, u.EdgeKm));
-                double have = group.Min(u => u.Days);
+                if (mode == '\0') { foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; u.Stance = Stance.Idle; } res.Reason = "Route blocked"; break; }
                 bool hostile = Q.CanEnter(g, tag, q) == 'a';
-                bool defended = hostile && Q.HostileUnitsIn(g, tag, next).Count > 0;
+                bool defended = Q.HostileUnitsIn(g, tag, next).Count > 0;
                 if (defended && group[0].Path.Count > 1)
                 {
-                    foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; }
-                    res.Reason = "Enemy troops block the way";
-                    break;
+                    foreach (var u in group) { u.Path.RemoveRange(1, u.Path.Count - 1); }
+                    res.Reason = "Enemy troops bar the way";
                 }
+                double target = defended ? ContactKm(e) : e.Km;
+                // boarding a train or a ferry takes time: once, when the division steps onto the link
+                if (LoadDays(mode) > 0 && group.Any(u => u.EdgeKm <= 0))
+                {
+                    foreach (var u in group) if (u.EdgeKm <= 0) { u.EdgeKm = 0.01; u.Prep += LoadDays(mode); u.Rail = mode == 'r'; }
+                    foreach (var u in group)
+                    {
+                        double use = Math.Min(u.Prep, u.Days);
+                        u.Prep -= use;
+                        u.Days -= use;
+                    }
+                    if (group.Any(u => u.Prep > 1e-6)) { res.Moved = true; break; }
+                }
+                double have = group.Min(u => u.Days);
+                // days to cover the rest of the link (or the distance to the enemy line)
+                double need = group.Max(u => Math.Max(0, target - u.EdgeKm) / Math.Max(1, Roads.Speed(g, u, e, mode)));
                 if (have < need - 1e-6)
                 {
-                    // partial progress along the link; carry on next turn
                     foreach (var u in group)
                     {
                         double speed = Roads.Speed(g, u, e, mode);
-                        double loading = u.EdgeKm <= 0 ? (mode == 'r' ? Roads.RailLoadDays : mode == 'f' ? Roads.FerryLoadDays : 0) : 0;
-                        u.EdgeKm = Math.Min(e.Km - 0.1, u.EdgeKm + Math.Max(0, have - loading) * speed);
+                        u.EdgeKm = Math.Min(target - 0.01, u.EdgeKm + Math.Max(0, have) * speed);
                         u.Days = 0;
                         u.Rail = mode == 'r';
                         u.Entrench = 0;
@@ -328,8 +547,8 @@ namespace IronFront.Core.Sim
                 foreach (var u in group) { u.Days -= need; u.Rail = mode == 'r'; u.Entrench = 0; }
                 if (defended)
                 {
-                    res.Battle = ResolveBattle(g, group, next);
-                    if (res.Battle.Won) res.Steps.Add(next);
+                    foreach (var u in group) u.EdgeKm = target;
+                    Engage(g, group, next);
                     res.Moved = true;
                     break;
                 }
@@ -346,11 +565,32 @@ namespace IronFront.Core.Sim
                 {
                     SetControl(g, next, tag);
                     foreach (var u in group) { u.Path.Clear(); u.Days = 0; }
-                    break;
                 }
             }
+            foreach (var u in group) if (u.Path.Count == 0 && u.Battle == 0 && u.Stance == Stance.March && u.Prep <= 0) u.Stance = Stance.Idle;
             return res;
         }
+
+        static double LoadDays(char mode) => mode == 'r' ? Roads.RailLoadDays : mode == 'f' ? Roads.FerryLoadDays : 0;
+
+        /// <summary>One day of marching for every division on the move (stacks sharing a route move together).</summary>
+        public static void MarchDay(GameState g)
+        {
+            var groups = new Dictionary<string, List<Unit>>();
+            foreach (var u in g.Units.Values)
+            {
+                u.Days = 1;
+                if (u.Transit != null || (u.Path.Count == 0 && u.Prep <= 0)) continue;
+                if (u.Path.Count == 0) { u.Prep = Math.Max(0, u.Prep - 1); continue; }
+                string key = u.Owner + ":" + u.Prov + ":" + string.Join(",", u.Path);
+                if (!groups.TryGetValue(key, out var l)) groups[key] = l = new List<Unit>();
+                l.Add(u);
+            }
+            foreach (var grp in groups.Values) Advance(g, grp);
+        }
+
+        /// <summary>Kept for the tools' turn loop: carry on marches for one nation.</summary>
+        public static void ContinuePaths(GameState g, string tag) { }
 
         // ---- supply ----------------------------------------------------------------------------------
 
@@ -387,7 +627,19 @@ namespace IronFront.Core.Sim
 
         // ---- sea transport ------------------------------------------------------------------------------
 
-        public static int TransportTurns(GameState g, int from, int to) => 1 + (int)(Q.WrapDist(g.Provinces[from], g.Provinces[to]) / 700);
+        /// <summary>Convoy speed: about 9 knots, the pace of the wartime Atlantic convoys (13–17 days to cross).</summary>
+        public const double ConvoyKmPerDay = 400, EmbarkDays = 2;
+
+        /// <summary>Sailing distance between two coastal provinces (great circle plus routing around coasts).</summary>
+        public static double SeaKm(GameState g, int from, int to)
+        {
+            var a = g.Provinces[from];
+            var b = g.Provinces[to];
+            return Map.Projection.Haversine(a.Lat, a.Lon, b.Lat, b.Lon) * 1.3 + 60;
+        }
+
+        /// <summary>Days at sea, including embarkation.</summary>
+        public static int TransportDays(GameState g, int from, int to) => (int)Math.Ceiling(EmbarkDays + SeaKm(g, from, to) / ConvoyKmPerDay);
 
         public static string CanTransport(GameState g, string tag, int from, int to)
         {
@@ -411,81 +663,102 @@ namespace IronFront.Core.Sim
             int from = units[0].Prov;
             var err = CanTransport(g, tag, from, to);
             if (err != null) return err;
-            int turns = Math.Max(1, (int)Math.Ceiling(TransportTurns(g, from, to) * 3.0 / g.MonthsPerTurn / 3));
+            double km = SeaKm(g, from, to);
             foreach (var u in units.Where(u => u.Prov == from))
             {
-                u.Transit = new SeaTransit { From = from, To = to, Turns = turns, Total = turns };
+                u.Transit = new SeaTransit { From = from, To = to, Km = km, Wait = EmbarkDays + PrepDays(u.Stance) };
                 u.Days = 0;
                 u.Path.Clear();
                 u.EdgeKm = 0;
                 u.Entrench = 0;
+                u.Battle = 0;
+                u.Stance = Stance.March;
             }
             Cache.TouchUnits(g);
             return null;
         }
 
-        public static void ProcessTransports(GameState g)
+        /// <summary>One day at sea for every convoy: embarking, steaming, the risk of interception, and landing.</summary>
+        public static void SailDay(GameState g)
         {
             var byDest = new Dictionary<string, List<Unit>>();
             foreach (var u in g.Units.Values)
             {
-                if (u.Transit == null) continue;
-                u.Transit.Turns--;
-                if (u.Transit.Turns > 0) continue;
-                string key = u.Owner + ":" + u.Transit.To;
+                var t = u.Transit;
+                if (t == null) continue;
+                if (t.Wait > 0) { t.Wait -= 1; continue; }
+                double before = t.Done;
+                t.Done = Math.Min(t.Km, t.Done + ConvoyKmPerDay);
+                if (!t.Intercepted && before < t.Km * 0.5 && t.Done >= t.Km * 0.5)
+                {
+                    t.Intercepted = true;
+                    var enemies = Q.EnemiesOf(g, u.Owner);
+                    if (enemies.Count > 0)
+                    {
+                        double theirs = Q.SideNavalPower(g, enemies), mine = Q.NavalPower(g, u.Owner) + 1;
+                        if (theirs > mine * 1.5 && Rand.Next(g) < 0.35)
+                        {
+                            u.Str -= 30;
+                            if (u.Owner == g.Player) GameLog.Add(g, $"Enemy warships intercept the convoy carrying {u.Name ?? "a division"}!", LogKind.Bad, t.To, u.Owner);
+                        }
+                    }
+                }
+                if (t.Done < t.Km) continue;
+                string key = u.Owner + ":" + t.To;
                 if (!byDest.TryGetValue(key, out var l)) byDest[key] = l = new List<Unit>();
                 l.Add(u);
             }
-            foreach (var group in byDest.Values)
+            foreach (var group in byDest.Values) Land(g, group);
+        }
+
+        static void Land(GameState g, List<Unit> group)
+        {
+            string tag = group[0].Owner;
+            int to = group[0].Transit.To, from = group[0].Transit.From;
+            foreach (var u in group) if (u.Str <= 0) g.Units.Remove(u.Id);
+            var alive = group.Where(u => u.Str > 0).ToList();
+            if (alive.Count == 0) return;
+            var q = g.Provinces[to];
+            char mode = Q.CanEnter(g, tag, q);
+            if (mode == 'm') foreach (var u in alive) { u.Prov = to; u.Transit = null; u.Stance = Stance.Idle; u.Prep = 1; }
+            else if (mode == 'a')
             {
-                string tag = group[0].Owner;
-                int to = group[0].Transit.To, from = group[0].Transit.From;
-                var enemies = Q.EnemiesOf(g, tag);
-                if (enemies.Count > 0)
+                if (Q.HostileUnitsIn(g, tag, to).Count > 0)
                 {
-                    double theirs = Q.SideNavalPower(g, enemies), mine = Q.NavalPower(g, tag) + 1;
-                    if (theirs > mine * 1.5 && Rand.Next(g) < 0.35)
+                    // an opposed landing is decided on the beaches
+                    var rep = ResolveBattle(g, alive, to);
+                    foreach (var u in alive)
                     {
-                        foreach (var u in group) u.Str -= 30;
-                        GameLog.Add(g, $"Enemy warships intercept a {g.Nations[tag].Adj} troop convoy!", tag == g.Player ? LogKind.Bad : LogKind.War, 0, tag);
+                        if (!g.Units.ContainsKey(u.Id)) continue;
+                        if (!rep.Won) { u.Prov = from; u.Str = Math.Max(1, u.Str - 10); }
+                        u.Transit = null;
+                        u.Stance = Stance.Idle;
+                        u.Prep = 1;
                     }
                 }
-                var alive = group.Where(u => u.Str > 0).ToList();
-                foreach (var u in group) if (u.Str <= 0) g.Units.Remove(u.Id);
-                if (alive.Count == 0) continue;
-                var q = g.Provinces[to];
-                char mode = Q.CanEnter(g, tag, q);
-                if (mode == 'm') foreach (var u in alive) { u.Prov = to; u.Transit = null; }
-                else if (mode == 'a')
+                else
                 {
-                    if (Q.HostileUnitsIn(g, tag, to).Count > 0)
-                    {
-                        var rep = ResolveBattle(g, alive, to);
-                        if (!rep.Won)
-                            foreach (var u in alive)
-                            {
-                                if (!g.Units.ContainsKey(u.Id)) continue;
-                                u.Prov = from;
-                                u.Transit = null;
-                                u.Str = Math.Max(1, u.Str - 10);
-                            }
-                    }
-                    else
-                    {
-                        foreach (var u in alive) { u.Prov = to; u.Transit = null; u.Days = 0; }
-                        SetControl(g, to, tag);
-                    }
+                    foreach (var u in alive) { u.Prov = to; u.Transit = null; u.Days = 0; u.Stance = Stance.Idle; u.Prep = 1; }
+                    SetControl(g, to, tag);
                 }
-                else foreach (var u in alive) { u.Prov = from; u.Transit = null; }
             }
+            else foreach (var u in alive) { u.Prov = from; u.Transit = null; u.Stance = Stance.Idle; }
             Cache.TouchUnits(g);
         }
 
-        // ---- per-turn upkeep ----------------------------------------------------------------------------
+        /// <summary>Kept for the tools' turn loop.</summary>
+        public static void ProcessTransports(GameState g) { }
 
-        public static void TurnUnitUpkeep(GameState g, int months)
+        // ---- daily upkeep ---------------------------------------------------------------------------------
+
+        /// <summary>Days of digging per entrenchment level.</summary>
+        public const double DigDaysPerLevel = 6;
+
+        /// <summary>A day of supply, over-stacking attrition and digging in.</summary>
+        public static void UpkeepDay(GameState g)
         {
-            var supplyCache = new Dictionary<string, HashSet<int>>();
+            if (g.Day % 7 == 0) g.Supply.Clear();
+            var atWar = new Dictionary<string, bool>();
             var count = new Dictionary<int, int>();
             foreach (var u in g.Units.Values) if (u.Transit == null) { count.TryGetValue(u.Prov, out int c); count[u.Prov] = c + 1; }
             foreach (var u in g.Units.Values.ToList())
@@ -493,27 +766,47 @@ namespace IronFront.Core.Sim
                 if (u.Transit != null) continue;
                 var p = g.Provinces[u.Prov];
                 int lim = StackLimit(g, p);
-                if (count[u.Prov] > lim) u.Str -= Math.Min(15, 4 * ((double)count[u.Prov] / lim - 1) * 10) * Math.Min(months, 2) * 0.5;
-                if (!supplyCache.TryGetValue(u.Owner, out var s)) supplyCache[u.Owner] = s = ComputeSupply(g, u.Owner);
-                u.Oos = !s.Contains(u.Prov);
-                if (u.Oos) u.Str -= 6 * months;
+                if (count[u.Prov] > lim) u.Str -= Math.Min(15, 4 * ((double)count[u.Prov] / lim - 1) * 10) / 30;
+                // supply lines only matter at war (in peace every division is fed from home)
+                if (!atWar.TryGetValue(u.Owner, out bool war)) atWar[u.Owner] = war = Q.IsAtWar(g, u.Owner);
+                if (war)
+                {
+                    if (!g.Supply.TryGetValue(u.Owner, out var s)) g.Supply[u.Owner] = s = ComputeSupply(g, u.Owner);
+                    u.Oos = !s.Contains(u.Prov);
+                }
+                else u.Oos = false;
+                if (u.Oos) u.Str -= 0.2;
                 if (u.Str <= 0)
                 {
                     g.Units.Remove(u.Id);
-                    if (u.Owner == g.Player) GameLog.Add(g, $"A division disintegrated in {p.Name} (out of supply).", LogKind.Bad, u.Prov, u.Owner);
+                    Cache.TouchUnits(g);
+                    if (u.Owner == g.Player) GameLog.Add(g, $"{u.Name ?? "A division"} disintegrated in {p.Name} (out of supply).", LogKind.Bad, u.Prov, u.Owner);
                     continue;
                 }
-                bool held = u.Path.Count == 0 && u.EdgeKm <= 0 && u.Days >= DaysPerTurn(g) - 0.01;
-                if (held) u.Entrench = Math.Min(MaxEntrench(g, u.Owner), u.Entrench + 1);
+                bool still = u.Path.Count == 0 && u.EdgeKm <= 0 && u.Battle == 0;
+                if (!still) { u.Rail = u.Path.Count > 0 && u.Rail; continue; }
                 u.Rail = false;
+                int max = MaxEntrench(g, u.Owner);
+                if (u.Stance == Stance.Entrench && u.Entrench < max)
+                {
+                    u.Dig += 1;
+                    if (u.Dig >= DigDaysPerLevel) { u.Dig = 0; u.Entrench++; }
+                }
+                else if (u.Stance == Stance.Idle && u.Entrench < 1)
+                {
+                    // troops left in place scrape out foxholes, slowly
+                    u.Dig += 0.5;
+                    if (u.Dig >= DigDaysPerLevel) { u.Dig = 0; u.Entrench = 1; }
+                }
             }
-            Cache.TouchUnits(g);
         }
+
+        /// <summary>Kept for the tools' turn loop.</summary>
+        public static void TurnUnitUpkeep(GameState g, int months) { }
 
         public static void ResetDays(GameState g)
         {
-            double d = DaysPerTurn(g);
-            foreach (var u in g.Units.Values) u.Days = d;
+            foreach (var u in g.Units.Values) u.Days = 1;
         }
 
         /// <summary>Units standing where they no longer may (e.g. after peace) go home.</summary>
@@ -528,23 +821,9 @@ namespace IronFront.Core.Sim
                 int home = n.Capital > 0 && g.Provinces[n.Capital].Controller == u.Owner ? n.Capital : 0;
                 if (home == 0) home = Q.Owned(g, u.Owner).FirstOrDefault(q => q.Controller == u.Owner)?.Id ?? 0;
                 if (home == 0) g.Units.Remove(u.Id);
-                else { u.Prov = home; u.Path.Clear(); u.EdgeKm = 0; }
+                else { u.Prov = home; u.Path.Clear(); u.EdgeKm = 0; u.Battle = 0; u.Stance = Stance.Idle; }
             }
             Cache.TouchUnits(g);
-        }
-
-        /// <summary>Carry on multi-turn marches (groups that share a route move together).</summary>
-        public static void ContinuePaths(GameState g, string tag)
-        {
-            var groups = new Dictionary<string, List<Unit>>();
-            foreach (var u in g.Units.Values)
-            {
-                if (u.Owner != tag || u.Path.Count == 0 || u.Transit != null) continue;
-                string key = u.Prov + ":" + string.Join(",", u.Path);
-                if (!groups.TryGetValue(key, out var l)) groups[key] = l = new List<Unit>();
-                l.Add(u);
-            }
-            foreach (var grp in groups.Values) Advance(g, grp);
         }
     }
 }

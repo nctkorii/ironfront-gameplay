@@ -112,6 +112,7 @@ namespace IronFront.Core.Sim
                 foreach (var lawId in n.Laws.Values) if (LawData.ById.TryGetValue(lawId, out var l)) m.Add(l.Effects);
                 m.Add(GovEffects[n.Gov]);
                 foreach (var mod in n.Modifiers) m.Add(mod.Effects);
+                m.Add(Leaders.CabinetMods(n));
             }
             c.Mods[tag] = (c.ModsVersion, m);
             return m;
