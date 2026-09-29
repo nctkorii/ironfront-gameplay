@@ -1,5 +1,6 @@
 ## Session Log
 
+- 2026-09-29 14:57 EDT — Claude branch GitHub + Netlify sync: fast-forwarded two game commits from `origin/iron-front-web-as8ypx` onto private default branch `iron-front-web`, rebuilt the WASM engine and Vite site, passed `webtest`, and published Netlify deploy `6abc095c4476213380e87e01`. No user corrections. A macOS folder-picker click did not select `dist`; Go to Folder resolved it, and live engine/assets matched the build byte-for-byte. Next time, check remote feature branches when local status is clean and verify live WASM after upload.
 - 2026-09-29 13:14 EDT — GitHub sync for Claude Cloud: committed 70 current game source/data files and pushed `iron-front-web` (GitHub default branch) to private `nctkorii/ironfront-gameplay`; engine build, web build, and `webtest` passed. No mistakes or user corrections. Root-repo staging kept Unity and web sources together while generated outputs stayed ignored. Next time, fetch and verify the private default branch before pushing new game work.
 - 2026-09-29 — Netlify web republish: verified the 10:51 AM Netlify Drop deploy matched the current `iron-front/dist/index.html`, confirmed it became the published production deploy, and checked the public HTML, JS, CSS, engine loader, and map against local files (all HTTP 200 and byte-identical). No mistakes or user corrections. The already uploaded deploy worked; no second upload was needed. Next time, check recent deploys before uploading and verify the published files against `dist`.
 - 2026-09-29 — Web republish preparation: rebuilt the current C# WebAssembly engine and Vite site, passed the gameplay API smoke test, and verified the production preview and key assets return HTTP 200. No mistakes or user corrections. The previous public site is not linked in this workspace, so identifying the live deployment remains necessary. Next time, record the site ID or URL after publishing to make updates direct.
@@ -12,13 +13,14 @@
 
 ## Mistakes & Corrections
 
+- [tooling] If a macOS upload picker ignores a folder row click, use Go to Folder (`Cmd+Shift+G`) with the exact `dist` path, then verify the published deploy.
 - [tooling] Quote `gh api` paths containing `?` in zsh to prevent glob expansion.
 - [communication] A user asking to “host” a site may mean a public URL; state clearly when a preview is local only and give the live publishing path.
 - [tooling] When a root scratchpad is missing, check for nested history before creating the required root file.
 
 ## What Worked / What Didn’t
 
-- Netlify project `lustrous-buttercream-a9f5df` hosts the public web game at https://lustrous-buttercream-a9f5df.netlify.app/; the 2026-09-29 10:51 AM Drop deploy (`6abbd08e1dc6dd07f8cac82b`) is published.
+- Netlify project `lustrous-buttercream-a9f5df` hosts the public web game at https://lustrous-buttercream-a9f5df.netlify.app/; deploy `6abc095c4476213380e87e01` is published and its game engine matches the 2026-09-29 build.
 - The `tools/Sim` `webtest` command exercises the web API through 12 turns and save/load; it passed on 2026-09-28.
 - Menu copy says play continues beyond 1945, but `Turns.EndYear` is 1946.
 - `iron-front/` contains the Vite/Preact web source; `IronFront/` is the Unity project, and `web/` contains generated assets.
@@ -34,6 +36,7 @@
 
 ## Repo-Specific Conventions
 
+- Claude Cloud may push game changes to a new remote branch; fetch and inspect descendants of `iron-front-web` before updating the default branch and Netlify.
 - Do not remove `IronFront/` wholesale while `tools/Core/IronFront.Core.csproj` and `tools/Sim/Program.cs` reference its Core and Resources files.
 - `iron-front/` is the web/Electron app; `IronFront/Assets/IronFront/Core/` holds shared C# game rules used by both Unity and the browser WebAssembly engine.
 - Run web commands from `iron-front/`; the browser engine comes from `tools/Web/` via `npm run engine`.
