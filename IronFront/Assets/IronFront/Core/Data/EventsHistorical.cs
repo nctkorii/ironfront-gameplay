@@ -910,6 +910,8 @@ namespace IronFront.Core.Data
                     {
                         var war = DeclareWar(g, "GER", "POL", new WarOptions { Name = "Second World War", Total = true, CallAllies = false });
                         if (war != null) { g.Flags["ww2"] = war.Id; g.Flags["world_war"] = 1; }
+                        // the Phoney War: London and Paris declare war, then wait behind the Maginot Line (at most ten months)
+                        foreach (var x in new[] { "FRA", "GBR" }) if (Exists(g, x)) g.Nations[x].Flags["sitzkrieg"] = g.Now + 10;
                     }),
                     O("Negotiate over Danzig", null, 1, (g, t) => Stability(g, "GER", -5)),
                 },
@@ -920,6 +922,25 @@ namespace IronFront.Core.Data
                 Trigger = (g, t) => g.GetFlag("mr_pact") > 0 && Ww2(g) != null && InWar(Ww2(g), "POL") && g.Nations["RUS"].Gov == Gov.Communist,
                 Desc = "The Polish army is collapsing before the German onslaught. The Red Army is poised to cross the eastern border \"to protect Ukrainians and Belorussians\".",
                 Options = { O("Take our share", null, 10, (g, t) => CedeIfOwned(g, new[] { "Vilna", "Lemberg", "Brest-Litovsk", "Pinsk", "Białystok" }, "POL", "RUS")), O("Stay behind our borders", null, 1, null) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "fall_gelb", Title = "Case Yellow", Pic = "war", Who = new[] { "GER" }, FromY = 1940, FromM = 5, UntilY = 1942, News = true,
+                Trigger = (g, t) => { var w = Ww2(g); return w != null && InWar(w, "GER") && InWar(w, "FRA") && !InWar(w, "RUS"); },
+                Desc = "The Phoney War is over. Manstein's plan sends Army Group B into Holland and Belgium to draw the Allied armies north, while the panzers of Army Group A cut through the \"impassable\" Ardennes towards the Channel.",
+                Options =
+                {
+                    O("Strike through the Ardennes", "War with the Netherlands and Belgium; the sickle cut (+20% attack for 4 months); the Allies are caught off balance", 10, (g, t) =>
+                    {
+                        var w = Ww2(g);
+                        foreach (var x in new[] { "HOL", "BEL", "LUX" }) if (Exists(g, x) && !InWar(w, x) && !Q.IsAtWar(g, x)) Join(g, w, x, 'D');
+                        AddModifier(g, "GER", "sichelschnitt", "Sickle Cut", 4, new Mods { Atk = 0.2, AtkTank = 0.2, AtkMot = 0.2 });
+                        foreach (var x in new[] { "FRA", "GBR" }) if (Exists(g, x)) g.Nations[x].Flags.Remove("sitzkrieg");
+                        foreach (var u in g.Units.Values) if (u.Owner == "FRA" || u.Owner == "GBR") u.Org *= 0.6;
+                        Cache.TouchMods(g);
+                    }),
+                    O("Stay on the defensive in the West", null, 1, (g, t) => { foreach (var x in new[] { "FRA", "GBR" }) if (Exists(g, x)) g.Nations[x].Flags.Remove("sitzkrieg"); }),
+                },
             });
             L.Add(new EventDef
             {

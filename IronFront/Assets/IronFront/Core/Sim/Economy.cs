@@ -275,6 +275,15 @@ namespace IronFront.Core.Sim
             if (n.Treasury < 0) CoverDeficit(g, n, -n.Treasury, a.Gdp);
             // inflation slowly cools once the presses stop
             if (n.PriceLevel > 1 && n.PriceLevel == inflationBefore) n.PriceLevel = Math.Max(1, n.PriceLevel * 0.985);
+            // a year of hyperinflation forces a currency reform: a new money, one note for a thousand of the old
+            if (n.PriceLevel <= 1000) n.Flags.Remove("hyperMonths");
+            else if ((n.Flags["hyperMonths"] = n.GetFlag("hyperMonths") + 1) >= 12)
+            {
+                n.PriceLevel = 1;
+                n.Flags.Remove("hyperMonths");
+                n.Stability = Math.Min(100, n.Stability + 5);
+                GameLog.Add(g, $"{n.Name} introduces a new currency: the hyperinflation is over.", LogKind.Econ, 0, tag);
+            }
             a.Inflation = n.PriceLevel / inflationBefore - 1;
 
             n.Pp = Math.Min(999, n.Pp + a.Pp);
@@ -369,7 +378,10 @@ namespace IronFront.Core.Sim
             {
                 n.Treasury += printed;
                 double monthlyGdp = Math.Max(1, gdpYear / 12);
-                n.PriceLevel *= 1 + printed / monthlyGdp * 0.8;
+                double rise = 1 + printed / monthlyGdp * 0.8;
+                n.PriceLevel *= rise;
+                // debt owed in the national currency melts away with it (Weimar's war loans were repaid in worthless marks)
+                n.Debt /= rise;
                 n.Stability -= Math.Min(3, printed / monthlyGdp * 10);
                 if (n.GetFlag("printing") == 0 && n.Tag == g.Player)
                     GameLog.Add(g, "Lenders refuse further credit — the treasury is printing money. Inflation is rising.", LogKind.Bad, 0, n.Tag);

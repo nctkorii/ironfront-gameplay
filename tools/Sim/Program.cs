@@ -232,6 +232,17 @@ namespace IronFront.Tools
                 foreach (var tt in (Environment.GetEnvironmentVariable("SIM_TRACE") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
                     if (g.Nations.TryGetValue(tt, out var tn) && tn.Alive)
                         Console.WriteLine($"   {Fmt.Date(g.Date.Y, g.Date.M)}  [{tt}] war support {tn.WarSupport:0} (target {tn.Last.WarSupportTarget:0}) · stability {tn.Stability:0} (target {tn.Last.StabilityTarget:0}) · exhaustion {tn.WarExhaustion:0} · occupied {Negotiation.OccupiedShare(g, tt):P0} · divisions {g.Units.Values.Count(u => u.Owner == tt)}{UnitStats(g, tt)}");
+                var front = Environment.GetEnvironmentVariable("SIM_FRONT");
+                if (front != null && (g.Date.Y * 12 + g.Date.M) % 3 == 0 && g.Date.Y >= 1939 && g.Date.Y <= 1941 && g.Nations[front].Alive)
+                {
+                    var lv = Supply.Levels(g, front);
+                    foreach (var grp in g.Units.Values.Where(u => u.Owner == front && u.Transit == null).GroupBy(u => u.Prov).OrderByDescending(x => x.Count()).Take(14))
+                    {
+                        var pr = g.Provinces[grp.Key];
+                        var foes = pr.Neighbors.Where(x => Q.AtWar(g, front, g.Provinces[x].Controller) || Q.HostileUnitsIn(g, front, x).Count > 0).Select(x => $"{g.Provinces[x].Name}({g.Provinces[x].Controller}:{Q.HostileUnitsIn(g, front, x).Count})");
+                        Console.WriteLine($"     {pr.Name,-16} {pr.Controller} n={grp.Count(),2} lim={Military.StackLimit(g, pr),2} sup={lv[grp.Key]:0.00} str={grp.Average(u => u.Str):0} org={grp.Average(u => u.Org):0} path={grp.Count(u => u.Path.Count > 0)} | {string.Join(" ", foes)}");
+                    }
+                }
                 if (g.Date.Y != lastYear && (g.Date.Y % 2 == 0 || g.Date.Y >= 1914 && g.Date.Y <= 1919))
                 {
                     lastYear = g.Date.Y;

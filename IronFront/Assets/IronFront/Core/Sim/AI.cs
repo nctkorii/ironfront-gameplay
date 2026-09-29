@@ -551,6 +551,8 @@ namespace IronFront.Core.Sim
         {
             string tag = n.Tag;
             double threshold = 1.05 + (1 - n.Aggression) * 0.35;
+            // the Phoney War: behind the Maginot Line the Allies wait, retaking only their own or their friends' ground
+            bool sitzkrieg = n.GetFlag("sitzkrieg") > g.Now;
             var stacks = StacksByProvince(Q.UnitsOf(g, tag));
             var targets = new Dictionary<int, List<int>>();
             foreach (var kv in stacks)
@@ -559,6 +561,7 @@ namespace IronFront.Core.Sim
                     var q = g.Provinces[nb];
                     bool hostileUnits = Q.HostileUnitsIn(g, tag, nb).Count > 0;
                     if (!Q.AtWar(g, tag, q.Controller) && !hostileUnits) continue;
+                    if (sitzkrieg && !Q.Friendly(g, tag, q.Owner) && q.Owner != tag) continue;
                     if (!targets.TryGetValue(nb, out var l)) targets[nb] = l = new List<int>();
                     l.Add(kv.Key);
                 }
@@ -612,7 +615,11 @@ namespace IronFront.Core.Sim
             if (desired.Count == 0) { NavalLanding(g, n, enemies); return; }
             Concentrate(g, tag, enemies, desired);
 
-            int Mine(int prov) => Q.UnitsIn(g, prov).Count(x => x.Owner == tag);
+            // divisions already marching there count towards a front's garrison, those leaving it do not
+            var bound = new Dictionary<int, int>();
+            foreach (var x in Q.UnitsOf(g, tag))
+                if (x.Transit == null) { int dest = x.Path.Count > 0 ? x.Path[x.Path.Count - 1] : x.Prov; bound.TryGetValue(dest, out int c); bound[dest] = c + 1; }
+            int Mine(int prov) => bound.TryGetValue(prov, out int c) ? c : 0;
             var deficit = desired.ToDictionary(kv => kv.Key, kv => kv.Value - Mine(kv.Key));
             int capitalGuard = Math.Min(3, (int)Math.Ceiling(units.Count * 0.08));
             var movable = new List<Unit>();
@@ -643,6 +650,31 @@ namespace IronFront.Core.Sim
                 }
                 movable = next;
             }
+            // what is left over in an over-crowded province falls back to billets nearby rather than starve in the crush
+            foreach (var grp in movable.GroupBy(u => u.Prov).ToList())
+            {
+                var p = g.Provinces[grp.Key];
+                int over = Mine(grp.Key) - Sim.Military.StackLimit(g, p);
+                if (over <= 0) continue;
+                // the nearest billets behind the line, up to three marches back
+                var rooms = new List<int>();
+                var seen = new HashSet<int> { grp.Key };
+                var ring = new List<int> { grp.Key };
+                for (int depth = 0; depth < 3 && rooms.Count < 4; depth++)
+                {
+                    var nextRing = new List<int>();
+                    foreach (int r in ring)
+                        foreach (int x in Links(g, r))
+                            if (seen.Add(x) && g.Provinces[x].Controller == tag) { nextRing.Add(x); if (!desired.ContainsKey(x)) rooms.Add(x); }
+                    ring = nextRing;
+                }
+                foreach (var u in grp.Take(over))
+                {
+                    int room = rooms.Where(x => Mine(x) < Sim.Military.StackLimit(g, g.Provinces[x]) - 2).OrderBy(x => Mine(x)).FirstOrDefault();
+                    if (room == 0) break;
+                    if (Sim.Military.MoveUnits(g, new List<Unit> { u }, room).Moved) { bound[room] = Mine(room) + 1; bound[grp.Key]--; }
+                }
+            }
         }
 
         /// <summary>Mass troops opposite objectives worth a siege: war goals, capitals and fortresses.</summary>
@@ -667,7 +699,7 @@ namespace IronFront.Core.Sim
         static void NavalLanding(GameState g, Nation n, HashSet<string> enemies)
         {
             string tag = n.Tag;
-            if (Rand.Next(g) > 0.2 || Q.NavalPower(g, tag) < Q.SideNavalPower(g, enemies) * 1.2) return;
+            if (n.GetFlag("sitzkrieg") > g.Now || Rand.Next(g) > 0.2 || Q.NavalPower(g, tag) < Q.SideNavalPower(g, enemies) * 1.2) return;
             var coastal = StacksByProvince(Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Path.Count == 0)).Where(kv => g.Provinces[kv.Key].Coastal).ToList();
             if (coastal.Count == 0) return;
             var (from, stack) = coastal.OrderByDescending(kv => kv.Value.Count).Select(kv => (kv.Key, kv.Value)).First();
