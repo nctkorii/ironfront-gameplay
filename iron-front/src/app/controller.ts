@@ -25,7 +25,7 @@ import { fmtDate, money } from '../ui/fmt';
 let renderer: MapRenderer | null = null;
 let towns: TownLayer | null = null;
 let structures: StructureLayer | null = null;
-if (import.meta.env.DEV) (window as any).__store = store; // for the browser tests
+if (import.meta.env.DEV) Object.assign(window as any, { __store: store, __focusPx: (x: number, y: number, h?: number) => focusPx(x, y, h) }); // for the browser tests
 let units: UnitLayer | null = null;
 let fleets: FleetLayer | null = null;
 let air: AirLayer | null = null;

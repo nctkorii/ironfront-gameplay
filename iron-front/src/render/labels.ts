@@ -85,9 +85,34 @@ export class LabelLayer {
         if (d < bd) { bd = d; best = id; }
       }
       const inside = bd < area * 0.4;
-      const [x, z] = pxToWorld(inside ? mx : geo[best]!.cx, inside ? my : geo[best]!.cy);
-      this.addLabel(name, x, z, angle, fontPx * WORLD_PER_PX);
+      const lx = inside ? mx : geo[best]!.cx, ly = inside ? my : geo[best]!.cy;
+      // the name must lie on its own land: shrink it until nearly all of it does, so it never runs across a neighbour
+      const fit = this.fitInside(name, lx, ly, angle, fontPx, o, owner);
+      if (!fit) continue;
+      const [x, z] = pxToWorld(lx, ly);
+      this.addLabel(name, x, z, angle, fit * WORLD_PER_PX);
     }
+  }
+
+  /** The largest font size (map px, at most `fontPx`) at which the name's box stays on the realm's land, or 0. */
+  private fitInside(name: string, cx: number, cy: number, angle: number, fontPx: number, tag: string, owner: (id: number) => string): number {
+    const W = this.map.width, H = this.map.height, ids = this.map.ids;
+    const ax = Math.cos(angle), ay = Math.sin(angle);
+    for (let f = fontPx; f >= 5; f *= 0.85) {
+      const half = (name.length * 0.72 * f) / 2, hh = f * 0.35;
+      let hit = 0, n = 0;
+      for (let i = 0; i <= 12; i++) {
+        const t = -half + (2 * half * i) / 12;
+        for (const o of [-hh, 0, hh]) {
+          const px = cx + ax * t - ay * o, py = cy + ay * t + ax * o;
+          const ix = ((Math.round(px) % W) + W) % W, iy = Math.round(py);
+          n++;
+          if (iy >= 0 && iy < H && owner(ids[iy * W + ix]) === tag) hit++;
+        }
+      }
+      if (hit / n >= 0.82) return f;
+    }
+    return 0;
   }
 
   private addLabel(text: string, x: number, z: number, angle: number, fontWorld: number) {

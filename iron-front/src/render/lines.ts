@@ -131,10 +131,40 @@ void main() {
 }
 `;
 
+/**
+ * Round off a polyline traced along map pixels (Chaikin corner cutting, `n` times): the staircase of pixel edges
+ * becomes a smooth curve through its middle. The ends stay where they are, so borders still meet at their junctions.
+ */
+export function smoothLine(src: ArrayLike<number>, n: number): number[] {
+  let p = Array.from(src);
+  for (let it = 0; it < n; it++) {
+    const m = p.length / 2;
+    if (m < 3) break;
+    const q: number[] = [p[0], p[1]];
+    for (let i = 0; i < m - 1; i++) {
+      const x0 = p[i * 2], y0 = p[i * 2 + 1], x1 = p[i * 2 + 2], y1 = p[i * 2 + 3];
+      // across the date line the segment is a jump, not a line: keep it as it is
+      if (Math.abs(x1 - x0) > MAP_W / 2) { q.push(x0, y0, x1, y1); continue; }
+      if (i > 0) q.push(0.75 * x0 + 0.25 * x1, 0.75 * y0 + 0.25 * y1);
+      if (i < m - 2) q.push(0.25 * x0 + 0.75 * x1, 0.25 * y0 + 0.75 * y1);
+    }
+    q.push(p[p.length - 2], p[p.length - 1]);
+    p = q;
+  }
+  return p;
+}
+
 // ---- borders ----------------------------------------------------------------------------------------
 
 export function borderLayer(map: MapData, provB: THREE.Texture) {
-  const lines: LineSpec[] = map.borders.map((b) => ({ pts: b.pts, a: b.a, b: b.b }));
+  // (a closed loop only a few pixels across is a speck of an enclave: outlined, it reads as a ring on the map)
+  const speck = (p: ArrayLike<number>) => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]); }
+    const closed = Math.hypot(p[0] - p[p.length - 2], p[1] - p[p.length - 1]) < 0.01;
+    return closed && Math.max(x1 - x0, y1 - y0) < 4;
+  };
+  const lines: LineSpec[] = map.borders.filter((b) => !speck(b.pts)).map((b) => ({ pts: smoothLine(b.pts, 3), a: b.a, b: b.b }));
   const mat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     transparent: true,
@@ -185,7 +215,7 @@ export function borderLayer(map: MapData, provB: THREE.Texture) {
 // ---- rivers -----------------------------------------------------------------------------------------
 
 export function riverLayer(map: MapData) {
-  const lines: LineSpec[] = map.rivers.map((r) => ({ pts: r.pts, width: r.rank <= 2 ? 2.2 : r.rank <= 4 ? 1.5 : 0.9 }));
+  const lines: LineSpec[] = map.rivers.map((r) => ({ pts: smoothLine(r.pts, 2), width: r.rank <= 2 ? 2.2 : r.rank <= 4 ? 1.5 : 0.9 }));
   const mat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     transparent: true,

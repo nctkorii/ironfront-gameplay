@@ -89,8 +89,28 @@ vec4 provC(uint id) { return texelFetch(uProvC, ivec2(int(id) % ${PROV_TEX_W}, i
 const COLOUR = /* glsl */ `
 {
   vec2 uvm = vMapUv;
-  ivec2 ip = ivec2(clamp(uvm * uMapSize, vec2(0.0), uMapSize - 1.0));
-  uint id = texelFetch(uIds, ip, 0).r;
+  // the province under this point, taken from the four nearest map pixels by their bilinear weights (the id with the
+  // most weight wins), so edges run smoothly between pixel centres instead of in square steps close up
+  uint id;
+  {
+    vec2 fp = uvm * uMapSize - 0.5;
+    vec2 f = fract(fp);
+    ivec2 i0 = ivec2(floor(fp));
+    int W = int(uMapSize.x), H = int(uMapSize.y);
+    int x0 = (i0.x % W + W) % W, x1 = (x0 + 1) % W;
+    int y0 = clamp(i0.y, 0, H - 1), y1 = clamp(i0.y + 1, 0, H - 1);
+    uint a = texelFetch(uIds, ivec2(x0, y0), 0).r, b = texelFetch(uIds, ivec2(x1, y0), 0).r;
+    uint c = texelFetch(uIds, ivec2(x0, y1), 0).r, d = texelFetch(uIds, ivec2(x1, y1), 0).r;
+    float wa = (1.0 - f.x) * (1.0 - f.y), wb = f.x * (1.0 - f.y), wc = (1.0 - f.x) * f.y, wd = f.x * f.y;
+    float sa = wa + (b == a ? wb : 0.0) + (c == a ? wc : 0.0) + (d == a ? wd : 0.0);
+    float sb = wb + (a == b ? wa : 0.0) + (c == b ? wc : 0.0) + (d == b ? wd : 0.0);
+    float sc = wc + (a == c ? wa : 0.0) + (b == c ? wb : 0.0) + (d == c ? wd : 0.0);
+    float sd4 = wd + (a == d ? wa : 0.0) + (b == d ? wb : 0.0) + (c == d ? wc : 0.0);
+    id = a; float best = sa;
+    if (sb > best) { id = b; best = sb; }
+    if (sc > best) { id = c; best = sc; }
+    if (sd4 > best) { id = d; }
+  }
   vec2 cs = texture(uCoast, uvm).rg;
   float sd = (cs.r * 255.0 - 128.0) / 16.0;
   float depth = cs.g * 255.0 / 3.0;
@@ -154,17 +174,7 @@ const COLOUR = /* glsl */ `
     float st2 = step(0.82, fract((wp.x - wp.y) * (2.2 + 4.0 * near)));
     col = mix(col, B2.rgb, st2 * 0.55 * max(pol, 0.4));
   }
-  // weather on the land: snow cover, rain-dark fields, mud, heat haze
-  {
-    vec4 C = provC(id);
-    int wx = int(C.r * 255.0 + 0.5);
-    float wn = fbm(wp * 0.8 + vec2(uTime * 0.02, 0.0));
-    if (wx == 4 || wx == 5) col = mix(col, vec3(0.93, 0.95, 0.97), (wx == 5 ? 0.7 : 0.5) * smoothstep(0.3, 0.6, wn + 0.2));
-    else if (wx == 2 || wx == 3 || wx == 8) col *= mix(1.0, wx == 3 ? 0.72 : 0.84, smoothstep(0.35, 0.65, wn));
-    else if (wx == 6) col = mix(col, vec3(0.36, 0.29, 0.2), 0.35 * smoothstep(0.3, 0.6, wn));
-    else if (wx == 7) col = mix(col, vec3(0.95, 0.85, 0.6), 0.12);
-    else if (wx == 9) col = mix(col, vec3(0.78, 0.8, 0.82), 0.35 * near * smoothstep(0.35, 0.7, wn));
-  }
+  // (weather is drawn by its own effects layer, not painted over the provinces)
   // intelligence: unknown ground is dark and grey, outdated knowledge faded
   if ((flags & 64) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.42, 0.44, 0.48), 0.72);
   else if ((flags & 32) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.55, 0.57, 0.6), 0.45);
