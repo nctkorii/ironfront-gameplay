@@ -10,6 +10,8 @@ const paths: Record<string, JSX.Element> = {
   land: <><path d="M3.5 20l6-10 4 6 2-3 5 7z" /><circle cx="16" cy="6" r="2" /></>,
   sea: <><path d="M3 15h18l-3 4.5H6zM7 15V8.5h8V15M11 8.5V4.5" /></>,
   next: <><path d="M4 18c2.5-8 9-10.5 14.5-9.5" /><path d="M15 4.5l4 4-4 4" /></>,
+  chevL: <><path d="M15 5l-7 7 7 7" /></>,
+  chevR: <><path d="M9 5l7 7-7 7" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5v.4" /></>,
   camp: <><path d="M3 20l9-15 9 15zM12 5v15M8.5 20l3.5-6 3.5 6" /></>,
   demolish: <><path d="M4 20h16M6 20V9h8v11M14 13l6-6M16 5l4 4" /></>,

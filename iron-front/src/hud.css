@@ -333,3 +333,31 @@ body { font-size: 14px; letter-spacing: 0.01em; }
 .bt-cost { font: 500 12px var(--ui); color: var(--brass); text-align: center; min-height: 15px; }
 .bt-cost i { font-style: normal; color: var(--alarm); font-size: 11px; }
 .hover-preview .bad { color: var(--alarm); }
+
+/* ---- dossiers that turn pages instead of scrolling ------------------------------------------------- */
+.dossier.paged { max-width: calc(100vw - 36px); transition: width 0.3s var(--ease-out); }
+.dossier.paged .dossier-body { overflow: hidden; column-fill: auto; padding: 12px 16px 14px; }
+.dossier.paged .dossier-body > :not(.section), .dossier.paged .section > *, .dossier.paged .row, .dossier.paged .card { break-inside: avoid; }
+.dossier.paged .section { margin-top: 0; margin-bottom: 14px; }
+.dossier-pager { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 0 8px; border-top: 1px solid rgba(109, 113, 102, 0.45); }
+.dossier-pager button { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid rgba(201, 162, 74, 0.5); border-radius: 50%; background: rgba(12, 14, 16, 0.6); color: var(--brass-2); cursor: pointer; }
+.dossier-pager button:disabled { opacity: 0.3; cursor: default; }
+.dossier-pager .dp-dot { width: 9px; height: 9px; padding: 0; border-color: rgba(201, 162, 74, 0.6); transition: background 0.2s, transform 0.2s; }
+.dossier-pager .dp-dot.on { background: var(--brass-2); transform: scale(1.25); }
+.dp-count { margin-left: 6px; font: 600 12px var(--ui); color: var(--muted); letter-spacing: 0.08em; }
+.paged-list { display: grid !important; grid-auto-flow: column; grid-auto-columns: 100%; grid-template-rows: repeat(auto-fill, 30px); align-content: start; gap: 2px 12px !important; overflow: hidden !important; flex: 1; min-height: 0; }
+.paged-list > * { height: 30px; min-width: 0; }
+.dossier-pager.small { padding: 4px 0 0; gap: 10px; }
+.dossier-pager.small button { width: 22px; height: 22px; }
+
+/* the negotiation table and the research tree sit below the command bar and over the globe */
+.negotiation { top: 168px !important; left: 12px !important; right: 12px !important; bottom: 12px !important; width: auto !important; }
+.dossier:has(.rt-wrap) { width: auto !important; right: 12px; }
+.panel-host:has(.negotiation), .panel-host:has(.rt-wrap) { z-index: 19; }
+
+/* the field manual: three columns, no scrolling */
+.help-modal { width: min(1320px, calc(100vw - 40px)) !important; max-height: none !important; overflow: visible !important; }
+.help-modal .help-body { column-width: 360px; column-gap: 34px; column-rule: 1px solid rgba(0, 0, 0, 0.12); }
+.help-modal .help-body h3 { break-after: avoid; margin-top: 0; }
+.help-modal .help-body p { break-inside: avoid; }
+.panel-host:has(.modal-back) { z-index: 80; pointer-events: auto; }

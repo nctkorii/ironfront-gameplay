@@ -142,14 +142,21 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           <h3><Icon name="play" size={16} /> Time</h3>
           <p>
             The world moves a day at a time. Press <b>Space</b> or the play button to let the days run and choose one of five speeds (<b>+</b>/<b>−</b>);
-            pause at any moment to give orders. The clock stops by itself when a decision awaits you. The economy, politics and diplomacy settle on the
+            pause at any moment to give orders, or press <b>Enter</b> (the arrow beside the globe) to pass a whole month. The clock stops by itself when a decision awaits you. The economy, politics and diplomacy settle on the
             first of each month; armies march, fight and assemble day by day. The game goes on after 1945.
           </p>
           <h3><Icon name="globe" size={16} /> The map</h3>
-          <p>Drag the map (or use WASD, or push the cursor to the screen edge) to pan; scroll to zoom — the camera tilts down to the land as it comes close, and the world wraps around. Keys 1–6 switch map modes; R opens the roads and railways.</p>
+          <p>Drag the map (or use WASD, or push the cursor to the screen edge) to pan; scroll to zoom — the camera tilts down to the land as it comes close, and the world wraps around. Keys 1–6 switch map modes; O opens the roads and railways, H returns to the capital.</p>
+          <h3><Icon name="politics" size={16} /> The command bar</h3>
+          <p>
+            The flag (or <b>Tab</b>) opens the nation's full report. The six round seals beneath it are the departments: Council <b>C</b>, Research <b>R</b>,
+            Laws <b>L</b>, Intelligence <b>I</b>, Treasury &amp; Governance <b>T</b> and Diplomacy <b>P</b> (or F1–F6). Around the globe: Factions <b>F</b>,
+            land <b>G</b>, sea <b>N</b> and air <b>V</b> forces, Wars <b>X</b> and map Modes <b>M</b>. Dispatches wait as seals on the left: left-click to read
+            one, right-click to put it away.
+          </p>
           <h3><Icon name="army" size={16} /> Armies</h3>
           <p>
-            Click a province and your divisions standing there are selected at once; right-click another province to march or attack. Tick divisions in
+            Click a province or town to see it; select divisions by clicking their banner or the soldiers themselves, then right-click another province to march or attack. Tick divisions in
             the army panel to move only some. Divisions travel only along roads, railways (fastest, behind the front) and ferries, and at sea by troopship.
             Set a stance: <b>Rest</b> (halt; also calls off an attack), <b>March order</b> (formed up, moves off at once), <b>Dig in</b> (trenches deepen
             every six days). Starting from rest or the trenches takes a little time.
@@ -161,7 +168,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
           <h3><Icon name="rail" size={16} /> Roads & railways</h3>
           <p>
-            Open Roads (R) to see the network in colour. To build, pick a type, then either click two towns (the engineers survey the way) or draw the line
+            Open Roads (O) to see the network in colour. To build, pick a type, then either click two towns (the engineers survey the way) or draw the line
             yourself — with curves on, each stretch bends on smoothly from the last towards the mouse.
           </p>
           <h3><Icon name="money" size={16} /> Economy & trade</h3>
@@ -172,6 +179,12 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
           <h3><Icon name="cabinet" size={16} /> Government</h3>
           <p>Appoint ministers and hire generals with political power. In democracies the voters choose the government at elections held on the nation's own calendar.</p>
+          <h3><Icon name="construct" size={16} /> Build mode</h3>
+          <p>
+            Press <b>B</b> (or the hammer seal) to put the interface away and build. Click one of your provinces, choose a building from the tray, and place
+            it anywhere inside that province — not on water or mountains. <b>R</b> turns it, right-click puts it down; right-click a standing building to
+            pull it down. Town works (districts, harbours) are raised by clicking the town, which grows as they are finished.
+          </p>
           <h3><Icon name="locate" size={16} /> Intelligence</h3>
           <p>You see foreign troops only on your own soil and, at war, where they face your armies. Allies may agree to share their troop positions (Diplomacy).</p>
         </div>

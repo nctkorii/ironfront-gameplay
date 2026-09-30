@@ -25,6 +25,7 @@ import { fmtDate, money } from '../ui/fmt';
 let renderer: MapRenderer | null = null;
 let towns: TownLayer | null = null;
 let structures: StructureLayer | null = null;
+if (import.meta.env.DEV) (window as any).__store = store; // for the browser tests
 let units: UnitLayer | null = null;
 let fleets: FleetLayer | null = null;
 let air: AirLayer | null = null;
@@ -343,7 +344,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
   }
   renderer?.invalidate();
   store.bump();
-  lap('ui');
+  if (import.meta.env.DEV) (window as any).__applyProf = prof;
   if (import.meta.env.DEV) { (window as any).__applyProf = prof; (window as any).__store = store; }
 }
 

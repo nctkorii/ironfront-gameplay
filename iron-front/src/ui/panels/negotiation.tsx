@@ -10,7 +10,7 @@ import type { AssessmentView, DealOption, DealOptions, NationDetail, ProposalVie
 import { flagURL } from '../flags';
 import { Icon } from '../icons';
 import { money, plural, signed } from '../fmt';
-import { useCall } from '../common';
+import { PagedList, useCall } from '../common';
 
 const CATEGORIES: { id: string; label: string; kinds: string[] }[] = [
   { id: 'relations', label: 'Relations & treaties', kinds: ['Goodwill', 'NonAggression', 'Alliance', 'Guarantee', 'MilitaryAccess', 'IntelSharing'] },
@@ -232,7 +232,7 @@ export function NegotiationPanel() {
               <button class={`chip ${filter === f ? 'on' : ''}`} onClick={() => setFilter(f)}>{{ all: 'All', near: 'Neighbours', war: 'At war', majors: 'Powers', friends: 'Friends' }[f]}</button>
             ))}
           </div>
-          <div class="ng-countries">
+          <PagedList class="ng-countries">
             {list.map((c) => {
               const r = v.rel?.[c.tag] ?? 0;
               const pend = pendingFrom(c.tag);
@@ -247,7 +247,7 @@ export function NegotiationPanel() {
                 </button>
               );
             })}
-          </div>
+          </PagedList>
           {detail && n && (
             <div class="ng-dossier">
               <div class="kv"><span>Army</span><b>{detail.divisions >= 0 ? `${detail.divisions} divisions` : 'unknown'}</b></div>

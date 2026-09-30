@@ -20,7 +20,7 @@ export function ResearchPanel() {
   const cur = me.research ? me.techs.find((t) => t.id === me.research) : null;
   const byId = new Map(me.techs.map((t) => [t.id, t]));
   return (
-    <PanelShell title="Research" icon="research" wide sub={`+${me.acc.research.toFixed(1)} a month`}>
+    <PanelShell title="Research" icon="research" wide flow={false} sub={`+${me.acc.research.toFixed(1)} a month`}>
       <div class="research-cur">
         {cur ? (
           <>
@@ -92,7 +92,7 @@ export function DiplomacyPanel() {
   const rank = (t: Tag) => (atWar(me, t) ? 1000 : 0) + (sameFaction(me, t) ? 500 : 0) + (neighbours.has(t) ? 200 : 0) + (v.nations[t].major ? 100 : 0) + Math.abs(v.rel?.[t] ?? 0);
   const list = Object.values(v.nations).filter((n) => n.alive && n.tag !== me && (!q || n.name.toLowerCase().includes(q.toLowerCase()))).sort((a, b) => rank(b.tag) - rank(a.tag));
   return (
-    <PanelShell title="Diplomacy" icon="diplomacy" wide>
+    <PanelShell title="Diplomacy" icon="diplomacy" wide flow={false}>
       <div class="diplo">
         <div class="diplo-list">
           <input class="search" placeholder="Search nations…" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />

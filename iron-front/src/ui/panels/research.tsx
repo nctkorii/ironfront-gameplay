@@ -94,7 +94,7 @@ export function ResearchTree() {
   }
   const nowX = (v.date.y + (v.date.m - 1) / 12 - X0) * PX;
   return (
-    <PanelShell title="Research" icon="research" wide sub={`+${me.acc.research.toFixed(1)} a month · ${me.techs.filter((t) => t.done).length} of ${me.techs.length} known`}>
+    <PanelShell title="Research" icon="research" wide flow={false} sub={`+${me.acc.research.toFixed(1)} a month · ${me.techs.filter((t) => t.done).length} of ${me.techs.length} known`}>
       <div class="rt-status">
         {cur ? (
           <>
