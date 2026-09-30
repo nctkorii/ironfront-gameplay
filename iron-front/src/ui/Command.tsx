@@ -5,10 +5,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { store, useStore, atWar, sameFaction, provName, type MapMode, type Note, type Panel } from '../app/store';
 import {
-  SPEEDS, blockingDecisions, enterBuildMode, cameraPx, focusProvince, focusPx, resolvePending, saveGame, selectFleet, selectUnits, selectWing,
+  SPEEDS, blockingDecisions, attachGlobe, enterBuildMode, focusProvince, focusPx, globeClick, globeView, resolvePending, saveGame, selectFleet, selectUnits, selectWing,
   setMapMode, setSpeed, skipMonth, toMenu, togglePause,
 } from '../app/controller';
-import { MAP_W } from '../map/world';
 import { flagURL } from './flags';
 import { Icon } from './icons';
 import { barrels, fmtDay, men, money, moneyExact, moneySigned, plural, signed } from './fmt';
@@ -290,73 +289,47 @@ export function CommandGlobe() {
  * camera looks, with a sphere's shading. Click to fly there. Redrawn when borders change, panned every frame.
  */
 /** How much of the world's width the globe's porthole shows: a region around the camera, a few countries across. */
-const GLOBE_SPAN = 0.13;
 
 function Globe() {
-  const s = useStore();
   const ref = useRef<HTMLCanvasElement>(null);
-  const atlas = useRef<HTMLCanvasElement | null>(null);
-  const atlasKey = useRef('');
-  const W = 720;
-  const v = s.v!;
-  const map = s.map;
-  // the atlas: redraw only when ownership changes
-  const key = `${v.day >> 5}:${v.prov.length}:${v.wars.length}`;
-  if (map && (atlasKey.current !== key || !atlas.current)) {
-    atlasKey.current = key;
-    const H = Math.round((W * map.height) / MAP_W);
-    const c = atlas.current ?? document.createElement('canvas');
-    c.width = W; c.height = H;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#1b3a52'; g.fillRect(0, 0, W, H);
-    const k = W / MAP_W;
-    for (let id = 1; id < v.prov.length; id++) {
-      const row = v.prov[id], p = map.provinces[id];
-      if (!row || !p || !p.area) continue;
-      const owner = v.nations[row[0]];
-      g.fillStyle = row[0] === v.player ? '#d9b04a' : owner?.color ?? '#9a9278';
-      const r = Math.max(0.8, Math.sqrt(p.area / Math.PI) * k * 1.05);
-      g.beginPath(); g.arc(p.seedX * k, p.seedY * k, r, 0, Math.PI * 2); g.fill();
-    }
-    atlas.current = c;
-  }
+  const box = useRef<HTMLDivElement>(null);
+  // the map itself is drawn into the circle by the renderer; this canvas only outlines what the main view shows
   useEffect(() => {
+    attachGlobe(box.current);
     let raf = 0, last = '';
     const draw = () => {
       raf = requestAnimationFrame(draw);
-      const cv = ref.current, at = atlas.current, cam = cameraPx();
-      if (!cv || !at || !cam) return;
-      const k = W / MAP_W;
-      const cx = (((cam[0] % MAP_W) + MAP_W) % MAP_W) * k, cy = cam[1] * k;
-      const sig = `${cx.toFixed(1)}:${cy.toFixed(1)}:${atlasKey.current}`;
+      const cv = ref.current, g = globeView();
+      if (!cv || !g) return;
+      const sig = g.frame.map(([u, v]) => `${u.toFixed(3)},${v.toFixed(3)}`).join(' ');
       if (sig === last) return;
       last = sig;
-      const g = cv.getContext('2d')!, D = cv.width, span = W * GLOBE_SPAN;
-      g.clearRect(0, 0, D, D);
-      g.save();
-      g.beginPath(); g.arc(D / 2, D / 2, D / 2, 0, Math.PI * 2); g.clip();
-      const sc = D / span, ox = D / 2 - cx * sc, oy = D / 2 - cy * sc;
-      for (const dx of [-W, 0, W]) g.drawImage(at, ox + dx * sc, oy, W * sc, at.height * sc);
-      // the view's frame
-      g.strokeStyle = 'rgba(255,240,200,0.85)'; g.lineWidth = 1.5;
-      g.strokeRect(D / 2 - 12, D / 2 - 8, 24, 16);
-      g.restore();
+      const c = cv.getContext('2d')!, D = cv.width;
+      c.clearRect(0, 0, D, D);
+      c.save();
+      c.beginPath(); c.arc(D / 2, D / 2, D / 2, 0, Math.PI * 2); c.clip();
+      c.beginPath();
+      g.frame.forEach(([u, v], i) => (i ? c.lineTo(u * D, v * D) : c.moveTo(u * D, v * D)));
+      c.closePath();
+      c.fillStyle = 'rgba(255, 236, 190, 0.08)';
+      c.fill();
+      c.strokeStyle = 'rgba(255, 236, 190, 0.95)';
+      c.lineWidth = 2;
+      c.shadowColor = 'rgba(0, 0, 0, 0.8)';
+      c.shadowBlur = 3;
+      c.stroke();
+      c.restore();
     };
     draw();
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf); attachGlobe(null); };
   }, []);
   const click = (e: MouseEvent) => {
-    const cv = ref.current, cam = cameraPx();
-    if (!cv || !cam) return;
-    const r = cv.getBoundingClientRect();
-    const span = MAP_W * GLOBE_SPAN;
-    const px = cam[0] + ((e.clientX - r.left) / r.width - 0.5) * span;
-    const py = cam[1] + ((e.clientY - r.top) / r.height - 0.5) * span;
-    focusPx(((px % MAP_W) + MAP_W) % MAP_W, py, undefined);
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    globeClick((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
   };
   return (
-    <div class="globe" data-tip="Where we are — click to fly there">
-      <canvas ref={ref} width={170} height={170} onClick={click} />
+    <div class="globe" ref={box} data-tip="Where we are — click to fly there">
+      <canvas ref={ref} width={340} height={340} onClick={click} />
       <span class="globe-shade" />
     </div>
   );

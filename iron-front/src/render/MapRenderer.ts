@@ -155,6 +155,21 @@ export class MapRenderer {
   private maxDpr = 1;
   private frameTimes: number[] = [];
   private lastAdjust = 0;
+  /** The minimap: the map itself seen from high above, drawn into the globe's circle (bottom right). */
+  private mini: null | {
+    el: HTMLElement;
+    rt: THREE.WebGLRenderTarget;
+    cam: THREE.OrthographicCamera;
+    qScene: THREE.Scene;
+    qCam: THREE.OrthographicCamera;
+    span: number;
+    cx: number;
+    cz: number;
+    sig: string;
+    at: number;
+  } = null;
+  /** What the minimap draws besides the land, borders and rivers (the road network). */
+  private miniShow = new Set<THREE.Object3D>();
 
   constructor(public canvas: HTMLCanvasElement, public map: MapData) {
     this.quality = savedQuality();
@@ -175,6 +190,7 @@ export class MapRenderer {
 
     const hemi = new THREE.HemisphereLight(0xdfe8f2, 0x3a3326, 1.15);
     this.scene.add(hemi);
+    this.miniShow.add(hemi);
     this.sun = new THREE.DirectionalLight(0xfff0dc, 2.4);
     this.sun.castShadow = this.quality === 'high';
     this.sun.shadow.mapSize.set(1024, 1024);
@@ -188,6 +204,7 @@ export class MapRenderer {
     this.scene.add(this.rivers.group);
     this.borders = borderLayer(map, this.terrain.provB);
     this.scene.add(this.borders.group);
+    for (const o of [this.sun, this.sun.target, this.terrain.group, this.rivers.group, this.borders.group]) this.miniShow.add(o);
 
     this.rig.apply();
     this.resize();
@@ -291,6 +308,115 @@ export class MapRenderer {
     return { x: ((p.x + 1) / 2) * w, y: ((1 - p.y) / 2) * h, visible: p.z < 1 && p.x > -1.2 && p.x < 1.2 && p.y > -1.2 && p.y < 1.2 };
   }
 
+  // ---- the minimap ------------------------------------------------------------------------------------------------
+
+  /** Show the minimap in this element (a circle over the canvas), or stop (null). */
+  setMinimap(el: HTMLElement | null) {
+    if (!el) { this.mini?.rt.dispose(); this.mini = null; return; }
+    if (this.mini) { this.mini.el = el; return; }
+    const rt = new THREE.WebGLRenderTarget(384, 384, { type: THREE.HalfFloatType, samples: 4 });
+    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 3000);
+    cam.up.set(0, 0, -1);
+    const quad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.ShaderMaterial({
+        uniforms: { tMap: { value: rt.texture } },
+        depthTest: false,
+        depthWrite: false,
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+        fragmentShader: `
+          uniform sampler2D tMap;
+          varying vec2 vUv;
+          void main() {
+            vec2 d = vUv - 0.5;
+            if (dot(d, d) > 0.25) discard;
+            gl_FragColor = texture2D(tMap, vUv);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+      }),
+    );
+    quad.frustumCulled = false;
+    const qScene = new THREE.Scene();
+    qScene.add(quad);
+    this.mini = { el, rt, cam, qScene, qCam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), span: 40, cx: 0, cz: 0, sig: '', at: 0 };
+    this.invalidate();
+  }
+
+  /** Draw this object on the minimap too. */
+  showOnMinimap(o: THREE.Object3D) {
+    this.miniShow.add(o);
+  }
+
+  /**
+   * Where the minimap looks (world units: its centre and the width it spans), and the outline of the main view on
+   * the ground in the minimap's own 0–1 coordinates (top left 0,0).
+   */
+  minimapView(): { cx: number; cz: number; span: number; frame: [number, number][] } | null {
+    const m = this.mini;
+    if (!m) return null;
+    const frame: [number, number][] = [];
+    const cam = this.camera;
+    for (const [nx, ny] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) {
+      const o = new THREE.Vector3(nx, ny, -1).unproject(cam);
+      const d = new THREE.Vector3(nx, ny, 1).unproject(cam).sub(o).normalize();
+      // where the ray meets the ground; towards the horizon, as far as the fog lets one see
+      let t = d.y < -1e-4 ? -o.y / d.y : Infinity;
+      t = Math.min(t, this.rig.height * 6);
+      const x = o.x + d.x * t, z = o.z + d.z * t;
+      frame.push([(x - m.cx) / m.span + 0.5, (z - m.cz) / m.span + 0.5]);
+    }
+    return { cx: m.cx, cz: m.cz, span: m.span, frame };
+  }
+
+  private renderMini(now: number) {
+    const m = this.mini;
+    if (!m || !m.el.isConnected) return;
+    const r = m.el.getBoundingClientRect(), c = this.canvas.getBoundingClientRect();
+    if (r.width < 8 || r.bottom < c.top || r.top > c.bottom) return;
+    const R = this.renderer;
+    // the picture itself: again when the camera has moved, and now and then for the sea and the seasons
+    m.cx = this.rig.target.x;
+    m.cz = this.rig.target.y;
+    m.span = THREE.MathUtils.clamp(this.rig.height * 4.5, 18, WORLD_H * 0.95);
+    // (kept off the ends of the world, north and south)
+    m.cz = THREE.MathUtils.clamp(m.cz, -WORLD_H / 2 + m.span / 2, WORLD_H / 2 - m.span / 2);
+    const sig = `${m.cx.toFixed(2)}:${m.cz.toFixed(2)}:${m.span.toFixed(2)}`;
+    if (sig !== m.sig || now - m.at > 1000) {
+      m.sig = sig;
+      m.at = now;
+      const h = m.span / 2;
+      m.cam.left = -h; m.cam.right = h; m.cam.top = h; m.cam.bottom = -h;
+      m.cam.position.set(m.cx, 1500, m.cz);
+      m.cam.lookAt(m.cx, 0, m.cz);
+      m.cam.updateProjectionMatrix();
+      const hidden: THREE.Object3D[] = [];
+      for (const o of this.scene.children) if (o.visible && !this.miniShow.has(o)) { o.visible = false; hidden.push(o); }
+      const fog = this.scene.fog;
+      this.scene.fog = null;
+      const shadows = R.shadowMap.autoUpdate;
+      R.shadowMap.autoUpdate = false;
+      R.setRenderTarget(m.rt);
+      R.clear();
+      R.render(this.scene, m.cam);
+      R.setRenderTarget(null);
+      R.shadowMap.autoUpdate = shadows;
+      this.scene.fog = fog;
+      for (const o of hidden) o.visible = true;
+    }
+    // laid into the globe's circle on the main canvas
+    const x = r.left - c.left, y = c.bottom - r.bottom;
+    R.setScissorTest(true);
+    R.setScissor(x, y, r.width, r.height);
+    R.setViewport(x, y, r.width, r.height);
+    const ac = R.autoClear;
+    R.autoClear = false;
+    R.render(m.qScene, m.qCam);
+    R.autoClear = ac;
+    R.setScissorTest(false);
+    R.setViewport(0, 0, c.width, c.height);
+  }
+
   onFrame(fn: (dt: number, t: number) => void) {
     this.frameHooks.push(fn);
   }
@@ -366,6 +492,7 @@ export class MapRenderer {
       }
       for (const f of this.frameHooks) f(dt, t);
       this.renderTimed();
+      this.renderMini(now);
       const ms = performance.now() - now;
       this.stats.cpu = ms;
       this.stats.calls = this.renderer.info.render.calls;

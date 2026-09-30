@@ -711,6 +711,24 @@ export function focusPx(px: number, py: number, height?: number) {
   renderer.rig.flyTo(nearestCopy(x, renderer.rig.goalTarget.x), z + 1, height ?? Math.min(renderer.rig.goalHeight, 30));
 }
 
+/** The minimap: drawn by the renderer into this element (the globe, bottom right). */
+export function attachGlobe(el: HTMLElement | null) {
+  renderer?.setMinimap(el);
+}
+
+/** Where the minimap looks and the outline of the view on it (see MapRenderer.minimapView). */
+export function globeView() {
+  return renderer?.minimapView() ?? null;
+}
+
+/** Fly to the point under the minimap at (u, v), 0–1 across it. */
+export function globeClick(u: number, v: number) {
+  const g = renderer?.minimapView();
+  if (!g) return;
+  const [px, py] = worldToPx(g.cx + (u - 0.5) * g.span, g.cz + (v - 0.5) * g.span);
+  focusPx(px, py);
+}
+
 /** The camera's position over the map (map pixels), for the globe. */
 export function cameraPx(): [number, number] | null {
   if (!renderer) return null;
@@ -1118,6 +1136,7 @@ export async function syncRoads(force = false) {
   }
   network = networkLayer(lines, netMat, 4);
   renderer.scene.add(network);
+  renderer.showOnMinimap(network);
   renderer.invalidate();
 }
 
