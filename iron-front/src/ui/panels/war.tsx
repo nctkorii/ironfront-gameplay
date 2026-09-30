@@ -24,8 +24,11 @@ export function MilitaryPanel() {
     l.push(u);
     stacks.set(key, l);
   }
-  const shipNames = ['Battleships', 'Cruisers', 'Submarines', 'Carriers'];
-  const airNames = ['Fighter wings', 'Bomber wings'];
+  // one entry per ShipType / AirType in the engine (BB CR SUB CV TR · FTR BMB RCN NAV TRN)
+  const shipNames = ['Battleships', 'Cruisers', 'Submarines', 'Carriers', 'Troopships'];
+  const airNames = ['Fighter wings', 'Bomber wings', 'Reconnaissance wings', 'Maritime patrol wings', 'Transport wings'];
+  const tally = (counts: number[], names: string[], kind: string) =>
+    counts.map((c, i) => (c > 0 ? `${c} ${(names[i] ?? kind).toLowerCase()}` : '')).filter(Boolean).join(' · ') || 'none';
   const build = (b: BuildOption) => {
     const ud = unitDef(b.id);
     const desc = ud?.desc ?? s.cat!.ships.find((x) => x.id === b.id)?.desc ?? s.cat!.air.find((x) => x.id === b.id)?.desc ?? '';
@@ -60,10 +63,10 @@ export function MilitaryPanel() {
       <Section title="Raise divisions" extra="from trained reservists, at the capital (or from a province's panel)">
         <div class="build-grid">{me.build.filter((b) => b.kind === 'land').map(build)}</div>
       </Section>
-      <Section title="Navy" extra={me.navy.map((c, i) => `${c} ${shipNames[i].toLowerCase()}`).join(' · ')}>
+      <Section title="Navy" extra={tally(me.navy, shipNames, 'ships')}>
         <div class="build-grid">{me.build.filter((b) => b.kind === 'ship').map(build)}</div>
       </Section>
-      <Section title="Air force" extra={me.air.map((c, i) => `${c} ${airNames[i].toLowerCase()}`).join(' · ')}>
+      <Section title="Air force" extra={tally(me.air, airNames, 'wings')}>
         <div class="build-grid">{me.build.filter((b) => b.kind === 'air').map(build)}</div>
       </Section>
       <Section title="In production">

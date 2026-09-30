@@ -173,6 +173,8 @@ namespace IronFront.Web
             d["formations"] = L(g.Formations.Values.Where(f => f.Owner == me || seenForms.Contains(f.Id)), f => FormationRow(f, f.Owner == me));
             var leaderIds = g.Formations.Values.Where(f => f.Owner == me || seenForms.Contains(f.Id)).SelectMany(f => f.Owner == me ? f.Commanders : f.Commanders.Take(1)).Distinct().ToList();
             if (me != null && g.Nations.TryGetValue(me, out var mn)) leaderIds.AddRange(mn.Generals.Where(x => !leaderIds.Contains(x)));
+            // our admirals, for the fleets' portraits
+            if (me != null) leaderIds.AddRange(g.Fleets.Values.Where(f => f.Owner == me && f.Admiral != null && !leaderIds.Contains(f.Admiral)).Select(f => f.Admiral).Distinct().ToList());
             d["leaders"] = leaderIds.ToDictionary(x => x, x => LeaderMini(x));
             d["transferReady"] = L(g.TransferReady, t => t.Cast<object>().ToList());
             g.TransferReady.Clear();
@@ -266,9 +268,20 @@ namespace IronFront.Web
                 case "fleetMerge": { var err = Naval.MergeFleets(g, me, I(a, "id"), I(a, "other")); return err == null ? Ok(new D { ["view"] = Lite(false) }) : Fail(err); }
                 case "fleetAdmiral":
                 {
-                    if (!g.Fleets.TryGetValue(I(a, "id"), out var fl) || fl.Owner != me) return Fail("No such fleet");
-                    fl.Admiral = S(a, "leader");
-                    return Ok(new D { ["view"] = Lite(false) });
+                    var err = Leaders.AssignAdmiral(g, me, I(a, "id"), S(a, "leader"));
+                    return err == null ? Ok(new D { ["view"] = Lite(false) }) : Fail(err);
+                }
+                case "admirals":
+                {
+                    // the flag officers we may give a fleet, and which fleet each commands now
+                    return Ok(new D
+                    {
+                        ["list"] = L(Leaders.Admirals(g, me), d => new D
+                        {
+                            ["row"] = LeaderRow(d),
+                            ["fleet"] = g.Fleets.Values.FirstOrDefault(f => f.Owner == me && f.Admiral == d.Id)?.Id ?? 0,
+                        }),
+                    });
                 }
                 case "wingMission":
                 {

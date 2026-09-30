@@ -18,6 +18,64 @@ interface Anim {
   t0: number; t1: number;
   dx: number; dy: number;
   x: number; y: number;
+  /** Under way on a known course: the rounded course, and the fraction of it steamed at t0 and at t1. */
+  path?: Course; key?: string; f0: number; f1: number;
+  /** The heading drawn (radians), turning towards the course rather than snapping. */
+  yaw: number;
+}
+
+/** A course as a polyline of map pixels with its cumulative length (km), corners rounded off. */
+interface Course { pts: number[]; cum: number[]; }
+
+const DEG = Math.PI / 180;
+function segKm(x0: number, y0: number, x1: number, y1: number) {
+  const la0 = latOfPx(y0) * DEG, la1 = latOfPx(y1) * DEG;
+  const dLon = ((x1 - x0) / MAP_W) * 2 * Math.PI;
+  const a = Math.sin((la1 - la0) / 2) ** 2 + Math.cos(la0) * Math.cos(la1) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/**
+ * Round the engine's course (straight runs between water cells) into a smooth track: each corner is replaced by a
+ * short quadratic curve that starts at most ~6 px (or a quarter of the leg) before the turn, so the ship swings round
+ * instead of pivoting, while staying hard against the course the engine proved to be open water.
+ */
+function makeCourse(r: number[]): Course {
+  const n = r.length / 2;
+  const pts: number[] = [];
+  if (n < 3) pts.push(...r);
+  else {
+    pts.push(r[0], r[1]);
+    for (let i = 1; i < n - 1; i++) {
+      const px = r[i * 2 - 2], py = r[i * 2 - 1], cx = r[i * 2], cy = r[i * 2 + 1], nx = r[i * 2 + 2], ny = r[i * 2 + 3];
+      const l0 = Math.hypot(cx - px, cy - py), l1 = Math.hypot(nx - cx, ny - cy);
+      const c0 = Math.min(6, l0 * 0.25), c1 = Math.min(6, l1 * 0.25);
+      if (l0 < 1e-3 || l1 < 1e-3) { pts.push(cx, cy); continue; }
+      const ax = cx - ((cx - px) / l0) * c0, ay = cy - ((cy - py) / l0) * c0;
+      const bx = cx + ((nx - cx) / l1) * c1, by = cy + ((ny - cy) / l1) * c1;
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4, u = 1 - t;
+        pts.push(u * u * ax + 2 * u * t * cx + t * t * bx, u * u * ay + 2 * u * t * cy + t * t * by);
+      }
+    }
+    pts.push(r[n * 2 - 2], r[n * 2 - 1]);
+  }
+  const cum = [0];
+  for (let i = 2; i + 1 < pts.length; i += 2) cum.push(cum[cum.length - 1] + segKm(pts[i - 2], pts[i - 1], pts[i], pts[i + 1]));
+  return { pts, cum };
+}
+
+/** The point and direction a fraction of the way along a course. */
+function along(c: Course, frac: number): [number, number, number, number] {
+  const total = c.cum[c.cum.length - 1];
+  const d = Math.max(0, Math.min(1, frac)) * total;
+  let i = 1;
+  while (i < c.cum.length - 1 && c.cum[i] < d) i++;
+  const s0 = c.cum[i - 1], s1 = c.cum[i] ?? s0;
+  const f = s1 > s0 ? (d - s0) / (s1 - s0) : 1;
+  const x0 = c.pts[i * 2 - 2], y0 = c.pts[i * 2 - 1], x1 = c.pts[i * 2] ?? x0, y1 = c.pts[i * 2 + 1] ?? y0;
+  const l = Math.hypot(x1 - x0, y1 - y0) || 1;
+  return [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, (x1 - x0) / l, (y1 - y0) / l];
 }
 
 export interface FleetCallbacks {
@@ -103,9 +161,25 @@ export class FleetLayer {
     for (const f of this.fleets) {
       keep.add(f.id);
       let a = this.anims.get(f.id);
+      const key = f.route && f.km > 0 ? `${f.route.length}:${f.route[0]}:${f.route[1]}:${f.route[f.route.length - 2]}:${f.route[f.route.length - 1]}` : undefined;
       if (!a) {
-        a = { x0: f.x, y0: f.y, x1: f.x, y1: f.y, t0: now, t1: now, dx: 0, dy: -1, x: f.x, y: f.y };
+        a = { x0: f.x, y0: f.y, x1: f.x, y1: f.y, t0: now, t1: now, dx: 0, dy: -1, x: f.x, y: f.y, f0: 0, f1: 0, yaw: Math.PI };
         this.anims.set(f.id, a);
+      }
+      if (key) {
+        // steam along the course itself, from where the ship is drawn to where the engine now has it
+        const frac = Math.min(1, f.done / f.km);
+        if (a.key !== key) {
+          a.path = makeCourse(f.route!);
+          a.key = key;
+          a.f0 = frac;
+        } else a.f0 = a.t1 > a.t0 ? a.f0 + (a.f1 - a.f0) * Math.min(1, (now - a.t0) / (a.t1 - a.t0)) : a.f1;
+        a.f1 = frac;
+        a.t0 = now; a.t1 = now + Math.max(150, ms);
+      } else if (a.path) {
+        // arrived (or the course was withdrawn): settle from where it is drawn
+        a.path = undefined; a.key = undefined;
+        a.x0 = a.x; a.y0 = a.y; a.x1 = f.x; a.y1 = f.y; a.t0 = now; a.t1 = now + Math.max(150, ms);
       } else {
         let tx = f.x;
         if (tx - a.x > MAP_W / 2) tx -= MAP_W;
@@ -164,12 +238,24 @@ export class FleetLayer {
       const el = this.icons.get(f.id);
       if (!a || !el) continue;
       const t = a.t1 > a.t0 ? Math.min(1, (now - a.t0) / (a.t1 - a.t0)) : 1;
-      a.x = a.x0 + (a.x1 - a.x0) * t;
-      a.y = a.y0 + (a.y1 - a.y0) * t;
+      if (a.path) {
+        const [px, py, tx, ty] = along(a.path, a.f0 + (a.f1 - a.f0) * t);
+        a.x = px; a.y = py;
+        if (tx || ty) { a.dx = tx; a.dy = ty; }
+      } else {
+        a.x = a.x0 + (a.x1 - a.x0) * t;
+        a.y = a.y0 + (a.y1 - a.y0) * t;
+      }
       let [x, z] = pxToWorld(a.x, a.y);
       x = nearestCopy(x, camX);
       const moving = t < 1 || (f.route != null && f.done < f.km);
-      const yaw = Math.atan2(a.dx, a.dy);
+      // the helm answers smoothly: turn towards the course, never flip in a frame
+      const want = Math.atan2(a.dx, a.dy);
+      let turn = want - a.yaw;
+      while (turn > Math.PI) turn -= 2 * Math.PI;
+      while (turn < -Math.PI) turn += 2 * Math.PI;
+      a.yaw += turn * Math.min(1, _dt * 4);
+      const yaw = a.yaw;
       if (showModels) {
         // up to five hulls in line ahead, the heaviest leading
         const hulls: string[] = [];

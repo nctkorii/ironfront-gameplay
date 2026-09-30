@@ -104,24 +104,70 @@ export interface UnitLayerCallbacks {
   onClusterClick: (x: number, z: number) => void;
 }
 
-/** Instanced drawing of many models: one InstancedMesh per model key, refilled each frame. */
+/** How a figure moves while its division marches: on foot (a stride), on horseback (a gait), or not at all. */
+export type Gait = '' | 'foot' | 'horse';
+
+/**
+ * The walk, done on the GPU so a hundred marching divisions cost nothing on the CPU: each leg of a soldier model
+ * (hips at 0.92 m, feet at ±0.1 m, facing +z) swings about its hip between the baked marching pose and its mirror
+ * image, the free (left) arm swings against the left leg, and a horse's body rocks with its gait. Each figure's phase
+ * comes from where it stands, so neighbouring divisions are not in lockstep.
+ */
+function gaitShader(gait: Gait, time: { value: number }) {
+  return (s: any) => {
+    s.uniforms.uWalkTime = time;
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uWalkTime;')
+      .replace(
+        '#include <begin_vertex>',
+        gait === 'foot'
+          ? `#include <begin_vertex>
+  {
+    float ph = uWalkTime * 9.0 + instanceMatrix[3].x * 37.0 + instanceMatrix[3].z * 53.0;
+    float k = 0.5 - 0.5 * cos(ph);            // 0 → the baked stride, 1 → its mirror
+    if (transformed.y < 0.95 && abs(transformed.x) < 0.24) {
+      float a = (transformed.x > 0.0 ? -0.8 : 0.8) * k;   // the right leg swings back as the left comes through
+      float dy = transformed.y - 0.92, dz = transformed.z;
+      transformed.z = dz * cos(a) - dy * sin(a);
+      transformed.y = 0.92 + dy * cos(a) + dz * sin(a);
+    } else if (transformed.x < -0.17 && transformed.y > 0.7 && transformed.y < 1.46) {
+      float a = -0.35 * (k - 0.5);
+      float dy = transformed.y - 1.42, dz = transformed.z;
+      transformed.z = dz * cos(a) - dy * sin(a);
+      transformed.y = 1.42 + dy * cos(a) + dz * sin(a);
+    }
+  }`
+          : `#include <begin_vertex>
+  {
+    float ph = uWalkTime * 7.0 + instanceMatrix[3].x * 37.0 + instanceMatrix[3].z * 53.0;
+    float a = 0.06 * sin(ph);                   // the horse pitches with its stride
+    float dy = transformed.y - 1.0, dz = transformed.z;
+    transformed.z = dz * cos(a) - dy * sin(a);
+    transformed.y = 1.0 + dy * cos(a) + dz * sin(a) + 0.03 * abs(sin(ph));
+  }`,
+      );
+  };
+}
+
+/** Instanced drawing of many models: one InstancedMesh per model key (and gait), refilled each frame. */
 class Pool {
   private meshes = new Map<string, THREE.InstancedMesh>();
   private counts = new Map<string, number>();
-  constructor(private group: THREE.Group, private material: THREE.Material) {}
+  constructor(private group: THREE.Group, private material: THREE.Material, private gaits: Record<string, THREE.Material> = {}) {}
 
   begin() {
     for (const k of this.counts.keys()) this.counts.set(k, 0);
   }
 
-  add(key: string, m: THREE.Matrix4) {
+  add(model: string, m: THREE.Matrix4, gait: Gait = '') {
+    const key = gait ? `${model}|${gait}` : model;
     let mesh = this.meshes.get(key);
     const n = this.counts.get(key) ?? 0;
     if (!mesh || n >= mesh.instanceMatrix.count) {
-      const geo = key.startsWith('proc:') ? procGeometry(key) : geometry(key);
+      const geo = model.startsWith('proc:') ? procGeometry(model) : geometry(model);
       if (!geo) return;
       const cap = Math.max(32, (mesh?.instanceMatrix.count ?? 16) * 2);
-      const next = new THREE.InstancedMesh(geo, this.material, cap);
+      const next = new THREE.InstancedMesh(geo, (gait && this.gaits[gait]) || this.material, cap);
       next.frustumCulled = false;
       if (mesh) {
         const t = new THREE.Matrix4();
@@ -188,12 +234,14 @@ export class UnitLayer {
   private view: View | null = null;
   /** figure height in world units this frame */
   figure = 0.1;
+  /** seconds, for the marching figures' stride (shared by the gait materials) */
+  private walkTime = { value: 0 };
 
   constructor(private r: MapRenderer, _map: MapData, private overlay: HTMLDivElement, private cb: UnitLayerCallbacks) {
     r.scene.add(this.group);
     // period uniforms are dark (Prussian blue, field grey, khaki): a soft fill and a warm rim keep the figures
     // readable against the ground at campaign distance
-    this.material.onBeforeCompile = (s) => {
+    const rimLight = (s: any) => {
       s.fragmentShader = s.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
@@ -201,7 +249,17 @@ export class UnitLayer {
   totalEmissiveRadiance += diffuseColor.rgb * 0.2 + vec3(1.0, 0.9, 0.72) * rim * 0.18;`,
       );
     };
-    this.pool = new Pool(this.group, this.material);
+    this.material.onBeforeCompile = rimLight;
+    // the same material for marching figures, with the walk in the vertex shader
+    const gaits: Record<string, THREE.Material> = {};
+    for (const gait of ['foot', 'horse'] as const) {
+      const mat = this.material.clone();
+      const walk = gaitShader(gait, this.walkTime);
+      mat.onBeforeCompile = (s) => { rimLight(s); walk(s); };
+      mat.customProgramCacheKey = () => 'unit-gait-' + gait;
+      gaits[gait] = mat;
+    }
+    this.pool = new Pool(this.group, this.material, gaits);
     this.shadows = new THREE.InstancedMesh(this.shadowGeo, this.shadowMat, 512);
     this.shadows.frustumCulled = false;
     this.shadows.renderOrder = 4;
@@ -517,6 +575,7 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
     const now = performance.now();
     const camX = this.r.rig.target.x;
     for (const a of this.anims.values()) this.advance(a, now);
+    this.walkTime.value = t;
     // figure height: a fixed physical size — the models do not swell as the camera rises; once they would be only
     // a few pixels tall they are left out (the counters carry the army from afar)
     const fig = FIGURE;
@@ -546,18 +605,21 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
       st.wx = x;
       st.wz = z;
       const yaw = Math.atan2(a.dx, a.dy);
-      const place = (lx: number, lz: number, key: string, mul = 1, yawExtra = 0, lift = 0) => {
+      const place = (lx: number, lz: number, key: string, mul = 1, yawExtra = 0, lift = 0, gait: Gait = '') => {
         const c = Math.cos(yaw), sn = Math.sin(yaw);
         const wx = x + (lx * c + lz * sn) * s, wz = z + (-lx * sn + lz * c) * s;
         p.set(wx, (onWater ? 0 : Math.max(gy - 0.01, groundAt(wx, wz))) + lift, wz);
         q.setFromAxisAngle(up, yaw + yawExtra + Math.PI);
         sc.setScalar(s * mul);
         m4.compose(p, q, sc);
-        this.pool.add(key, m4);
+        this.pool.add(key, m4, gait);
       };
       if (showModels) {
         const [soldier, rider, gun, tank, lorry] = this.keys(st.owner);
-        const bob = st.moving ? Math.abs(Math.sin(t * 7 + st.lead)) * s * 0.12 : 0;
+        // stepping out only while actually on the move (a paused march stands still)
+        const walking = st.moving && a.segs.length > 0;
+        const foot: Gait = walking ? 'foot' : '', hoof: Gait = walking ? 'horse' : '';
+        const bob = walking ? Math.abs(Math.sin(t * 9 + st.lead)) * s * 0.05 : 0;
         if (st.transit) {
           place(0, 0, 'proc:ship', 0.65);
         } else if (st.moving && st.mode === 'r') {
@@ -570,8 +632,8 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
         } else {
           const main = st.dominant === 'tank' ? tank : st.dominant === 'art' ? gun : st.dominant === 'mot' ? lorry : st.dominant === 'cav' ? rider : soldier + '#0';
           const vehicle = st.dominant === 'tank' || st.dominant === 'art' || st.dominant === 'mot';
-          if (main) place(0, 0, main, vehicle ? 0.5 : st.dominant === 'cav' ? 0.85 : 1, 0, bob);
-          if (soldier && st.units.length > 1 && h < 60) place(vehicle ? -1.4 : 0.95, -0.6, soldier + (st.moving ? '#0' : '#2'), 0.9, 0, bob * 0.8);
+          if (main) place(0, 0, main, vehicle ? 0.5 : st.dominant === 'cav' ? 0.85 : 1, 0, vehicle ? 0 : bob, vehicle ? '' : st.dominant === 'cav' ? hoof : foot);
+          if (soldier && st.units.length > 1 && h < 60) place(vehicle ? -1.4 : 0.95, -0.6, soldier + (st.moving ? '#0' : '#2'), 0.9, 0, bob * 0.8, foot);
         }
         if (st.entrenched > 0 && !st.moving && !st.transit) place(0, 0, 'proc:trench', 1 + 0.12 * st.entrenched);
         if (shadowN < 512 && !onWater) {

@@ -105,6 +105,31 @@ button:disabled {
 .warn {
   color: var(--warn);
 }
+/* a window that failed to draw (Guard in App.tsx): the rest of the game keeps working */
+.guard-note {
+  position: fixed;
+  left: 50%;
+  top: 90px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+  padding: 12px 16px;
+  background: var(--paper);
+  color: var(--paper-ink);
+  border: 1px solid var(--alarm);
+  border-radius: 4px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+}
+.guard-note span {
+  font-family: monospace;
+  font-size: 11px;
+  opacity: 0.75;
+  word-break: break-word;
+}
 .processing {
   position: absolute;
   inset: 0;
@@ -3605,6 +3630,14 @@ button.chip.on, .chip.on { background: #6a5424; border-color: var(--brass); colo
 .cn-rule { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .cn-seats { display: flex; height: 7px; margin: 4px 0 6px; border: 1px solid #000; }
 .cn-seats i { display: block; height: 100%; }
+.cn-chamber { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+.cn-hemi { width: 100%; max-width: 300px; align-self: center; display: block; }
+.cn-majority { text-align: center; font-size: 10.5px; color: var(--muted); margin-top: -4px; }
+.cn-legend { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; }
+.cn-party { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 6px; }
+.cn-party b { font-family: var(--stencil); font-weight: normal; font-size: 13px; }
+.cn-swatch { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.5); }
+.cn-pname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cn-members { display: flex; flex-wrap: wrap; gap: 5px; }
 .cn-member { width: 76px; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 10.5px; }
 .cn-member img { width: 44px; height: 50px; border: 1px solid #5a5238; border-radius: 50% 50% 46% 46%; object-fit: cover; }

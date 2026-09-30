@@ -1,7 +1,8 @@
 // The navy and the air force: the selected fleet or air wing (its ships or aircraft, condition, mission, orders),
 // and the overview of all our fleets, wings, harbours and airfields.
 import { store, useStore, provName } from '../app/store';
-import { act, focusProvince, selectFleet, selectWing } from '../app/controller';
+import { act, focusProvince, openMenu, selectFleet, selectWing } from '../app/controller';
+import { tryCall } from '../engine';
 import type { FleetView, WingView } from '../types';
 import { flagURL } from './flags';
 import { Icon } from './icons';
@@ -50,7 +51,12 @@ export function FleetPanel() {
       <div class="ap-body">
         <div class="ap-staff">
           <div class="ap-staff-row">
-            <button class={`portrait lead ${admiral ? '' : 'vacant'}`} style={{ width: 62, height: 70 }} data-tip={admiral ? `Admiral ${admiral.name}\n${admiral.traitName}` : 'No admiral'}>
+            <button
+              class={`portrait lead ${admiral ? '' : 'vacant'}`}
+              style={{ width: 62, height: 70 }}
+              onClick={(e) => mine && pickAdmiral(f, e)}
+              data-tip={`${admiral ? `Admiral ${admiral.name}\n${admiral.traitName}` : 'No admiral'}${mine ? '\nClick to appoint an admiral' : ''}`}
+            >
               {admiral ? <img src={portraitUrl(admiral.id, f.owner, { year: v.date.y })} alt="" /> : <Icon name="navy" size={24} />}
             </button>
           </div>
@@ -75,6 +81,21 @@ export function FleetPanel() {
       </div>
     </div>
   );
+}
+
+/** The navy's flag officers, to put one in command of this fleet (his skill and trait add to its fighting power). */
+async function pickAdmiral(f: FleetView, e: MouseEvent) {
+  const res = await tryCall<{ list: { row: { id: string; name: string; skill: number; traitName: string; fx: string }; fleet: number }[] }>('admirals', {});
+  if (!res.ok || !res.data) { store.toast(res.error ?? 'No admirals available.', 'bad'); return; }
+  const fleets = store.v?.fleets ?? [];
+  const items = res.data.list.map(({ row, fleet }) => ({
+    label: `${row.id === f.admiral ? '✓ ' : ''}Adm. ${row.name} — skill ${row.skill}`,
+    hint: `${row.traitName}${row.fx ? ` (${row.fx})` : ''}${fleet && fleet !== f.id ? ` · now commands the ${fleets.find((x) => x.id === fleet)?.name ?? 'another fleet'}` : ''}`,
+    disabled: row.id === f.admiral ? 'Already in command' : null,
+    run: () => act('fleetAdmiral', { id: f.id, leader: row.id }, `Admiral ${row.name} takes command of the ${f.name}.`),
+  }));
+  if (f.admiral) items.push({ label: 'Relieve the admiral', hint: 'The fleet sails without a flag officer', disabled: null, run: () => act('fleetAdmiral', { id: f.id, leader: '' }, `The ${f.name}'s admiral is relieved.`) });
+  openMenu({ x: e.clientX, y: e.clientY, title: `${f.name} — appoint an admiral`, items });
 }
 
 function mergeable(f: FleetView) {

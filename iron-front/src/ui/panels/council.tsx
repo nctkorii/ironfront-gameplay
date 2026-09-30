@@ -14,6 +14,86 @@ import { portraitUrl } from '../portrait';
 
 const IDEO = ['Liberal', 'Conservative', 'Socialist', 'Nationalist'];
 const IDEO_COL = ['#d9b64a', '#4a6fb0', '#b8322a', '#5a4a3a'];
+/** Left to right across a chamber: socialists, liberals, conservatives, nationalists. */
+const BENCH_ORDER = [2, 0, 1, 3];
+
+/**
+ * The real parties behind the game's four political currents (liberal, conservative, socialist, nationalist), by
+ * country and era, and their customary colours where they differ from the generic ones.
+ */
+function parties(tag: string, y: number, gov: string): { names: string[]; colors: string[] } {
+  const c = [...IDEO_COL];
+  switch (tag) {
+    case 'USA': {
+      // the progressive Republicans of McKinley, Roosevelt and Taft are the liberal current until the New Deal made
+      // the Democrats the liberal party (1932); the Solid South's Democrats were the conservatives before it
+      const newDeal = y >= 1932;
+      const rep = 'Republican Party', dem = 'Democratic Party', red = '#c8413a', blue = '#3a6cc4';
+      return {
+        names: [newDeal ? dem : rep, newDeal ? rep : dem, y < 1901 ? 'Social Democratic Party' : 'Socialist Party', y < 1925 ? 'Progressive Party' : 'America First'],
+        colors: [newDeal ? blue : red, newDeal ? red : blue, '#e0a33c', '#6b5a3a'],
+      };
+    }
+    case 'GBR':
+      return { names: ['Liberal Party', 'Conservative Party', y < 1906 ? 'Labour Representation Committee' : 'Labour Party', y < 1922 ? 'Irish Parliamentary Party' : 'British Union of Fascists'], colors: ['#e8a33a', '#2f5fa8', '#c8322a', y < 1922 ? '#3f8a4a' : '#333'] };
+    case 'FRA':
+      return { names: ['Radical Party', y < 1903 ? 'Progressive Republicans' : 'Republican Federation', y < 1905 ? 'Socialists' : 'SFIO (Socialists)', 'Action Française'], colors: c };
+    case 'GER':
+      if (gov === 'Republic') return { names: ['German Democratic Party (DDP)', 'German National People\'s Party (DNVP)', 'Social Democrats (SPD)', y < 1925 ? 'German Völkisch Freedom Party' : 'National Socialists (NSDAP)'], colors: c };
+      return { names: ['National Liberals', 'German Conservatives', 'Social Democrats (SPD)', y < 1920 ? 'Pan-German League' : 'National Socialists (NSDAP)'], colors: c };
+    case 'ITA':
+      return { names: ['Liberals', y < 1919 ? 'Conservatives' : 'Italian People\'s Party', 'Italian Socialist Party', y < 1921 ? 'Italian Nationalist Association' : 'National Fascist Party'], colors: c };
+    case 'AUH':
+      return { names: ['German Liberals', 'Christian Social Party', 'Social Democrats', 'German Nationals'], colors: c };
+    case 'RUS':
+      return { names: ['Constitutional Democrats (Kadets)', 'Octobrists', gov === 'Communist' ? 'Bolsheviks' : 'Social Democrats', 'Union of the Russian People'], colors: c };
+    case 'JAP':
+      return { names: [y < 1927 ? 'Kenseikai' : 'Rikken Minseitō', 'Rikken Seiyūkai', 'Social Masses Party', y < 1940 ? 'Kokumin Dōmei' : 'Imperial Rule Assistance Association'], colors: c };
+    default:
+      return { names: ['Liberals', 'Conservatives', 'Socialists', 'Nationalists'], colors: c };
+  }
+}
+
+/** Seats per party from percentage shares (largest remainder), summing to the chamber's size. */
+function apportion(shares: number[], seats: number) {
+  const raw = shares.map((s) => (s / 100) * seats);
+  const out = raw.map(Math.floor);
+  let left = seats - out.reduce((a, b) => a + b, 0);
+  const order = raw.map((r, i) => [r - Math.floor(r), i] as const).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; left > 0 && order.length; k = (k + 1) % order.length, left--) out[order[k][1]]++;
+  return out;
+}
+
+/**
+ * A chamber drawn as its benches: one dot per seat in concentric arcs, filled left to right from the socialists to
+ * the nationalists. The rows hold seats in proportion to their length, as in a real hemicycle.
+ */
+function Hemicycle({ seats, shares, colors }: { seats: number; shares: number[]; colors: string[] }) {
+  const rows = Math.max(2, Math.min(14, Math.round(Math.sqrt(seats / 3.2))));
+  const r0 = 0.38;
+  const radii = Array.from({ length: rows }, (_, i) => r0 + ((1 - r0) * i) / Math.max(1, rows - 1));
+  const total = radii.reduce((a, b) => a + b, 0);
+  const perRow = radii.map((r) => Math.floor((seats * r) / total));
+  for (let i = rows - 1, left = seats - perRow.reduce((a, b) => a + b, 0); left > 0; i = (i - 1 + rows) % rows, left--) perRow[i]++;
+  const dots: { x: number; y: number; a: number }[] = [];
+  radii.forEach((r, i) => {
+    const n = perRow[i];
+    for (let k = 0; k < n; k++) {
+      const a = Math.PI * (1 - (n === 1 ? 0.5 : k / (n - 1)));
+      dots.push({ x: 100 + Math.cos(a) * r * 92, y: 98 - Math.sin(a) * r * 92, a });
+    }
+  });
+  dots.sort((p, q) => q.a - p.a);
+  const bySeat = apportion(shares, dots.length);
+  const fill: string[] = [];
+  for (const i of BENCH_ORDER) for (let k = 0; k < (bySeat[i] ?? 0); k++) fill.push(colors[i]);
+  const rad = Math.max(0.9, Math.min(4.2, 70 / (rows * 1.9) / 2, (Math.PI * 92) / Math.max(1, perRow[rows - 1]) / 2.3));
+  return (
+    <svg class="cn-hemi" viewBox="0 0 200 104" role="img">
+      {dots.map((d, i) => <circle cx={d.x.toFixed(2)} cy={d.y.toFixed(2)} r={rad.toFixed(2)} fill={fill[i] ?? '#666'} />)}
+    </svg>
+  );
+}
 const RULE: Record<string, string> = { Decide: 'decides', Majority: 'must approve (majority)', Veto: 'may veto (two-thirds overrides)', Advise: 'advises' };
 
 export function CouncilPanel() {
@@ -57,14 +137,20 @@ export function CouncilPanel() {
             <div class={`cn-body ${b.proposes ? 'proposes' : ''}`}>
               <div class="cn-bname" data-tip={b.desc}>{b.name}</div>
               <div class="cn-rule">{RULE[b.rule] ?? b.rule}{b.seats ? ` · ${b.seats} seats` : ''}{b.proposes ? ' · sets the agenda' : ''}</div>
-              {b.seatShares && (
-                <div class="cn-seats" data-tip={b.seatShares.map((x, i) => `${IDEO[i]} ${x}%`).join('\n')}>
-                  {b.seatShares.map((x, i) => <i style={{ width: `${x}%`, background: IDEO_COL[i] }} />)}
-                </div>
+              {b.seatShares && b.seats >= 20 ? (
+                <Chamber seats={b.seats} shares={b.seatShares} members={b.members} />
+              ) : (
+                <>
+                  {b.seatShares && (
+                    <div class="cn-seats" data-tip={b.seatShares.map((x, i) => `${partyNames().names[i]} ${x}%`).join('\n')}>
+                      {b.seatShares.map((x, i) => <i style={{ width: `${x}%`, background: partyNames().colors[i] }} />)}
+                    </div>
+                  )}
+                  <div class="cn-members">
+                    {b.members.map((m) => <Member m={m} bi={bi} />)}
+                  </div>
+                </>
               )}
-              <div class="cn-members">
-                {b.members.map((m) => <Member m={m} bi={bi} />)}
-              </div>
             </div>
           ))}
         </div>
@@ -118,16 +204,47 @@ export function CouncilPanel() {
   );
 }
 
+function partyNames() {
+  const v = store.v!;
+  const n = v.nations[v.player!];
+  return parties(v.player!, v.date.y, n?.gov ?? '');
+}
+
+/** A legislature: the hemicycle of its seats and, beside it, each party's strength and its leader in the house. */
+function Chamber({ seats, shares, members }: { seats: number; shares: number[]; members: CouncilMember[] }) {
+  const p = partyNames();
+  const bySeat = apportion(shares, seats);
+  const majority = Math.floor(seats / 2) + 1;
+  return (
+    <div class="cn-chamber">
+      <Hemicycle seats={seats} shares={shares} colors={p.colors} />
+      <div class="cn-majority">{majority} for a majority</div>
+      <div class="cn-legend">
+        {BENCH_ORDER.filter((i) => bySeat[i] > 0).map((i) => {
+          const leader = members.find((m) => m.ideology === i);
+          return (
+            <div class="cn-party" data-tip={leader ? `${p.names[i]}\nLed in the house by ${leader.name}\nInfluence ${leader.influence} · loyalty ${leader.loyalty}` : p.names[i]}>
+              <span class="cn-swatch" style={{ background: p.colors[i] }} />
+              <span class="cn-pname">{p.names[i]}</span>
+              <b>{bySeat[i]}</b>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function Member({ m }: { m: CouncilMember; bi: number }) {
   const s = store;
   const v = s.v!;
   return (
-    <div class="cn-member" data-tip={`${m.name} — ${m.office}\n${IDEO[m.ideology]} · age ${m.age}\nInfluence ${m.influence} · loyalty ${m.loyalty}\n${m.traits.map((t) => s.cat?.councilTraits[t] ?? t).join(', ')}\nChampions: ${m.favours.map((f) => s.cat?.policies.find((p) => p.id === f)?.name ?? f).join(', ') || '—'}\nOpposes: ${m.opposes.map((f) => s.cat?.policies.find((p) => p.id === f)?.name ?? f).join(', ') || '—'}${m.rivals.length ? `\nRivals: ${m.rivals.length}` : ''}`}>
+    <div class="cn-member" data-tip={`${m.name} — ${m.office}\n${partyNames().names[m.ideology] ?? IDEO[m.ideology]} · age ${m.age}\nInfluence ${m.influence} · loyalty ${m.loyalty}\n${m.traits.map((t) => s.cat?.councilTraits[t] ?? t).join(', ')}\nChampions: ${m.favours.map((f) => s.cat?.policies.find((p) => p.id === f)?.name ?? f).join(', ') || '—'}\nOpposes: ${m.opposes.map((f) => s.cat?.policies.find((p) => p.id === f)?.name ?? f).join(', ') || '—'}${m.rivals.length ? `\nRivals: ${m.rivals.length}` : ''}`}>
       <img src={portraitUrl('cn:' + m.id + m.name, v.player!, { civil: !/Chief|Army|General|Staff|Military/.test(m.office), year: v.date.y })} alt="" />
       <div class="cm-name">{m.name}</div>
       <div class="cm-office">{m.office}</div>
       <div class="cm-bars">
-        <span style={{ background: IDEO_COL[m.ideology] }} class="cm-ideo" />
+        <span style={{ background: partyNames().colors[m.ideology] ?? IDEO_COL[m.ideology] }} class="cm-ideo" />
         <Bar value={m.influence} tone="var(--brass)" />
         <Bar value={m.loyalty} />
       </div>

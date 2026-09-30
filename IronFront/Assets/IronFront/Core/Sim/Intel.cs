@@ -154,11 +154,13 @@ namespace IronFront.Core.Sim
         public static bool CanSeeFleet(GameState g, string viewer, Fleet f)
         {
             if (viewer == null || f.Owner == viewer || SharesWith(g, f.Owner, viewer)) return true;
-            // fleets in harbour are known (the naval attachés count them); at sea they must be found
+            // a fleet in harbour is seen only where we see the port in full (a recent reconnaissance survey, occupation,
+            // shared intelligence) or where our agents have a close network in its country; at sea it must be found
             var (hx, hy) = SeaLanes.Harbour(g, f.Base);
-            if (SeaLanes.Dist(f.X, f.Y, hx, hy) < 60) return true;
+            if (SeaLanes.Dist(f.X, f.Y, hx, hy) < 60 && (CityVis(g, viewer, f.Base) >= 3 || Network(g, viewer, f.Owner) >= ExactThreshold)) return true;
             foreach (var o in g.Fleets.Values)
-                if ((o.Owner == viewer || SharesWith(g, o.Owner, viewer)) && SeaLanes.Dist(o.X, o.Y, f.X, f.Y) < Math.Max(250, o.Radius * 0.8)) return true;
+                // a squadron at sea scouts its waters; one riding at anchor sees only what lies at the harbour mouth
+                if ((o.Owner == viewer || SharesWith(g, o.Owner, viewer)) && SeaLanes.Dist(o.X, o.Y, f.X, f.Y) < (o.Mission == FleetMission.Port ? 60 : Math.Max(250, o.Radius * 0.8))) return true;
             if (Air.PatrolSpotting(g, viewer, f.X, f.Y) > 0) return true;
             double range = g.Nations.TryGetValue(viewer, out var vn) && vn.HasTech("radar") ? 250 : 80;
             for (int i = 1; i < g.Provinces.Length; i++)

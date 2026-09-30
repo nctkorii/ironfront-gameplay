@@ -282,11 +282,15 @@ export function TooltipLayer() {
       setTip(null);
       setTipx(null);
     };
+    // a click opens something: the tip goes away and stays away until the pointer reaches another element
+    const pressed = () => { setTip(null); setTipx(null); };
     document.addEventListener('mousemove', over);
     document.addEventListener('mouseleave', out);
+    document.addEventListener('pointerdown', pressed, true);
     return () => {
       document.removeEventListener('mousemove', over);
       document.removeEventListener('mouseleave', out);
+      document.removeEventListener('pointerdown', pressed, true);
     };
   }, []);
   return (

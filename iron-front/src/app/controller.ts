@@ -614,7 +614,7 @@ function fleetContext(id: number, ev: MouseEvent) {
 }
 
 const FLEET_MISSIONS: { id: FleetView['mission']; label: string; hint: string; prov?: boolean; sea?: boolean }[] = [
-  { id: 'Patrol', label: 'Patrol here', hint: 'Watch these waters: engage enemy squadrons and convoys that come within reach', sea: true },
+  { id: 'Patrol', label: 'Sail here and patrol', hint: 'Steam to this point and watch these waters: engage enemy squadrons and convoys that come within reach', sea: true },
   { id: 'Intercept', label: 'Hunt enemy fleets', hint: 'Seek out and engage enemy squadrons in this area', sea: true },
   { id: 'Escort', label: 'Escort convoys', hint: 'Protect our troopships and merchantmen in this area', sea: true },
   { id: 'Raid', label: 'Raid shipping', hint: 'Cruisers and submarines sink the enemy’s merchantmen: his trade and supply suffer', sea: true },
@@ -1176,7 +1176,15 @@ function bindInput(canvas: HTMLCanvasElement) {
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointerenter', () => (mouse.inside = true));
-  canvas.addEventListener('pointerleave', () => (mouse.inside = false));
+  canvas.addEventListener('pointerleave', () => {
+    mouse.inside = false;
+    // the pointer went onto a panel or button: the map's hover preview must not linger on top of it
+    if (store.ui.hoverPreview || store.ui.hoverProv) {
+      renderer!.setHover(0);
+      store.ui.hoverProv = 0;
+      store.set({ hoverPreview: null });
+    }
+  });
   canvas.addEventListener('pointermove', (e) => {
     mouse = { x: e.clientX, y: e.clientY, inside: true, t: performance.now() };
     if (down && Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) > 5) down.moved = true;

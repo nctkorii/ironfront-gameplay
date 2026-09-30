@@ -96,7 +96,15 @@ namespace IronFront.Core.Sim
             if (g.Fleets.Values.Any(f => f.Owner == n.Tag)) return;
             int total = n.Navy[0] + n.Navy[1] + n.Navy[2] + n.Navy[3];
             if (total <= 0) return;
-            var ports = Q.Owned(g, n.Tag).Where(p => p.Port > 0 && p.SeaCell >= 0 && p.Controller == n.Tag)
+            // a fleet lies at a seaport: river ports far up an estuary the sea lanes do not reach (Montreal) cannot base one
+            bool Seaport(Province p)
+            {
+                if (!SeaLanes.Ready) return true;
+                var (ax, ay) = Anchorage(g, p.Id);
+                var (hx, hy) = SeaLanes.Harbour(g, p.Id);
+                return SeaLanes.Dist(ax, ay, hx, hy) < 120;
+            }
+            var ports = Q.Owned(g, n.Tag).Where(p => p.Port > 0 && p.SeaCell >= 0 && p.Controller == n.Tag && Seaport(p))
                 .OrderByDescending(p => p.Port * 100 + (p.Cores.Contains(n.Tag) ? 20 : 0) + p.Ind + p.Vp * 0.1).ToList();
             if (ports.Count == 0)
             {
@@ -140,6 +148,8 @@ namespace IronFront.Core.Sim
 
         static string FleetName(GameState g, Nation n, int index, Province at)
         {
+            // distant stations are named for the waters they keep, not the order they were formed in
+            if (index > 0 && Station(n.Tag, at.Lat, at.Lon) is string station) return station;
             switch (n.Tag)
             {
                 case "GBR": return index == 0 ? "Channel Fleet" : index == 1 ? "Mediterranean Fleet" : "China Station";
@@ -153,6 +163,26 @@ namespace IronFront.Core.Sim
                 case "OTT": return "Ottoman Fleet";
             }
             return index == 0 ? $"{n.Adj} Fleet" : $"{at.Name} Squadron";
+        }
+
+        /// <summary>The customary name of a navy's station in these waters, or null to use the national default.</summary>
+        static string Station(string tag, double lat, double lon)
+        {
+            bool med = lat > 30 && lat < 46 && lon > -6 && lon < 36, black = lat > 40 && lat < 48 && lon >= 27 && lon < 42;
+            bool baltic = lat > 53 && lat < 66 && lon > 10 && lon < 30, farEast = lon > 100 && lon < 150 && lat > 0, pacificUs = lon < -115;
+            bool northAm = lon > -100 && lon < -50 && lat > 10 && lat < 60, indies = lon > 50 && lon < 100 && lat > -10 && lat < 30, aus = lat < -10 && lon > 110;
+            switch (tag)
+            {
+                case "GBR":
+                    return med ? "Mediterranean Fleet" : northAm ? "North America and West Indies Station" : farEast ? "China Station"
+                        : indies ? "East Indies Station" : aus ? "Australia Station" : lat < 0 && lon > -20 && lon < 50 ? "Cape of Good Hope Station" : null;
+                case "FRA": return med ? "Escadre de la Méditerranée" : farEast ? "Division navale d'Extrême-Orient" : null;
+                case "RUS": return black ? "Black Sea Fleet" : farEast ? "Pacific Squadron" : baltic ? "Baltic Fleet" : null;
+                case "USA": return pacificUs ? "Pacific Squadron" : farEast ? "Asiatic Squadron" : null;
+                case "GER": return farEast ? "Ostasiengeschwader" : med ? "Mittelmeerdivision" : null;
+                case "ITA": return null;
+            }
+            return null;
         }
 
         /// <summary>National warship totals follow the fleets (the economy and the old strength measures read them).</summary>
@@ -218,7 +248,9 @@ namespace IronFront.Core.Sim
                 (x, y) = Anchorage(g, f.Base);
             }
             int from = SeaLanes.Grid.NearestWater(f.X, f.Y, 12, true);
-            int to = SeaLanes.Grid.NearestWater(x, y, 14);
+            // straits, canals and enclosed seas (the Baltic behind the Sound) count as sea here; whether this flag may
+            // pass them is the route finder's business
+            int to = SeaLanes.Grid.NearestWater(x, y, 14, true);
             if (to < 0) return "That is not open sea";
             var course = SeaLanes.Course(g, tag, from, to);
             if (course == null) return "No sea route there (a canal or strait is closed to us)";
