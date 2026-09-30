@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import { App } from './ui/App';
 import './styles.css';
+import './hud.css';
 
 // The game owns the mouse and the trackpad: no browser context menu on right-click, and no page zoom from a pinch or
 // ctrl+wheel anywhere in the window. A wheel or pinch over the map's own markers (divisions, fleets, towns, names)

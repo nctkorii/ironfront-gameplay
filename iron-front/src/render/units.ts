@@ -481,6 +481,29 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
     if (t >= 1) a.segs = [];
   }
 
+  /**
+   * The army whose 3D figures are under the cursor, if any: a hit within the drawn figures' footprint on screen (the
+   * models only count while they are drawn; from afar the counters are the click targets).
+   */
+  pickModel(clientX: number, clientY: number, canvas: HTMLCanvasElement): { units: number[]; owner: Tag; prov: number; formation: number } | null {
+    const figPx = this.figure / this.r.pxWorld();
+    if (figPx <= 5) return null;
+    const rect = canvas.getBoundingClientRect();
+    const mx = clientX - rect.left, my = clientY - rect.top;
+    let best: Stack | null = null, bestD = Infinity;
+    const v3 = new THREE.Vector3();
+    for (const st of this.stacks.values()) {
+      if (st.ghost || st.merged.length) continue;
+      const pr = this.r.project(v3.set(st.wx, groundAt(st.wx, st.wz) + this.figure * 0.5, st.wz));
+      if (!pr.visible) continue;
+      // the figures stand about a figure-height tall and one and a half wide around their centre
+      const dx = (mx - pr.x) / Math.max(10, figPx * 1.1), dy = (my - pr.y) / Math.max(12, figPx * 0.9);
+      const d = dx * dx + dy * dy;
+      if (d < 1 && d < bestD) { bestD = d; best = st; }
+    }
+    return best ? { units: best.units.map((u) => u.id), owner: best.owner, prov: best.prov, formation: best.formation } : null;
+  }
+
   /** Are divisions still walking to where the last update put them? */
   animating() {
     for (const a of this.anims.values()) if (a.segs.length) return true;

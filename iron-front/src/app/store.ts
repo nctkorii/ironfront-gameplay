@@ -81,6 +81,26 @@ export interface UIState {
   transfer: { a: number; b: number; prov: number } | null;
   /** The negotiation table: partner, the clauses on it, and a proposal under review. */
   negotiation: { partner: Tag | null; items: DraftItem[]; review: number | null; type: string };
+  /** The nation's full report (opened from the flag, top left). */
+  profile: boolean;
+  /** The list slid out beside the globe (bottom right). */
+  dock: null | 'factions' | 'land' | 'sea' | 'air' | 'wars' | 'modes';
+  /** The pending decision or report opened from its notification token (the event window shows only on demand). */
+  openPending: number | null;
+  /** Reports that came in since they were last read, as tokens down the left edge. */
+  notes: Note[];
+  /** Build mode: the rest of the interface hidden, the builder's tray along the bottom. */
+  build: null | { prov: number; item: string | null };
+}
+
+/** A dispatch waiting as a token on the left edge: left-click to read it, right-click to put it away. */
+export interface Note {
+  id: number;
+  kind: string;
+  text: string;
+  prov: number;
+  date: { y: number; m: number; d?: number };
+  open?: boolean;
 }
 
 type Listener = () => void;
@@ -116,6 +136,11 @@ class Store {
     menu: null,
     transfer: null,
     negotiation: { partner: null, items: [], review: null, type: 'Treaty' },
+    profile: false,
+    dock: null,
+    openPending: null,
+    notes: [],
+    build: null,
   };
   private subs = new Set<Listener>();
   private toastId = 1;

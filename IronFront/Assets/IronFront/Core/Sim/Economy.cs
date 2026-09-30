@@ -627,6 +627,42 @@ namespace IronFront.Core.Sim
             return null;
         }
 
+        /// <summary>
+        /// Pull down one level of a building: the site is cleared at once and a fifth of what that level would cost now
+        /// comes back as salvage. A harbour or airfield in use by our fleets or air wings cannot be demolished under them.
+        /// </summary>
+        public static string CanDemolish(GameState g, string tag, int prov, ConstructionKind kind)
+        {
+            var p = g.Provinces[prov];
+            if (p.Owner != tag || p.Controller != tag) return "Not under your control";
+            if (g.Nations[tag].Constructions.Any(c => c.Prov == prov && c.Kind == kind)) return "Under construction";
+            int level = kind switch { ConstructionKind.Factory => p.Ind, ConstructionKind.Fort => p.Fort, ConstructionKind.Port => p.Port, ConstructionKind.Airfield => p.Airfield, _ => p.Dev };
+            if (level <= (kind == ConstructionKind.Develop ? 1 : 0)) return "Nothing to demolish";
+            if (kind == ConstructionKind.Port && level == 1 && g.Fleets.Values.Any(f => f.Owner == tag && f.Base == prov)) return "Our fleets are based here";
+            if (kind == ConstructionKind.Airfield && g.Wings.Values.Count(w => w.Owner == tag && w.Base == prov) > (level - 1) * 3) return "Our air wings are based here";
+            return null;
+        }
+
+        public static string Demolish(GameState g, string tag, int prov, ConstructionKind kind)
+        {
+            var err = CanDemolish(g, tag, prov, kind);
+            if (err != null) return err;
+            var p = g.Provinces[prov];
+            switch (kind)
+            {
+                case ConstructionKind.Factory: p.Ind--; break;
+                case ConstructionKind.Fort: p.Fort--; break;
+                case ConstructionKind.Port: p.Port--; break;
+                case ConstructionKind.Airfield: p.Airfield--; break;
+                default: p.Dev--; break;
+            }
+            double salvage = ConstructionCost(g, tag, prov, kind) * 0.2;
+            g.Nations[tag].Treasury += salvage;
+            g.Flags["mapDirty"] = 1;
+            if (tag == g.Player) GameLog.Add(g, $"{ConstructionInfo[kind].name} demolished in {p.Name} ({Fmt.Money(salvage)} salvaged).", LogKind.Econ, prov, tag);
+            return null;
+        }
+
         public static bool QueueConstruction(GameState g, string tag, int prov, ConstructionKind kind)
         {
             if (CanConstruct(g, tag, prov, kind) != null) return false;

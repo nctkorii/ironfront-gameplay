@@ -24,7 +24,8 @@ const PIC: Record<string, [string, string]> = {
 export function EventModal() {
   const s = useStore();
   const v = s.v!;
-  const p = v.pending[0];
+  // decisions and reports wait as tokens on the left edge; the window opens for the one the player clicks
+  const p = s.ui.openPending != null ? v.pending.find((x) => x.id === s.ui.openPending) : null;
   if (!p || s.ui.screen !== 'game') return null;
   // proposals are answered at the negotiating table, the council's session in its chamber
   if (p.kind === 'Proposal' && s.ui.panel === 'diplomacy') return null;
@@ -36,7 +37,7 @@ export function EventModal() {
   const news = p.news;
   const kind = news ? 'News from abroad' : p.kind === 'Event' ? 'Most secret — decision required' : p.kind === 'PeaceOffer' || p.kind === 'Proposal' ? 'Diplomatic cable' : p.kind === 'CallToArms' ? 'Call to arms' : p.kind === 'TradeOffer' ? 'Trade proposal' : p.kind === 'Election' ? 'Election results' : p.kind === 'Council' ? 'The councils assemble' : 'Report';
   return (
-    <div class="modal-back event-back">
+    <div class="modal-back event-back" onClick={(e) => { if (e.target === e.currentTarget) store.set({ openPending: null }); }}>
       <div class={`modal ${news ? 'newspaper' : 'telegram'} event-modal`}>
         {news ? (
           <div class="np-mast">
@@ -74,7 +75,7 @@ export function EventModal() {
             </button>
           ))}
         </div>
-        {v.pending.length > 1 && <div class="ev-more">+{v.pending.length - 1} more waiting</div>}
+        {v.pending.length > 1 && <div class="ev-more">+{v.pending.length - 1} more waiting on the left</div>}
       </div>
     </div>
   );

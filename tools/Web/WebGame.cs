@@ -95,6 +95,12 @@ namespace IronFront.Web
                         string err = Economy.CanConstruct(_g, _g.Player, I(a, "prov"), k);
                         return Act(err == null && Economy.QueueConstruction(_g, _g.Player, I(a, "prov"), k), err ?? "Could not start construction.");
                     }
+                    case "demolish":
+                    {
+                        var k = (ConstructionKind)Enum.Parse(typeof(ConstructionKind), S(a, "kind"));
+                        string err = Economy.Demolish(_g, _g.Player, I(a, "prov"), k);
+                        return Act(err == null, err ?? "Could not demolish.");
+                    }
                     case "research": Economy.SetResearch(_g, _g.Player, S(a, "id")); return Ok(View());
                     case "law": return Act(Politics.ChangeLaw(_g, _g.Player, S(a, "id")), Politics.CanChangeLaw(_g, _g.Player, S(a, "id")) ?? "Could not change the law.");
                     case "diplo":

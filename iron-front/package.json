@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "main": "desktop/main.cjs",
-  "description": "Iron Front \u2014 turn-based grand strategy from 1900",
+  "description": "Iron Front — turn-based grand strategy from 1900",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -19,6 +19,8 @@
     "models": "dotnet ../tools/Sim/bin/Release/net8.0/IronFront.Sim.dll webmodels"
   },
   "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.0",
+    "@fontsource/oswald": "^5.3.0",
     "preact": "^10.29.8",
     "three": "^0.186.1"
   },

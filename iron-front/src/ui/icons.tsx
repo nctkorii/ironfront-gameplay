@@ -2,6 +2,20 @@
 import type { JSX } from 'preact';
 
 const paths: Record<string, JSX.Element> = {
+  // the command HUD (round buttons, globe ring, notification tokens)
+  council: <><path d="M3 20h18M5 20V10M9 20V10M15 20V10M19 20V10M2.5 10L12 4l9.5 6z" /></>,
+  intel: <><circle cx="12" cy="12" r="3" /><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /></>,
+  treasury: <><rect x="3" y="7" width="18" height="12" rx="1" /><path d="M3 11h18M7 15h3M7 7V5h10v2" /></>,
+  factions: <><path d="M5 21V4M5 4h11l-2 4 2 4H5" /><path d="M9 21h-6" /></>,
+  land: <><path d="M3.5 20l6-10 4 6 2-3 5 7z" /><circle cx="16" cy="6" r="2" /></>,
+  sea: <><path d="M3 15h18l-3 4.5H6zM7 15V8.5h8V15M11 8.5V4.5" /></>,
+  next: <><path d="M4 18c2.5-8 9-10.5 14.5-9.5" /><path d="M15 4.5l4 4-4 4" /></>,
+  info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5v.4" /></>,
+  camp: <><path d="M3 20l9-15 9 15zM12 5v15M8.5 20l3.5-6 3.5 6" /></>,
+  demolish: <><path d="M4 20h16M6 20V9h8v11M14 13l6-6M16 5l4 4" /></>,
+  mapmodes: <><path d="M3 6.5l6-3 6 3 6-3v14l-6 3-6-3-6 3z" /><path d="M9 3.5v14M15 6.5v14" /></>,
+  construct: <><path d="M3 21h18M5 21v-8l5-4 5 4v8M10 21v-4h0" /><path d="M17 21V5M13 5h8M17 5l-4 4" /></>,
+  mail: <><rect x="3" y="6" width="18" height="12" rx="1" /><path d="M3 7l9 6 9-6" /></>,
   money: <><circle cx="12" cy="12" r="8" /><path d="M14.5 9.5c-.5-1-1.5-1.5-2.5-1.5-1.7 0-2.8.9-2.8 2s1 1.6 2.8 2 2.8.9 2.8 2-1.1 2-2.8 2c-1.2 0-2.2-.6-2.6-1.6M12 6.5v11" /></>,
   industry: <><path d="M3 20V10l5 3V10l5 3V6h3v14z" /><path d="M16 6V3h3v17M3 20h18" /></>,
   manpower: <><circle cx="9" cy="8" r="3" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" /><circle cx="17" cy="9" r="2.3" /><path d="M16 14.2c2.8.3 5 2.6 5 5.8" /></>,

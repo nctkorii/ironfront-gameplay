@@ -1,7 +1,7 @@
 // Glue between the C# engine (running in a worker), the 3D map and the UI: the daily clock, orders, selection, the
 // roads tool, and input.
 import * as THREE from 'three';
-import { store, atWar, sameFaction, warAllies, provName, type ContextMenu, type MapMode, type RoadView } from './store';
+import { store, atWar, sameFaction, warAllies, provName, type ContextMenu, type MapMode, type Panel, type RoadView, type UIState } from './store';
 import { getSave, putSave } from './saves';
 import { FleetLayer } from '../render/fleets';
 import { AirLayer, MISSION_LABEL } from '../render/air';
@@ -232,6 +232,13 @@ export async function saveGame(silent = false) {
 // ---- applying the engine's updates -------------------------------------------------------------------------
 
 /** Merge a full view or a day's update from the engine into the store and redraw what changed. */
+let nextNoteId = 1;
+/** Reports worth a token: good and bad news for us, and wars, diplomacy and economic news that name us. */
+function isNoteworthy(l: { kind: string; tags?: string[] | null }, player: string) {
+  if (l.kind === 'Good' || l.kind === 'Bad') return true;
+  return (l.kind === 'War' || l.kind === 'Diplo' || l.kind === 'Econ') && !!l.tags?.includes(player);
+}
+
 export function applyUpdate(u: Update | null | undefined, ms = 350) {
   if (!u) return;
   const tStart = performance.now();
@@ -253,7 +260,12 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
       v0.prov = u.prov;
       provChanged = true;
     }
-    if (u.logNew.length) v0.log = [...v0.log, ...u.logNew].slice(-220);
+    if (u.logNew.length) {
+      v0.log = [...v0.log, ...u.logNew].slice(-220);
+      // the reports that matter to us wait as tokens on the left edge until read or put away
+      const fresh = v0.player ? u.logNew.filter((l) => isNoteworthy(l, v0.player!)) : [];
+      if (fresh.length) store.ui.notes = [...store.ui.notes, ...fresh.map((l) => ({ id: nextNoteId++, kind: l.kind, text: l.text, prov: l.prov, date: l.date }))].slice(-12);
+    }
     v0.pending = u.pending;
     v0.over = u.over;
     if (u.meLite && v0.me) Object.assign(v0.me, u.meLite);
@@ -343,6 +355,9 @@ export function setSpeed(speed: number) {
 
 export function togglePause() {
   const c = store.ui.clock;
+  // time cannot run past a decision: pressing play opens the first one waiting
+  const waiting = blockingDecisions();
+  if (!c.speed && waiting.length) { store.set({ openPending: waiting[0].id }); return; }
   setSpeed(c.speed > 0 ? 0 : c.last || 2);
 }
 
@@ -381,12 +396,13 @@ async function runClock() {
 export async function resolvePending(id: number, option: number) {
   const v = store.v;
   if (!v) return;
+  const wasOpen = store.ui.openPending === id;
   if (id < 0) {
     v.pending = v.pending.filter((p) => p.id !== id);
     store.bump();
-    return;
-  }
-  applyUpdate(await call<View>('resolve', { id, option }));
+  } else applyUpdate(await call<View>('resolve', { id, option }));
+  // answered from the window: go on to the next decision that holds the clock, else close
+  if (wasOpen) store.set({ openPending: blockingDecisions()[0]?.id ?? null });
 }
 
 // ---- selection & orders --------------------------------------------------------------------------------------
@@ -440,10 +456,10 @@ export function selectUnits(ids: number[], formation?: number) {
  */
 export function selectProvince(id: number, add = false) {
   const v = store.v;
-  const mine = v && store.ui.screen === 'game' && id ? v.units.filter((u) => u.prov === id && u.owner === v.player && !u.transit && u.next <= 0 && !u.city).map((u) => u.id) : [];
+  // clicking the land selects the province, never the troops standing on it: armies are picked by their icon or model
   const keep = add ? [...store.ui.selectedUnits] : [];
   clearSelection();
-  const sel = [...new Set([...keep, ...mine])];
+  const sel = keep;
   const f = v?.units.find((u) => u.id === sel[0])?.f ?? 0;
   store.set({ selectedProv: id, selectedUnits: sel, armyFocus: { formation: f, division: 0, brigade: -1, battalion: -1 } });
   renderer?.setSelected(id);
@@ -460,10 +476,10 @@ export function selectCity(id: number) {
   const v = store.v;
   if (!v || store.ui.screen !== 'game') return;
   clearSelection();
-  const garrison = v.units.filter((u) => u.prov === id && u.owner === v.player && u.city && !u.transit).map((u) => u.id);
   towns?.setSelected(id);
   if (names) names.selected = id;
-  store.set({ selectedCity: id, selectedProv: id, selectedUnits: garrison });
+  // the town's dossier only; its garrison is picked from the dossier or its own marker
+  store.set({ selectedCity: id, selectedProv: id, selectedUnits: [] });
   renderer?.setSelected(id);
   refreshReach();
   syncUnits();
@@ -678,6 +694,46 @@ export function focusProvince(id: number, height?: number) {
   if (!renderer || !id || !store.map?.provinces[id]) return;
   const [x, z] = provWorld(id);
   renderer.rig.flyTo(x, z + 1, height ?? Math.min(renderer.rig.goalHeight, 30));
+}
+
+/** Fly to a point of the map (map pixels): a fleet at sea, a convoy. */
+export function focusPx(px: number, py: number, height?: number) {
+  if (!renderer) return;
+  const [x, z] = pxToWorld(px, py);
+  renderer.rig.flyTo(nearestCopy(x, renderer.rig.goalTarget.x), z + 1, height ?? Math.min(renderer.rig.goalHeight, 30));
+}
+
+/** The camera's position over the map (map pixels), for the globe. */
+export function cameraPx(): [number, number] | null {
+  if (!renderer) return null;
+  return worldToPx(renderer.rig.goalTarget.x, renderer.rig.goalTarget.y);
+}
+
+/** Build mode on or off: the interface hides and the builder's tray opens (on our selected province, if any). */
+export function enterBuildMode() {
+  if (store.ui.build) { store.set({ build: null }); return; }
+  const v = store.v;
+  const prov = store.ui.selectedProv && v?.prov[store.ui.selectedProv]?.[0] === v?.player ? store.ui.selectedProv : 0;
+  store.set({ build: { prov, item: null }, panel: null, profile: false, dock: null, selectedUnits: [], selectedFleet: 0, selectedWing: 0, menu: null, openPending: null });
+}
+
+/** Run the world on to the first day of next month (stopping early if a decision needs us). */
+let skipping = false;
+export async function skipMonth() {
+  if (skipping || !store.v || store.v.over || store.ui.screen !== 'game') return;
+  if (blockingDecisions().length) { store.toast('A decision awaits before time can move on.', 'bad'); return; }
+  skipping = true;
+  store.set({ clock: { speed: 0, last: store.ui.clock.last || store.ui.clock.speed || 2 }, processing: true });
+  try {
+    const u = await call<Update>('tick', { days: 31 });
+    applyUpdate(u, 600);
+    if (u.full) saveGame(true);
+  } catch (e: any) {
+    store.toast(`The clock stopped: ${e?.message ?? e}`, 'bad');
+  } finally {
+    skipping = false;
+    store.set({ processing: false });
+  }
 }
 
 export function openBattle(b: BattleView) {
@@ -1231,7 +1287,10 @@ function bindInput(canvas: HTMLCanvasElement) {
     const sea = !!hit && id === 0 && hit.py > 0 && hit.py < (store.map?.height ?? 0);
     if (d.button === 0) {
       if (store.ui.screen === 'game' && hit && roadClick(id, hit.px, hit.py)) return;
-      if (town) selectCity(town);
+      // an army's own figures are its click target, as its counter is; otherwise the town, else the land
+      const army = store.ui.screen === 'game' && !store.ui.roads.build ? units?.pickModel(e.clientX, e.clientY, canvas) : null;
+      if (army) onStackClick(army.units, army.owner, army.prov, e, army.formation);
+      else if (town) selectCity(town);
       else if (store.ui.screen === 'game' || store.ui.screen === 'select') selectProvince(id, e.shiftKey);
     } else if (d.button === 2 && store.ui.screen === 'game') {
       if (store.ui.roads.build) {
@@ -1280,21 +1339,42 @@ function bindInput(canvas: HTMLCanvasElement) {
     if (e.key === '+' || e.key === '=') setSpeed(Math.max(1, store.ui.clock.speed + 1));
     if (e.key === '-' || e.key === '_') setSpeed(Math.max(1, store.ui.clock.speed - 1));
     if (e.key === 'Escape') {
-      if (store.ui.roads.build) {
+      // close the innermost thing open: a menu, the road tool, build mode, a report, a register, a window, the selection
+      if (store.ui.menu) store.set({ menu: null });
+      else if (store.ui.roads.build) {
         if (store.ui.roads.draw) clearDraw();
         else setRoadBuild(null);
-      } else if (store.ui.panel) {
+      } else if (store.ui.build) store.set({ build: store.ui.build.item ? { ...store.ui.build, item: null } : null });
+      else if (store.ui.openPending != null) store.set({ openPending: null });
+      else if (store.ui.profile) store.set({ profile: false });
+      else if (store.ui.dock) store.set({ dock: null });
+      else if (store.ui.panel) {
         if (store.ui.panel === 'roads') toggleRoads(false);
         else store.set({ panel: null });
       } else selectProvince(0);
     }
-    if (e.key === 'Enter' && store.ui.roads.build && (store.ui.roads.quote && !store.ui.roads.quote.error)) buildRoad();
+    if (e.key === 'Enter') {
+      if (store.ui.roads.build && store.ui.roads.quote && !store.ui.roads.quote.error) buildRoad();
+      else if (!store.ui.build && !store.ui.roads.build) skipMonth();
+    }
     if (e.key === 'Backspace' && store.ui.roads.draw) undoDrawPoint();
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      if (e.key.toLowerCase() === 's') { e.preventDefault(); saveGame(); }
+      return;
+    }
     const modes: MapMode[] = ['political', 'diplomatic', 'industry', 'terrain', 'government', 'resources'];
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= modes.length) setMapMode(modes[n - 1]);
-    if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey) toggleRoads();
-    if (e.key.toLowerCase() === 'c' && store.v?.player) focusProvince(capitalOf(store.v.player), 24);
+    // the departments (letters, and F1–F6 as in other grand strategy games), the globe's registers, build mode
+    const panelKeys: Record<string, Panel> = { c: 'council', r: 'research', l: 'laws', i: 'spies', t: 'economy', p: 'diplomacy', F1: 'council', F2: 'research', F3: 'laws', F4: 'spies', F5: 'economy', F6: 'diplomacy' };
+    const dockKeys: Record<string, UIState['dock']> = { f: 'factions', g: 'land', n: 'sea', v: 'air', x: 'wars', m: 'modes' };
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (panelKeys[k] && !store.ui.build) { e.preventDefault(); store.set({ panel: store.ui.panel === panelKeys[k] ? null : panelKeys[k], profile: false }); }
+    else if (dockKeys[k] && !store.ui.build) store.set({ dock: store.ui.dock === dockKeys[k] ? null : dockKeys[k] });
+    else if (k === 'b') enterBuildMode();
+    else if (k === 'o') toggleRoads();
+    else if (k === 'h' && store.v?.player) focusProvince(capitalOf(store.v.player), 24);
+    else if (k === 'Tab') { e.preventDefault(); store.set({ profile: !store.ui.profile }); }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   window.addEventListener('blur', () => keys.clear());

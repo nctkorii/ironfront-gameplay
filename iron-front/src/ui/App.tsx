@@ -3,8 +3,10 @@ import { useEffect, useRef } from 'preact/hooks';
 import { store, useStore } from '../app/store';
 import { boot } from '../app/controller';
 import { Loading, MainMenu, NationSelect } from './Menu';
-import { Feed, GameOver, HoverPreview, MapModes, SideNav, Toasts, TooltipLayer, TopBar } from './Hud';
-import { ProvincePanel } from './ProvincePanel';
+import { GameOver, HoverPreview, Toasts, TooltipLayer } from './Hud';
+import { CommandClock, CommandGlobe, CommandTopLeft, NationReport, Notifications } from './Command';
+import { CityCard } from './CityCard';
+import { BuildMode } from './BuildMode';
 import { ArmyPanel } from './ArmyPanel';
 import { FleetPanel, WingPanel } from './NavalAirPanels';
 import { ContextMenuView, TransferDialog } from './Popups';
@@ -54,19 +56,26 @@ export function App() {
       {screen === 'select' && s.cat && <NationSelect />}
       {screen === 'game' && s.v?.me && (
         <>
-          <Guard name="top bar"><TopBar /></Guard>
-          <SideNav />
-          <Guard key={'panel:' + s.ui.panel} name={s.ui.panel ?? 'panel'} onClose={() => store.set({ panel: null })}><Panels /></Guard>
-          <div class="selection-dock">
-            <Guard key={'prov:' + s.ui.selectedProv} name="province"><ProvincePanel /></Guard>
-            {s.ui.selectedUnits.length > 0 && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
-            <Guard key={'fleet:' + s.ui.selectedFleet} name="fleet"><FleetPanel /></Guard>
-            <Guard key={'wing:' + s.ui.selectedWing} name="air wing"><WingPanel /></Guard>
-          </div>
+          {!s.ui.build ? (
+            <>
+              <Guard name="nation"><CommandTopLeft /></Guard>
+              <Guard name="clock"><CommandClock /></Guard>
+              {s.ui.panel && <div class="panel-host" key={'host:' + s.ui.panel}><Guard name={s.ui.panel} onClose={() => store.set({ panel: null })}><Panels /></Guard></div>}
+              <Guard name="notifications"><Notifications /></Guard>
+              <Guard name="globe"><CommandGlobe /></Guard>
+              <Guard key={'city:' + s.ui.selectedProv} name="province"><CityCard /></Guard>
+              <div class="selection-dock">
+                <Guard key={'fleet:' + s.ui.selectedFleet} name="fleet"><FleetPanel /></Guard>
+                <Guard key={'wing:' + s.ui.selectedWing} name="air wing"><WingPanel /></Guard>
+              </div>
+              {s.ui.selectedUnits.length > 0 && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
+              <Guard name="report"><NationReport /></Guard>
+            </>
+          ) : (
+            <Guard name="build mode" onClose={() => store.set({ build: null })}><BuildMode /></Guard>
+          )}
           <Guard name="menu"><ContextMenuView /></Guard>
           <Guard name="transfer"><TransferDialog /></Guard>
-          <Guard name="feed"><Feed /></Guard>
-          <MapModes />
           <Guard name="event"><EventModal /></Guard>
           <HoverPreview />
           <GameOver />
