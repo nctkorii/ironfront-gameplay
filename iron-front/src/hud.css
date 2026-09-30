@@ -364,3 +364,11 @@ body { font-size: 14px; letter-spacing: 0.01em; }
 
 /* the map's own labels (towns, army banners) stay beneath the command interface */
 .overlay { z-index: 1; }
+.bb-actions { display: flex; justify-content: center; gap: 8px; margin-top: 6px; }
+.bb-actions button { padding: 4px 14px; border: 1px solid rgba(201, 162, 74, 0.5); border-radius: 2px; background: rgba(12, 14, 16, 0.6); color: var(--text); font: 600 12px var(--ui); letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; }
+.bb-actions button.go { background: linear-gradient(180deg, #8a7336, #5b4a1f); color: #fff3cf; }
+.bb-actions button:disabled { opacity: 0.4; cursor: default; }
+.bb-slots .bad { color: var(--alarm); }
+
+/* build mode: the map is for building on — army counters let clicks through to it */
+.app.build-mode .overlay .counter { pointer-events: none; opacity: 0.55; }

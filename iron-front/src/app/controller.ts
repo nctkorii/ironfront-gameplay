@@ -830,17 +830,39 @@ export async function refreshBuildOptions() {
 export function pickBuildItem(item: string | null) {
   const b = store.ui.build;
   if (!b) return;
+  if (store.ui.roads.build) setRoadBuild(null);
   store.set({ build: { ...b, item: b.item === item ? null : item } });
   if (!item) structures?.setGhost(null);
 }
 
 /** Build mode on or off: the interface hides and the builder's tray opens (on our selected province, if any). */
 export function enterBuildMode() {
-  if (store.ui.build) { store.set({ build: null, buildOptions: null, hoverPreview: null }); structures?.setGhost(null); return; }
+  if (store.ui.build) {
+    if (store.ui.roads.build) setRoadBuild(null);
+    store.set({ build: null, buildOptions: null, hoverPreview: null });
+    structures?.setGhost(null);
+    return;
+  }
   const v = store.v;
   const prov = store.ui.selectedProv && v?.prov[store.ui.selectedProv]?.[0] === v?.player ? store.ui.selectedProv : 0;
   store.set({ build: { prov, item: null }, buildOptions: null, panel: null, profile: false, dock: null, selectedUnits: [], selectedFleet: 0, selectedWing: 0, menu: null, openPending: null, hoverPreview: null });
   if (prov) { renderer?.setSelected(prov); refreshBuildOptions(); }
+}
+
+/**
+ * Build mode's roads and railways: lay one by drawing on the map — click to set points (each stretch curving on
+ * from the last), or press and drag for a straight stretch — then Enter to build. Picking the same kind again puts
+ * the tool down.
+ */
+export function pickRoadTool(kind: 'road' | 'rail', level: number) {
+  const b = store.ui.build;
+  if (!b) return;
+  const cur = store.ui.roads.build;
+  structures?.setGhost(null);
+  if (cur && cur.kind === kind && cur.level === level) { setRoadBuild(null); return; }
+  store.set({ build: { ...b, item: null }, hoverPreview: null, roads: { ...store.ui.roads, build: { kind, level }, mode: 'draw', curve: true, from: 0, to: 0, quote: null, draw: null } });
+  syncPlan();
+  syncMap();
 }
 
 /** Run the world on to the first day of next month (stopping early if a decision needs us). */
@@ -967,14 +989,65 @@ function roadClick(id: number, px: number, py: number) {
 
 // ---- free drawing with curves --------------------------------------------------------------------------------
 
-/** Snap a point to a town if one is close by. */
+/**
+ * Where a point of the line really goes: onto a town if one is close by; otherwise drawn gently towards easier ground
+ * — along the valley rather than up the slope, off the water — without leaving the cursor's neighbourhood.
+ */
 function snap(px: number, py: number): [number, number] {
   const id = store.map!.ids[Math.floor(py) * MAP_W + Math.floor(((px % MAP_W) + MAP_W) % MAP_W)];
   if (id) {
     const [sx, sy] = seat(id);
     if (Math.hypot(sx - px, sy - py) < 9) return [sx, sy];
   }
-  return [px, py];
+  const d = store.ui.roads.draw;
+  const from = d?.pts.length ? d.pts[d.pts.length - 1] : null;
+  if (!from) return [px, py];
+  const cost = (x: number, y: number) => {
+    const len = Math.hypot(x - from[0], y - from[1]) || 1;
+    // the grade from the last point (metres per map pixel), water heavily, and the pull back to the cursor
+    const grade = Math.abs(elevation(x, y) - elevation(from[0], from[1])) / len;
+    const wet = coastDistance(x, y) < 0.3 ? 400 : 0;
+    return grade + wet + Math.hypot(x - px, y - py) * 6;
+  };
+  let best: [number, number] = [px, py], bc = cost(px, py);
+  const R = 3.2;
+  for (const r of [R / 2, R]) {
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2, x = px + Math.cos(a) * r, y = py + Math.sin(a) * r;
+      const c = cost(x, y);
+      if (c < bc) { bc = c; best = [x, y]; }
+    }
+  }
+  // (only part of the way: a pull, not a lock)
+  return [px + (best[0] - px) * 0.55, py + (best[1] - py) * 0.55];
+}
+
+/** Press-and-drag in the drawing: a straight stretch from the last point (or from where the drag began). */
+let straightDrag = false;
+
+function dragStraight(startPx: number, startPy: number, px: number, py: number) {
+  const r = store.ui.roads;
+  if (!straightDrag) {
+    straightDrag = true;
+    if (!r.draw?.pts.length) store.set({ roads: { ...r, draw: { pts: [snap(startPx, startPy)], cursor: null }, quote: null } });
+  }
+  const d = store.ui.roads.draw!;
+  d.cursor = snap(px, py);
+  syncPlan();
+}
+
+function endStraight() {
+  if (!straightDrag) return false;
+  straightDrag = false;
+  const r = store.ui.roads;
+  const d = r.draw;
+  if (d?.cursor && d.pts.length) {
+    const seg = segmentTo(d.pts, d.cursor, false);
+    store.set({ roads: { ...r, draw: { pts: [...d.pts, ...seg.slice(1)], cursor: d.cursor }, quote: null } });
+    refreshDrawQuote();
+  }
+  syncPlan();
+  return true;
 }
 
 function drawClick(px: number, py: number) {
@@ -1163,7 +1236,7 @@ function syncPlan() {
     const pts = r.draw.pts.flat();
     if (pts.length >= 4) lines.push({ pts, width: NET_WIDTH[K.plan], kind: K.plan, color: white });
     if (r.draw.cursor) {
-      const seg = segmentTo(r.draw.pts, r.draw.cursor, r.curve).flat();
+      const seg = segmentTo(r.draw.pts, r.draw.cursor, r.curve && !straightDrag).flat();
       if (seg.length >= 4) lines.push({ pts: seg, width: NET_WIDTH[K.plan] * 0.8, kind: K.plan, color: [1, 0.9, 0.5, 0.8] });
     }
   }
@@ -1359,14 +1432,14 @@ export function syncUnits(ms = 350) {
 // ---- input ------------------------------------------------------------------------------------------
 
 function bindInput(canvas: HTMLCanvasElement) {
-  let down: { x: number; y: number; button: number; world: THREE.Vector3 | null; moved: boolean } | null = null;
+  let down: { x: number; y: number; button: number; world: THREE.Vector3 | null; moved: boolean; px: number; py: number } | null = null;
   const keys = new Set<string>();
   let mouse = { x: -1, y: -1, inside: false, t: 0 };
   window.addEventListener('resize', () => (mouse.inside = false));
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
     const hit = renderer!.pick(e.clientX, e.clientY);
-    down = { x: e.clientX, y: e.clientY, button: e.button, world: hit?.world ?? null, moved: false };
+    down = { x: e.clientX, y: e.clientY, button: e.button, world: hit?.world ?? null, moved: false, px: hit?.px ?? 0, py: hit?.py ?? 0 };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointerenter', () => (mouse.inside = true));
@@ -1382,6 +1455,12 @@ function bindInput(canvas: HTMLCanvasElement) {
   canvas.addEventListener('pointermove', (e) => {
     mouse = { x: e.clientX, y: e.clientY, inside: true, t: performance.now() };
     if (down && Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) > 5) down.moved = true;
+    if (down && down.moved && down.button === 0 && down.world && store.ui.roads.build && store.ui.roads.mode === 'draw') {
+      // drawing a road: the drag lays a straight stretch instead of moving the map
+      const hit = renderer!.pick(e.clientX, e.clientY);
+      if (hit) dragStraight(down.px, down.py, hit.px, hit.py);
+      return;
+    }
     if (down && down.moved && (down.button === 0 || down.button === 1) && down.world) {
       // drag the map: keep the grabbed point under the cursor
       const rig = renderer!.rig;
@@ -1417,10 +1496,20 @@ function bindInput(canvas: HTMLCanvasElement) {
   canvas.addEventListener('pointerup', (e) => {
     const d = down;
     down = null;
+    if (endStraight()) return;
     if (!d || d.moved) return;
     const hit = renderer!.pick(e.clientX, e.clientY);
     const id = hit?.prov ?? 0;
     if (store.ui.menu) store.set({ menu: null });
+    // build mode with the road tool in hand: the map is the drawing board
+    if (store.ui.build && store.ui.roads.build && store.ui.screen === 'game') {
+      if (d.button === 0 && hit) roadClick(id, hit.px, hit.py);
+      else if (d.button === 2) {
+        if (store.ui.roads.draw?.pts.length) clearDraw();
+        else setRoadBuild(null);
+      }
+      return;
+    }
     // what was clicked: a town (its buildings), else the land (a province) or the sea
     const town = store.ui.screen === 'game' && !store.ui.roads.build ? towns?.pick(e.clientX, e.clientY, canvas) ?? 0 : 0;
     const sea = !!hit && id === 0 && hit.py > 0 && hit.py < (store.map?.height ?? 0);

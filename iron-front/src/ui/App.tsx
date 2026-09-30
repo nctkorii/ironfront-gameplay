@@ -48,7 +48,7 @@ export function App() {
   }, []);
   const screen = s.ui.screen;
   return (
-    <div class={`app screen-${screen} ${s.ui.roads.build ? 'building' : ''}`}>
+    <div class={`app screen-${screen} ${s.ui.roads.build ? 'building' : ''} ${s.ui.build ? 'build-mode' : ''}`}>
       <canvas ref={canvas} class="map-canvas" />
       <div ref={overlay} class={`overlay ${screen === 'game' ? '' : 'hide-units'}`} />
       {screen === 'loading' && <Loading />}
