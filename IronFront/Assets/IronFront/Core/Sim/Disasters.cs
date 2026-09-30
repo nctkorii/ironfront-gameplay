@@ -150,6 +150,14 @@ namespace IronFront.Core.Sim
 
         static double U(GameState g, double a, double b) => a + (b - a) * Rand.Next(g);
 
+        /// <summary>Strike a province with a disaster of this kind now (the developers' preview of the map effects).</summary>
+        public static void Trigger(GameState g, DisasterKind kind, int prov)
+        {
+            var p = g.Provinces[prov];
+            if (p?.Owner == null) return;
+            Strike(g, Random(g, kind, p));
+        }
+
         static Disaster Random(GameState g, DisasterKind kind, Province p)
         {
             double pop = p.Pop, dev = p.Dev;
@@ -244,6 +252,7 @@ namespace IronFront.Core.Sim
         /// <summary>The disaster happens: immediate deaths and destruction, then the government must respond.</summary>
         public static void Strike(GameState g, Disaster d)
         {
+            d.Day = g.Day;
             if (!g.Nations.TryGetValue(d.Tag, out var n) || !n.Alive) return;
             d.Id = g.NextDisasterId++;
             d.Month = g.Now;

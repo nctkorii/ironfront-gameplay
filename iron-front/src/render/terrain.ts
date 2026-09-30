@@ -174,7 +174,44 @@ const COLOUR = /* glsl */ `
     float st2 = step(0.82, fract((wp.x - wp.y) * (2.2 + 4.0 * near)));
     col = mix(col, B2.rgb, st2 * 0.55 * max(pol, 0.4));
   }
-  // (weather is drawn by its own effects layer, not painted over the provinces)
+  // (weather is drawn by its own effects layer, not painted over the provinces; disasters that lie on the land
+  // itself — flood water and drought — spread over it here, from the lowest and driest ground outwards)
+  {
+    vec4 C = provC(id);
+    float dry = C.b, flood = C.g;
+    if (dry > 0.004) {
+      float spread = smoothstep(0.0, 0.35, dry * 1.25 - fbm(wp * 0.7 + 3.0) * 0.55);
+      float lum = dot(col, vec3(0.3, 0.5, 0.2));
+      vec3 parched = mix(vec3(lum) * 1.1, vec3(0.36, 0.25, 0.11), 0.7);
+      // a web of cracks in the baked ground, close up
+      vec2 cc = wp * 34.0;
+      vec2 ci = floor(cc), cf = fract(cc);
+      float d1 = 8.0, d2 = 8.0;
+      for (int yy = -1; yy <= 1; yy++) for (int xx = -1; xx <= 1; xx++) {
+        vec2 o = vec2(float(xx), float(yy));
+        vec2 pnt = o + vec2(hash21(ci + o), hash21(ci + o + 17.0)) - cf;
+        float dd = dot(pnt, pnt);
+        if (dd < d1) { d2 = d1; d1 = dd; } else if (dd < d2) d2 = dd;
+      }
+      float crack = 1.0 - smoothstep(0.0, 0.06, sqrt(d2) - sqrt(d1));
+      col = mix(col, parched, spread * 0.8);
+      col *= 1.0 - crack * 0.35 * near * spread;
+    }
+    if (flood > 0.004) {
+      // the water rises over the low ground first, in pools that join up as it spreads
+      float low = clamp(vWorldP.y * 12.0, 0.0, 0.8);
+      float pools = fbm(wp * 1.1 + 7.0) * 0.6 + fbm(wp * 5.3 + 2.0) * 0.25;
+      float mask = smoothstep(0.0, 0.05 + 0.1 * uFar, flood * 0.95 - pools - low * 0.6);
+      // murky brown water, the sky glinting on it in slow swells
+      float swell = fbm(wp * 9.0 + vec2(uTime * 0.05, uTime * 0.03));
+      vec3 murk = mix(vec3(0.075, 0.068, 0.042), vec3(0.05, 0.068, 0.062), fbm(wp * 2.3));
+      vec3 flooded = mix(murk, vec3(0.16, 0.2, 0.23), smoothstep(0.55, 0.8, swell) * 0.4 * near);
+      // a darker line of wet ground along the water's edge
+      float rim = smoothstep(0.0, 0.25, flood * 0.95 - pools - low * 0.6 + 0.08) * (1.0 - mask);
+      col *= 1.0 - rim * 0.25;
+      col = mix(col, flooded, mask * 0.92);
+    }
+  }
   // intelligence: unknown ground is dark and grey, outdated knowledge faded
   if ((flags & 64) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.42, 0.44, 0.48), 0.72);
   else if ((flags & 32) != 0) col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(0.55, 0.57, 0.6), 0.45);
@@ -450,6 +487,18 @@ export class Terrain {
   upload() {
     this.provA.needsUpdate = true;
     this.provB.needsUpdate = true;
+  }
+
+  /** Flood (G) and drought (B) per province, 0–1, as they spread and recede (from the weather layer). */
+  setSurface(sf: Float32Array) {
+    let changed = false;
+    const d = this.provCData;
+    for (let i = 1; i * 2 + 1 < sf.length && i * 4 + 2 < d.length; i++) {
+      const f = Math.round(sf[i * 2] * 255), g = Math.round(sf[i * 2 + 1] * 255);
+      if (d[i * 4 + 1] !== f) { d[i * 4 + 1] = f; changed = true; }
+      if (d[i * 4 + 2] !== g) { d[i * 4 + 2] = g; changed = true; }
+    }
+    if (changed) this.provC.needsUpdate = true;
   }
 
   /** Today's weather, one code per province (see the engine's Weather). */

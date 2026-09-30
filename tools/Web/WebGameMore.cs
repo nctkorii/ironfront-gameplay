@@ -170,6 +170,8 @@ namespace IronFront.Web
                 ["id"] = s.Id, ["kind"] = s.Kind, ["owner"] = s.Owner, ["prov"] = s.Prov, ["x"] = R(s.X, 2), ["y"] = R(s.Y, 2), ["rot"] = R(s.Rot, 0),
                 ["months"] = R(s.Months, 1), ["total"] = R(s.Total, 1),
             });
+            // disasters of the last months, for the map's effects: [kind, day struck, provinces…]
+            d["fx"] = L(g.Disasters.Where(x => g.Now - x.Month <= 7 && g.Day - x.Day <= 200), x => (object)new List<object> { x.Kind.ToString(), x.Day }.Concat(x.Provs.Cast<object>()).ToList());
             var (intel, city) = IntelStrings();
             d["intel"] = intel;
             d["city"] = city;
@@ -268,6 +270,12 @@ namespace IronFront.Web
                 case "seaQuote": return Ok(SeaQuote(a));
 
                 // navies and air forces
+                case "testDisaster":
+                {
+                    // (developer aid: preview a disaster's effects on the map)
+                    Disasters.Trigger(g, (DisasterKind)Enum.Parse(typeof(DisasterKind), S(a, "kind")), I(a, "prov"));
+                    return Ok(new D { ["view"] = Lite(false) });
+                }
                 case "buildOptions":
                 {
                     int prov = I(a, "prov");

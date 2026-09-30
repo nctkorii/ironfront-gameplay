@@ -9,6 +9,7 @@ import { loadWorld, MAP_W, nearestCopy, pxToWorld, worldToPx, type MapData } fro
 import { MapRenderer } from '../render/MapRenderer';
 import { TownLayer } from '../render/towns';
 import { PLOT_PX, StructureLayer } from '../render/structures';
+import { WeatherFx } from '../render/weather';
 import { coastDistance, elevation } from '../render/ground';
 import { UnitLayer } from '../render/units';
 import { LabelLayer } from '../render/labels';
@@ -25,7 +26,8 @@ import { fmtDate, money } from '../ui/fmt';
 let renderer: MapRenderer | null = null;
 let towns: TownLayer | null = null;
 let structures: StructureLayer | null = null;
-if (import.meta.env.DEV) Object.assign(window as any, { __store: store, __focusPx: (x: number, y: number, h?: number) => focusPx(x, y, h) }); // for the browser tests
+let weather: WeatherFx | null = null;
+if (import.meta.env.DEV) Object.assign(window as any, { __store: store, __focusPx: (x: number, y: number, h?: number) => focusPx(x, y, h), __act: (m: string, a: object) => act(m, a) }); // for the browser tests
 let units: UnitLayer | null = null;
 let fleets: FleetLayer | null = null;
 let air: AirLayer | null = null;
@@ -73,6 +75,8 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   renderer = new MapRenderer(canvas, map);
   towns = new TownLayer(renderer, map);
   structures = new StructureLayer(renderer);
+  weather = new WeatherFx(renderer, map, renderer.terrain);
+  if (import.meta.env.DEV) (window as any).__weather = weather;
   towns.setCatalog(store.cat);
   if (import.meta.env.DEV)
     w.__iron = { get renderer() { return renderer; }, store, call, get units() { return units; }, get towns() { return towns; }, get fleets() { return fleets; }, ctl: { selectProvince, orderTo, setSpeed, setStance, focusProvince, selectFleet, selectWing, selectCity, seaMoveTo } };
@@ -90,7 +94,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     onBaseClick: (prov, ids) => selectWing(nextWing(prov, ids)),
     onBaseContext: (prov, ids, ev) => { if (ids.length) selectWing(store.ui.selectedWing && ids.includes(store.ui.selectedWing) ? store.ui.selectedWing : ids[0]); openMenu(airMenu(prov, ev)); },
   });
-  renderer.keepBusy(() => !!units?.animating() || !!fleets?.animating() || !!air?.animating() || store.ui.clock.speed > 0 || !!store.ui.roads.build);
+  renderer.keepBusy(() => !!units?.animating() || !!fleets?.animating() || !!air?.animating() || !!weather?.animating() || store.ui.clock.speed > 0 || !!store.ui.roads.build);
   renderer.onFrame((dt, t) => {
     const h = renderer!.rig.height;
     units!.frame(dt, h, t);
@@ -98,6 +102,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     air!.frame(t, h);
     towns!.frame(t, h, canvas.clientHeight, units!.figure);
     structures!.frame();
+    weather!.frame(dt, t);
     labels!.frame();
     names!.frame(h, towns!.scale);
     netMat.uniforms.uPx.value = renderer!.pxWorld();
@@ -281,6 +286,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
     v0.structures = u.structures;
     v0.ghosts = u.ghosts;
     v0.wx = u.wx;
+    v0.fx = u.fx;
     v0.formations = u.formations;
     v0.leaders = u.leaders;
     v0.transferReady = u.transferReady;
@@ -301,7 +307,8 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
   fleets?.sync(v, ms);
   air?.sync(v);
   structures?.sync(v);
-  if (v.wx) renderer?.terrain.setWeather(v.wx);
+  if (v.wx) { renderer?.terrain.setWeather(v.wx); weather?.setWeather(v.wx); }
+  weather?.setDisasters(v.fx, v.day);
   lap('units');
   // two corps asked to reorganise have met: open the transfer
   const tr = (v.transferReady ?? []).find((t) => t[0] && t[1]);
@@ -1324,7 +1331,8 @@ export function syncAll(force = false) {
   const inGame = store.ui.screen === 'game';
   fleets?.sync(inGame ? v : { ...v, fleets: [] }, 0);
   air?.sync(inGame ? v : { ...v, wings: [] });
-  if (v.wx) renderer?.terrain.setWeather(v.wx);
+  if (v.wx) { renderer?.terrain.setWeather(v.wx); weather?.setWeather(v.wx); }
+  weather?.setDisasters(v.fx, v.day);
   towns?.update(v, force);
   structures?.sync(v);
   labels?.update(v, force);

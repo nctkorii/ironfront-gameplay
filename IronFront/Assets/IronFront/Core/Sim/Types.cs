@@ -472,6 +472,8 @@ namespace IronFront.Core.Sim
     public sealed class Disaster
     {
         public int Id, Month;
+        /// <summary>The day it struck (for the map's effects, which build up and die away over the following weeks).</summary>
+        public int Day;
         public DisasterKind Kind;
         public string Name, Tag, Desc;
         public List<int> Provs = new List<int>();

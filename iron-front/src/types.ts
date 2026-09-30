@@ -572,6 +572,8 @@ export interface View {
   ghosts: Ghost[];
   /** One character per province: today's weather (index into the catalog's names). */
   wx: string;
+  /** Disasters of recent months for the map's effects: [kind, day struck, provinces…]. */
+  fx?: (string | number)[][];
   formations: FormationView[];
   leaders: Record<string, LeaderMini | null>;
   /** [our corps, the other corps, province]: transfers asked for, ready now the two stand together. */
@@ -602,6 +604,8 @@ export interface LiteView {
   city: string;
   ghosts: Ghost[];
   wx: string;
+  /** Disasters of recent months for the map's effects: [kind, day struck, provinces…]. */
+  fx?: (string | number)[][];
   formations: FormationView[];
   leaders: Record<string, LeaderMini | null>;
   transferReady: number[][];
