@@ -159,6 +159,18 @@ namespace IronFront.Core.Sim
         public byte JoinMode;
         /// <summary>After marching to a port, embark for this destination (a province, or a cell of the sea grid).</summary>
         public SeaOrder After;
+        /// <summary>
+        /// Standing in the field rather than at the town: the spot (map px) the division holds, valid while it is in
+        /// <see cref="SpotProv"/> (0 = at the town).
+        /// </summary>
+        public int SpotProv;
+        public float SpotX, SpotY;
+        /// <summary>
+        /// Where it was sent within the destination province (map px): on arriving by road or rail it leaves the town
+        /// and marches across country to this point (<see cref="GoalProv"/> 0 = none).
+        /// </summary>
+        public int GoalProv;
+        public float GoalX, GoalY;
     }
 
     /// <summary>A sea voyage waiting at the end of a march to the port of embarkation.</summary>

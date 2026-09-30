@@ -260,7 +260,8 @@ namespace IronFront.Web
                 }
                 case "moveEx":
                 {
-                    var r = Move(Ints(a, "units"), I(a, "target"), I(a, "join"), (byte)I(a, "mode"), B(a, "city"));
+                    var r = Move(Ints(a, "units"), I(a, "target"), I(a, "join"), (byte)I(a, "mode"), B(a, "city"),
+                        Arg(a, "x") != null ? (float)Num(a, "x") : -1, Arg(a, "y") != null ? (float)Num(a, "y") : -1);
                     return Ok(r);
                 }
                 case "seaMove": return Ok(SeaMove(a));

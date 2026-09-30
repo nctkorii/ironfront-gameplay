@@ -82,6 +82,8 @@ interface Stack {
   battle: number;
   stance: string;
   slot: number;
+  /** Standing at (or marching across country to) a spot in the field rather than by its town. */
+  field?: boolean;
   slots: number;
   badge: HTMLDivElement;
   html: string;
@@ -283,7 +285,8 @@ export class UnitLayer {
     for (const u of units) {
       if (u.city && !u.transit && u.next <= 0 && !u.battle) continue;
       const state = u.transit ? `T${u.transit.from}-${u.transit.to}-${Math.round((u.transit.done / Math.max(1, u.transit.km)) * 6)}`
-        : u.next > 0 ? `M${u.prov}-${u.next}-${Math.round(u.prog * 8)}-${u.battle}` : `S${u.prov}`;
+        : u.next > 0 ? `M${u.prov}-${u.next}-${Math.round(u.prog * 8)}-${u.battle}`
+        : u.sx >= 0 || u.gp > 0 ? `F${u.prov}@${Math.round(u.sx)},${Math.round(u.sy)}>${u.gp > 0 ? `${Math.round(u.gx)},${Math.round(u.gy)}` : ''}` : `S${u.prov}`;
       const key = `${u.owner}|${u.f ?? 0}|${state}`;
       let l = groups.get(key);
       if (!l) groups.set(key, (l = []));
@@ -294,7 +297,7 @@ export class UnitLayer {
     // standing stacks of several owners in one province sit side by side
     const slots = new Map<number, string[]>();
     for (const [key, l] of groups) {
-      if (l[0].transit || l[0].next > 0) continue;
+      if (l[0].transit || l[0].next > 0 || key.includes('|F')) continue;
       let s = slots.get(l[0].prov);
       if (!s) slots.set(l[0].prov, (s = []));
       s.push(key);
@@ -337,7 +340,8 @@ export class UnitLayer {
       st.prov = l[0].prov;
       st.dominant = (Object.keys(weight).sort((a, b) => weight[b] - weight[a])[0] ?? 'inf') as Kind;
       st.transit = !!l[0].transit;
-      st.moving = !st.transit && l[0].next > 0;
+      st.moving = !st.transit && (l[0].next > 0 || l[0].gp > 0);
+      st.field = !st.transit && l[0].next <= 0 && (l[0].sx >= 0 || l[0].gp > 0);
       st.mode = l[0].mode;
       st.battle = l.find((u) => u.battle)?.battle ?? 0;
       st.entrenched = Math.max(...l.map((u) => (u.stance === 'Entrench' && !st!.moving ? Math.max(1, u.ent) : 0)));
@@ -441,6 +445,10 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
       // start from wherever the division is drawn now
       const first = this.segPoint(segs[0], 0);
       if (Math.hypot(first.x - a.x, first.y - a.y) > 2) segs.unshift({ kind: 'line', x0: a.x, y0: a.y, x1: first.x, y1: first.y, len: Math.hypot(first.x - a.x, first.y - a.y) });
+      // and on from the road's end across country, to where it now stands in the field
+      const last = this.segPoint(segs[segs.length - 1], 1);
+      const off = Math.hypot(target.x - last.x, target.y - last.y);
+      if (off > 0.05) segs.push({ kind: 'line', x0: last.x, y0: last.y, x1: target.x, y1: target.y, len: off });
     }
     a.segs = segs;
     a.len = segs.reduce((s, g) => s + g.len, 0);
@@ -454,6 +462,7 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
       return along(r, u.transit.km > 0 ? u.transit.done / u.transit.km : 0);
     }
     if (u.next > 0) return along(route(u.prov, u.next), u.prog);
+    if (u.sx >= 0) return { x: u.sx, y: u.sy, dx: 0, dy: 1 };
     const [x, y] = seat(u.prov);
     return { x, y, dx: 0, dy: 1 };
   }
@@ -617,7 +626,7 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
       if (!a) { st.badge.style.display = 'none'; continue; }
       let [x, z] = pxToWorld(a.x, a.y);
       x = nearestCopy(x, camX);
-      if (!st.moving && !st.transit) {
+      if (!st.moving && !st.transit && !st.field) {
         // an army standing in a province camps just outside its town (east of it), so neither hides the other;
         // several armies stand in a row
         x += fig * 2.1 + (st.slot - (st.slots - 1) / 2) * fig * 1.6;

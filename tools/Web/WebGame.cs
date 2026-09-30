@@ -405,6 +405,8 @@ namespace IronFront.Web
                 ["path"] = own ? u.Path.Cast<object>().ToList() : null,
                 ["general"] = own ? Formations.CommanderOf(g, u) : null,
                 ["f"] = u.Formation, ["org"] = R(u.Org, 0), ["sup"] = R(u.Supply, 2), ["city"] = u.InCity,
+                ["sx"] = u.SpotProv == u.Prov && u.Path.Count == 0 ? R(u.SpotX, 2) : -1, ["sy"] = u.SpotProv == u.Prov && u.Path.Count == 0 ? R(u.SpotY, 2) : -1,
+                ["gx"] = own && u.GoalProv > 0 ? R(u.GoalX, 2) : -1, ["gy"] = own && u.GoalProv > 0 ? R(u.GoalY, 2) : -1, ["gp"] = own ? u.GoalProv : 0,
                 ["transit"] = u.Transit == null ? null : TransitRow(u),
             };
             return d;
@@ -766,7 +768,7 @@ namespace IronFront.Web
             return new D { ["atk"] = R(pv.Atk, 1), ["def"] = R(pv.Def, 1), ["ratio"] = R(pv.Ratio, 2), ["notes"] = pv.Notes.Cast<object>().ToList() };
         }
 
-        static object Move(List<int> ids, int target, int join = 0, byte mode = 0, bool city = false)
+        static object Move(List<int> ids, int target, int join = 0, byte mode = 0, bool city = false, float gx = -1, float gy = -1)
         {
             var g = _g;
             var sel = ids.Where(g.Units.ContainsKey).Select(i => g.Units[i]).Where(u => u.Owner == g.Player).ToList();
@@ -781,8 +783,17 @@ namespace IronFront.Web
             foreach (var grp in sel.GroupBy(u => u.Prov).ToList())
             {
                 var list = grp.ToList();
+                bool field = gx >= 0 && !city && join == 0;
                 if (grp.Key == target)
                 {
+                    if (field)
+                    {
+                        // within the province: straight across country to the point (turning back if bound elsewhere)
+                        foreach (var u in list) { u.Path.Clear(); u.EdgeKm = 0; u.InCity = false; if (u.Stance == Stance.Entrench) u.Entrench = 0; u.Stance = Stance.March; }
+                        Military.SetFieldGoal(g, list, target, gx, gy);
+                        msg = "Moving to the position.";
+                        continue;
+                    }
                     var r0 = Military.MoveUnits(g, list, target, join, mode, city);
                     msg = r0.Reason ?? (city ? $"The troops enter {g.Provinces[target].Name}." : join > 0 ? "Merged." : null);
                     continue;
@@ -797,6 +808,7 @@ namespace IronFront.Web
                     continue;
                 }
                 var res = Military.MoveUnits(g, list, target, join, mode, city);
+                if (field && (res.Moved || res.Reason == null)) Military.SetFieldGoal(g, list, target, gx, gy);
                 if (!res.Moved && res.Reason != null) msg = res.Reason;
                 else if (Q.HostileUnitsIn(g, g.Player, target).Count > 0 && path.Count == 1) msg = $"Advancing to attack {g.Provinces[target].Name}: contact in about {Math.Max(1, Math.Ceiling(res.Days * 0.45))} days.";
                 else msg = $"On the march: {Math.Max(1, Math.Ceiling(res.Days))} days to {g.Provinces[target].Name}.";

@@ -561,12 +561,13 @@ export const currentReach = () => reach;
  * offered a choice: merge into that corps, transfer divisions between the two, or cancel (a right-click on the town
  * itself marches them into it as a garrison instead).
  */
-export async function orderTo(target: number, opts: { city?: boolean; join?: number; mode?: number; ev?: MouseEvent } = {}) {
+export async function orderTo(target: number, opts: { city?: boolean; join?: number; mode?: number; ev?: MouseEvent; at?: [number, number] } = {}) {
   const v = store.v;
   if (!v || store.ui.screen !== 'game') return;
   const sel = myReady();
   if (!sel.length || !target) return;
-  if (!opts.city && !opts.join && opts.ev) {
+  // (right-clicking another corps' counter offers to merge; a point on the land is simply a place to go)
+  if (!opts.city && !opts.join && opts.ev && !opts.at) {
     const selSet = new Set(sel.map((u) => u.id));
     const here = v.units.filter((u) => u.prov === target && u.owner === v.player && !u.transit && !u.city && u.next <= 0 && !selSet.has(u.id));
     const corps = [...new Set(here.map((u) => u.f))].filter((f) => f > 0);
@@ -585,7 +586,9 @@ export async function orderTo(target: number, opts: { city?: boolean; join?: num
       return;
     }
   }
-  const res = await call<{ msg: string | null; view: Update }>('moveEx', { units: sel.map((u) => u.id), target, join: Math.max(0, opts.join ?? 0), mode: opts.mode ?? 0, city: !!opts.city });
+  // the exact point clicked: the troops go by road or rail to the province, then across country to it
+  const at = opts.at && !opts.city && !opts.join ? { x: opts.at[0], y: opts.at[1] } : {};
+  const res = await call<{ msg: string | null; view: Update }>('moveEx', { units: sel.map((u) => u.id), target, join: Math.max(0, opts.join ?? 0), mode: opts.mode ?? 0, city: !!opts.city, ...at });
   applyUpdate(res.view, 400);
   if (res.msg) store.toast(res.msg);
 }
@@ -1184,7 +1187,17 @@ function syncOrders() {
   const lines: LineSpec[] = [];
   const seen = new Set<string>();
   for (const u of v.units) {
-    if (u.owner !== v.player || !u.path?.length || u.transit) continue;
+    if (u.owner !== v.player || u.transit) continue;
+    // the cross-country leg: from the town at the end of the road (or from where it stands) to the point it was sent
+    if (u.gp > 0 && u.gx >= 0) {
+      const [sx, sy] = u.path?.length ? seat(u.gp) : u.sx >= 0 ? [u.sx, u.sy] : seat(u.prov);
+      const fkey = `F${u.gp}|${sx},${sy}|${u.gx},${u.gy}`;
+      if (!seen.has(fkey) || sel.has(u.id)) {
+        seen.add(fkey);
+        lines.push({ pts: [sx, sy, u.gx, u.gy], width: sel.has(u.id) ? 3.6 : 2.2, kind: K.order, color: sel.has(u.id) ? [1, 0.9, 0.5, 1] : [0.95, 0.9, 0.7, 0.7] });
+      }
+    }
+    if (!u.path?.length) continue;
     const key = `${u.prov}|${u.path.join(',')}`;
     if (seen.has(key) && !sel.has(u.id)) continue;
     seen.add(key);
@@ -1431,7 +1444,7 @@ function bindInput(canvas: HTMLCanvasElement) {
       else if (store.ui.selectedUnits.length && hit) {
         if (town) orderTo(town, { city: true });
         else if (sea) seaMoveTo(hit.px, hit.py);
-        else orderTo(id, { ev: e });
+        else orderTo(id, { ev: e, at: [hit.px, hit.py] });
       }
     }
   });

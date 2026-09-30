@@ -179,6 +179,12 @@ export interface UnitView {
   org: number;
   sup: number;
   city: boolean;
+  /** Its spot in the field (map px; −1 = at the town), and for our own the point it is marching to (−1 = none). */
+  sx: number;
+  sy: number;
+  gx: number;
+  gy: number;
+  gp: number;
 }
 
 export interface FleetView {

@@ -480,7 +480,7 @@ namespace IronFront.Core.Sim
             if (from == to)
             {
                 // already there: into (or out of) the town, or join a corps
-                foreach (var u in group) { u.InCity = intoCity; if (join > 0 && joinMode == 1) u.Formation = join; }
+                foreach (var u in group) { u.InCity = intoCity; if (intoCity) { u.SpotProv = 0; u.GoalProv = 0; } if (join > 0 && joinMode == 1) u.Formation = join; }
                 if (join > 0 && joinMode == 1) Formations.Merge(g, group, join);
                 if (join > 0 && joinMode == 2) g.TransferReady.Add(new[] { group[0].Formation, join, to });
                 Cache.TouchUnits(g);
@@ -495,6 +495,9 @@ namespace IronFront.Core.Sim
                 u.JoinMode = joinMode;
                 u.InCity = false;
                 u.After = null;
+                // leaving its spot in the field for the road (a new destination point, if any, is set by the caller)
+                u.SpotProv = 0;
+                u.GoalProv = 0;
                 if (intoCity) u.JoinMode = (byte)(joinMode | 4);
                 // keep progress if continuing along the same first link
                 if (u.Path.Count == 0 || u.Path[0] != path[0]) u.EdgeKm = 0;
@@ -680,6 +683,64 @@ namespace IronFront.Core.Sim
                 l.Add(u);
             }
             foreach (var grp in groups.Values) Advance(g, grp);
+            FieldDay(g);
+        }
+
+        /// <summary>Kilometres to a map pixel at a province's latitude.</summary>
+        public static double KmPerPx(Province p) => 9.784 * Math.Max(0.05, Math.Cos(p.Lat * Math.PI / 180));
+
+        /// <summary>Where a division stands on the map (map px): its spot in the field, else its town.</summary>
+        public static (float x, float y) FieldPos(GameState g, Unit u)
+        {
+            var p = g.Provinces[u.Prov];
+            return u.SpotProv == u.Prov ? (u.SpotX, u.SpotY) : (p.X, p.Y);
+        }
+
+        /// <summary>
+        /// Send divisions to a point within a province (map px) once they are there: the last stretch is marched
+        /// across country from the town, off the roads. A point at the town itself simply clears the order.
+        /// </summary>
+        public static void SetFieldGoal(GameState g, IEnumerable<Unit> units, int prov, float x, float y)
+        {
+            var p = g.Provinces[prov];
+            bool atTown = Math.Abs(x - p.X) < 0.6f && Math.Abs(y - p.Y) < 0.6f;
+            foreach (var u in units)
+            {
+                if (atTown) { u.GoalProv = 0; if (u.Prov == prov && u.Path.Count == 0) u.SpotProv = 0; continue; }
+                u.GoalProv = prov;
+                u.GoalX = x;
+                u.GoalY = y;
+            }
+            Cache.TouchUnits(g);
+        }
+
+        /// <summary>
+        /// One day of the cross-country march to the point a division was sent to, once its road or rail journey is
+        /// over: at its off-road pace for the terrain and weather, not while fighting or getting under way.
+        /// </summary>
+        public static void FieldDay(GameState g)
+        {
+            bool touched = false;
+            foreach (var u in g.Units.Values)
+            {
+                if (u.GoalProv == 0) continue;
+                if (u.Transit != null || u.Path.Count > 0 || u.Battle != 0 || u.Prep > 0) continue;
+                if (u.GoalProv != u.Prov) { u.GoalProv = 0; continue; }
+                var p = g.Provinces[u.Prov];
+                var (x, y) = FieldPos(g, u);
+                double dx = u.GoalX - x, dy = u.GoalY - y, dist = Math.Sqrt(dx * dx + dy * dy);
+                var d = UnitData.Land[u.Type];
+                double s = d.Speed * (1 + ModsCalc.Get(g, u.Owner).Speed);
+                double rough = UnitData.TerrainRough.TryGetValue(p.Terrain, out var r) ? r : 1;
+                double kmDay = s * (d.Motor ? 0.35 : 0.5) / Math.Max(0.5, rough) * Weather.Move((Wx)p.Wx, false) * (0.75 + 0.25 * Math.Max(0, Math.Min(1, u.Supply)));
+                double stepPx = Math.Max(0.05, kmDay / KmPerPx(p));
+                u.SpotProv = u.Prov;
+                if (stepPx >= dist) { u.SpotX = u.GoalX; u.SpotY = u.GoalY; u.GoalProv = 0; }
+                else { u.SpotX = (float)(x + dx / dist * stepPx); u.SpotY = (float)(y + dy / dist * stepPx); }
+                if (u.Stance == Stance.March && u.GoalProv == 0) u.Stance = Stance.Idle;
+                touched = true;
+            }
+            if (touched) Cache.TouchUnits(g);
         }
 
         /// <summary>Kept for the tools' turn loop: carry on marches for one nation.</summary>
