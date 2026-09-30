@@ -34,7 +34,7 @@ namespace IronFront.Core.Sim
             int best = 0;
             bool rail = false;
             foreach (int ei in g.RoadsOf[p.Id]) { var e = g.Roads[ei]; best = Math.Max(best, (int)e.Road); rail |= e.Rail > 0; }
-            return 6 + best * 2 + (rail ? 4 : 0);
+            return 6 + best * 2 + (rail ? 4 : 0) + Structures.StackBonus(g, p);
         }
 
         public static int MaxEntrench(GameState g, string tag)

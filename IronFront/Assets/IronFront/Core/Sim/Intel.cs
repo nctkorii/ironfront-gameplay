@@ -168,7 +168,7 @@ namespace IronFront.Core.Sim
                 var p = g.Provinces[i];
                 if (p.Controller != viewer || !p.Coastal || Math.Abs(p.Y - f.Y) > 80) continue;
                 var (px, py) = SeaLanes.Harbour(g, i);
-                if (SeaLanes.Dist(px, py, f.X, f.Y) < range) return true;
+                if (SeaLanes.Dist(px, py, f.X, f.Y) < (Structures.HasRadar(g, p, viewer) ? 400 : range)) return true;
             }
             return false;
         }

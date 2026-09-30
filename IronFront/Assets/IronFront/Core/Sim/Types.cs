@@ -248,6 +248,19 @@ namespace IronFront.Core.Sim
         public double Months, Total;
     }
 
+    /// <summary>A building placed on the map in build mode: where it stands, and how far its construction has come.</summary>
+    public sealed class Structure
+    {
+        public int Id;
+        public string Kind;
+        public string Owner;
+        public int Prov;
+        /// <summary>Map pixels, and the facing in degrees.</summary>
+        public float X, Y, Rot;
+        /// <summary>Months of work left (0 = standing) and in all.</summary>
+        public double Months, Total;
+    }
+
     public sealed class ProductionItem
     {
         public string Kind; // "inf", "bb", "ftr"…
@@ -531,6 +544,9 @@ namespace IronFront.Core.Sim
         public int NextFormationId = 1;
         public Dictionary<int, Fleet> Fleets = new Dictionary<int, Fleet>();
         public int NextFleetId = 1;
+        /// <summary>Buildings placed on the map (build mode).</summary>
+        public List<Structure> Structures = new List<Structure>();
+        public int NextStructureId = 1;
         public Dictionary<int, AirWing> Wings = new Dictionary<int, AirWing>();
         public int NextWingId = 1;
         public List<Proposal> Proposals = new List<Proposal>();

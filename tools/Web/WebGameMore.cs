@@ -35,6 +35,11 @@ namespace IronFront.Web
             d["armNames"] = Formations.ArmNames.ToDictionary(kv => kv.Key, kv => (object)kv.Value);
             d["levels"] = Formations.LevelNames.Cast<object>().ToList();
             d["eras"] = L(TechData.Eras, e => new D { ["from"] = e.from, ["name"] = e.name });
+            d["structureDefs"] = L(Structures.All, s => new D
+            {
+                ["id"] = s.Id, ["name"] = s.Name, ["cat"] = s.Category, ["desc"] = s.Desc, ["months"] = s.Months, ["city"] = s.City, ["coast"] = s.Coast,
+                ["flat"] = s.Flat, ["tech"] = s.Tech, ["year"] = s.Year, ["needs"] = s.Needs?.Select(r => (object)r.ToString()).ToList(),
+            });
             d["occPolicies"] = Occupation.Policies.ToDictionary(kv => kv.Key.ToString(), kv => (object)new D { ["name"] = kv.Value.name, ["desc"] = kv.Value.desc, ["extract"] = kv.Value.extract, ["resist"] = kv.Value.resist });
             d["passages"] = SeaLanes.Grid == null ? new List<object>() : L(SeaLanes.Grid.Passages, p => new D { ["name"] = p.Name, ["year"] = p.Year, ["month"] = p.Month, ["prov"] = p.Prov, ["cells"] = p.Cells.Cast<object>().ToList() });
             d["seaStep"] = SeaLanes.Grid?.Step ?? 8;
@@ -159,6 +164,12 @@ namespace IronFront.Web
             d["fleets"] = L(g.Fleets.Values.Where(f => me == null || Intel.CanSeeFleet(g, me, f)), f => FleetRow(f, f.Owner == me));
             d["wings"] = L(g.Wings.Values.Where(w => me == null || Intel.CanSeeWing(g, me, w)), w => WingRow(w, w.Owner == me));
             d["clashes"] = L(g.Clashes, c => new List<object> { c.x, c.y, c.kind });
+            // buildings on the map: ours, and others' only where we see the town in full
+            d["structures"] = L(g.Structures.Where(s => me == null || s.Owner == me || Intel.CityVis(g, me, s.Prov) >= 3), s => new D
+            {
+                ["id"] = s.Id, ["kind"] = s.Kind, ["owner"] = s.Owner, ["prov"] = s.Prov, ["x"] = R(s.X, 2), ["y"] = R(s.Y, 2), ["rot"] = R(s.Rot, 0),
+                ["months"] = R(s.Months, 1), ["total"] = R(s.Total, 1),
+            });
             var (intel, city) = IntelStrings();
             d["intel"] = intel;
             d["city"] = city;
@@ -256,6 +267,27 @@ namespace IronFront.Web
                 case "seaQuote": return Ok(SeaQuote(a));
 
                 // navies and air forces
+                case "buildOptions":
+                {
+                    int prov = I(a, "prov");
+                    if (prov <= 0 || prov >= g.Provinces.Length) return Fail("No province");
+                    return Ok(new D
+                    {
+                        ["prov"] = prov, ["slots"] = Economy.ConstructionSlots(g, me),
+                        ["busy"] = g.Nations[me].Constructions.Count + g.Structures.Count(s => s.Owner == me && s.Months > 0),
+                        ["options"] = L(Structures.All, s => new D { ["id"] = s.Id, ["cost"] = R(Structures.Cost(g, me, prov, s), 0), ["err"] = Structures.CanBuild(g, me, prov, s.Id) }),
+                    });
+                }
+                case "place":
+                {
+                    var err = Structures.Place(g, me, I(a, "prov"), S(a, "kind"), (float)Num(a, "x"), (float)Num(a, "y"), (float)Num(a, "rot"));
+                    return err == null ? Ok(new D { ["view"] = Lite(false) }) : Fail(err);
+                }
+                case "demolishStructure":
+                {
+                    var err = Structures.Demolish(g, me, I(a, "id"));
+                    return err == null ? Ok(new D { ["view"] = Lite(false) }) : Fail(err);
+                }
                 case "fleetMission":
                 {
                     var m = (FleetMission)Enum.Parse(typeof(FleetMission), S(a, "mission"));

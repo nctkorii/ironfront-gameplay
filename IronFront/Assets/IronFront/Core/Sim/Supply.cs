@@ -67,7 +67,7 @@ namespace IronFront.Core.Sim
             int best = 0;
             bool rail = false;
             foreach (int ei in g.RoadsOf[p.Id]) { var e = g.Roads[ei]; best = Math.Max(best, (int)e.Road); rail |= e.Rail > 0; }
-            return 3 + best * 1.5 + (rail ? 5 : 0) + p.Port * 1.5 + p.Dev * 0.4;
+            return 3 + best * 1.5 + (rail ? 5 : 0) + p.Port * 1.5 + p.Dev * 0.4 + Structures.CapacityBonus(g, p);
         }
 
         static int _railMonth = -1;
@@ -84,7 +84,7 @@ namespace IronFront.Core.Sim
             if (_railMonth != g.Now || _railhead == null || _railhead.Length != N)
             {
                 _railhead = new bool[N];
-                for (int i = 1; i < N; i++) _railhead[i] = Railhead(g, g.Provinces[i]);
+                for (int i = 1; i < N; i++) _railhead[i] = Railhead(g, g.Provinces[i]) || Structures.IsRailhead(g, g.Provinces[i]);
                 _railMonth = g.Now;
             }
             // which provinces the supply columns may use (one lookup per province, not per road)
@@ -111,6 +111,8 @@ namespace IronFront.Core.Sim
                 if (mine && i == n.Capital) s = 1;
                 else if (p.Owner == p.Controller && p.Dev >= 5 && _railhead[i] && p.Cores.Contains(p.Controller)) s = mine ? 0.95 : 0.8;
                 else if (p.Owner == p.Controller && p.Dev >= 7 && p.Cores.Contains(p.Controller)) s = mine ? 0.85 : 0.7;
+                // a supply depot is a source of its own
+                if (mine && Structures.IsDepot(g, p)) s = Math.Max(s, 0.9);
                 // ports land supply shipped from home (unless the sea lanes are cut)
                 if (p.Port > 0 && p.SeaCell >= 0)
                 {
@@ -273,7 +275,7 @@ namespace IronFront.Core.Sim
                 // replacements from the depots: faster in camp, only where the supply lines reach
                 if (u.Str < 100 && u.Battle == 0 && s > 0.45 && (Q.Friendly(g, u.Owner, p.Controller)))
                 {
-                    double rate = (u.Stance == Stance.Encamp ? 1.6 : 0.7) * s;
+                    double rate = (u.Stance == Stance.Encamp ? 1.6 : 0.7) * s * (Structures.HasCamp(g, p) ? 1.6 : 1);
                     double need = Math.Min(100 - u.Str, rate);
                     var d = UnitData.Land[u.Type];
                     double men = need / 100 * d.Men;

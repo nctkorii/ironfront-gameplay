@@ -24,9 +24,10 @@ namespace IronFront.Core.Sim
         /// <summary>Barrels per month.</summary>
         public static double OilOutput(GameState g, Province p)
         {
-            if (p.Res != Resource.Oil || g.Date.Y < p.ResYear) return 0;
+            double refined = Structures.RefineryOil(g, p) * (1 - p.Devastation);
+            if (p.Res != Resource.Oil || g.Date.Y < p.ResYear) return refined;
             double v = History.OilFields.TryGetValue(p.Name, out var curve) ? History.Curve(curve, g.Date.YearFrac) : 60_000 * p.Dev;
-            return v * (1 - p.Devastation);
+            return v * (1 - p.Devastation) + refined;
         }
 
         /// <summary>1900 dollars per year.</summary>
@@ -45,7 +46,7 @@ namespace IronFront.Core.Sim
             double gdp = p.Pop * pc * conn * p.Prod + p.Ind * History.FactoryOutput * (1 + ownerMods.Gdp * 0.5);
             gdp += GoldOutput(g, p);
             gdp += OilOutput(g, p) * 12 * OilPrice(g) / Math.Max(0.5, Cpi(g));
-            return gdp * (1 - p.Devastation);
+            return gdp * Structures.PowerFactor(g, p) * (1 - p.Devastation);
         }
 
         public static double InterestRate(GameState g, Nation n, double gdpYear)
@@ -324,6 +325,7 @@ namespace IronFront.Core.Sim
             var finished = n.Constructions.Where(c => c.Months <= 0).ToList();
             n.Constructions.RemoveAll(c => c.Months <= 0);
             foreach (var c in finished) CompleteConstruction(g, tag, c.Prov, c.Kind);
+            Structures.Monthly(g, tag);
 
             // warships, aircraft and armour are throttled by industrial capacity (the work itself goes on day by day);
             // divisions of foot and horse assemble from the reserves in days
@@ -605,7 +607,7 @@ namespace IronFront.Core.Sim
             var n = g.Nations[tag];
             var p = g.Provinces[prov];
             if (p.Owner != tag || p.Controller != tag) return "Not under your control";
-            if (n.Constructions.Count >= ConstructionSlots(g, tag)) return "All construction slots busy";
+            if (Structures.Busy(g, tag)) return "All construction slots busy";
             if (n.Constructions.Any(c => c.Prov == prov && c.Kind == kind)) return "Already under construction";
             if (kind == ConstructionKind.Factory && p.Ind >= MaxFactories(p)) return $"Factory level {p.Ind}/{MaxFactories(p)} — the province can hold no more industry (raise its development)";
             if (kind == ConstructionKind.Fort && p.Fort >= 3) return "Maximum reached";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { BattleView, Catalog, RouteQuote, Tag, View } from '../types';
+import type { BattleView, BuildOptionsView, Catalog, RouteQuote, Tag, View } from '../types';
 import type { MapData } from '../map/world';
 
 export type Screen = 'loading' | 'menu' | 'select' | 'game';
@@ -91,6 +91,7 @@ export interface UIState {
   notes: Note[];
   /** Build mode: the rest of the interface hidden, the builder's tray along the bottom. */
   build: null | { prov: number; item: string | null };
+  buildOptions: BuildOptionsView | null;
 }
 
 /** A dispatch waiting as a token on the left edge: left-click to read it, right-click to put it away. */
@@ -141,6 +142,7 @@ class Store {
     openPending: null,
     notes: [],
     build: null,
+    buildOptions: null,
   };
   private subs = new Set<Listener>();
   private toastId = 1;

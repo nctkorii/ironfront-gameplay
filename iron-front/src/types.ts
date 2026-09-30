@@ -73,6 +73,7 @@ export interface Catalog {
   traits: Record<string, string>;
   parties: string[];
   factoryLevels: string[];
+  structureDefs: StructureDef[];
   shipDefs: { id: string; type: string; name: string; speed: number; yard: number; power: number; raid: number; desc: string; tech: string | null }[];
   airDefs: { id: string; type: string; name: string; range: number; planes: number; desc: string; tech: string | null }[];
   policies: PolicyDef[];
@@ -495,6 +496,41 @@ export interface MeView {
   intel: Record<Tag, { net: number; level: number }>;
 }
 
+/** A building placed in build mode (map px position, facing in degrees; months > 0 while going up). */
+export interface StructureView {
+  id: number;
+  kind: string;
+  owner: Tag;
+  prov: number;
+  x: number;
+  y: number;
+  rot: number;
+  months: number;
+  total: number;
+}
+
+export interface StructureDef {
+  id: string;
+  name: string;
+  cat: 'City' | 'Industry' | 'Military' | 'Naval' | 'Infrastructure';
+  desc: string;
+  months: number;
+  city: boolean;
+  coast: boolean;
+  flat: boolean;
+  tech: string | null;
+  year: number;
+  needs: string[] | null;
+}
+
+/** Prices and obstacles for each building in one province (build mode). */
+export interface BuildOptionsView {
+  prov: number;
+  slots: number;
+  busy: number;
+  options: { id: string; cost: number; err: string | null }[];
+}
+
 export interface View {
   full: true;
   date: GameDate;
@@ -523,6 +559,7 @@ export interface View {
   wings: WingView[];
   /** Naval battles, air combats, bombings of the day: [x, y, kind]. */
   clashes: [number, number, number][];
+  structures: StructureView[];
   /** One character per province: the player's intelligence level ('0' unknown … '3' confirmed), and what is known of its city. */
   intel: string;
   city: string;
@@ -554,6 +591,7 @@ export interface LiteView {
   fleets: FleetView[];
   wings: WingView[];
   clashes: [number, number, number][];
+  structures: StructureView[];
   intel: string;
   city: string;
   ghosts: Ghost[];

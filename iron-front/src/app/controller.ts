@@ -8,6 +8,8 @@ import { AirLayer, MISSION_LABEL } from '../render/air';
 import { loadWorld, MAP_W, nearestCopy, pxToWorld, worldToPx, type MapData } from '../map/world';
 import { MapRenderer } from '../render/MapRenderer';
 import { TownLayer } from '../render/towns';
+import { PLOT_PX, StructureLayer } from '../render/structures';
+import { coastDistance, elevation } from '../render/ground';
 import { UnitLayer } from '../render/units';
 import { LabelLayer } from '../render/labels';
 import { PlaceNames } from '../render/placenames';
@@ -17,11 +19,12 @@ import { K, NET_COLORS, NET_WIDTH, networkLayer, networkMaterial } from '../rend
 import type { LineSpec } from '../render/lines';
 import { FLAG_ATTACK, FLAG_FOG, FLAG_MOVE, FLAG_OUTDATED, FLAG_STRIPES, FLAG_SUBJECT, FLAG_UNKNOWN } from '../render/terrain';
 import { call, startEngine, tryCall } from '../engine';
-import type { BattleView, Catalog, FleetView, ReachResult, RoadLink, RouteQuote, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
+import type { BattleView, BuildOptionsView, Catalog, FleetView, ReachResult, RoadLink, RouteQuote, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
 import { fmtDate, money } from '../ui/fmt';
 
 let renderer: MapRenderer | null = null;
 let towns: TownLayer | null = null;
+let structures: StructureLayer | null = null;
 let units: UnitLayer | null = null;
 let fleets: FleetLayer | null = null;
 let air: AirLayer | null = null;
@@ -68,6 +71,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   await sleep(20);
   renderer = new MapRenderer(canvas, map);
   towns = new TownLayer(renderer, map);
+  structures = new StructureLayer(renderer);
   towns.setCatalog(store.cat);
   if (import.meta.env.DEV)
     w.__iron = { get renderer() { return renderer; }, store, call, get units() { return units; }, get towns() { return towns; }, get fleets() { return fleets; }, ctl: { selectProvince, orderTo, setSpeed, setStance, focusProvince, selectFleet, selectWing, selectCity, seaMoveTo } };
@@ -92,6 +96,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     fleets!.frame(dt, h);
     air!.frame(t, h);
     towns!.frame(t, h, canvas.clientHeight, units!.figure);
+    structures!.frame();
     labels!.frame();
     names!.frame(h, towns!.scale);
     netMat.uniforms.uPx.value = renderer!.pxWorld();
@@ -272,6 +277,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
     v0.fleets = u.fleets;
     v0.wings = u.wings;
     v0.clashes = u.clashes;
+    v0.structures = u.structures;
     v0.ghosts = u.ghosts;
     v0.wx = u.wx;
     v0.formations = u.formations;
@@ -293,6 +299,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
   syncUnits(ms);
   fleets?.sync(v, ms);
   air?.sync(v);
+  structures?.sync(v);
   if (v.wx) renderer?.terrain.setWeather(v.wx);
   lap('units');
   // two corps asked to reorganise have met: open the transfer
@@ -337,7 +344,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
   renderer?.invalidate();
   store.bump();
   lap('ui');
-  if (import.meta.env.DEV) (window as any).__applyProf = prof;
+  if (import.meta.env.DEV) { (window as any).__applyProf = prof; (window as any).__store = store; }
 }
 
 /** @deprecated name kept for panels: apply a view returned by an order. */
@@ -709,12 +716,109 @@ export function cameraPx(): [number, number] | null {
   return worldToPx(renderer.rig.goalTarget.x, renderer.rig.goalTarget.y);
 }
 
+// ---- build mode: choosing the province, placing and pulling down ------------------------------------------------
+
+let buildRot = 0;
+let lastHover: { hit: ReturnType<MapRenderer['pick']>; x: number; y: number } | null = null;
+
+/** Why a building cannot stand on this plot of the map (the engine checks money, slots and technology). */
+export function plotError(kind: string, prov: number, px: number, py: number): string | null {
+  const m = store.map, v = store.v, def = store.cat?.structureDefs.find((d) => d.id === kind);
+  if (!m || !v || !def) return 'Unknown building';
+  if (def.city) return null;
+  const x = Math.floor(((px % m.width) + m.width) % m.width), y = Math.floor(py);
+  if (y < 0 || y >= m.height) return 'Off the map';
+  const here = m.ids[y * m.width + x];
+  if (here === 0) return 'Not on water';
+  if (here !== prov) return `Outside ${provName(prov)}`;
+  const coast = coastDistance(px, py);
+  if (def.coast && coast > 2.5) return 'Must stand on the shore';
+  if (coast < 0.3) return 'Too close to the water\'s edge';
+  const h = elevation(px, py);
+  const slope = Math.max(Math.abs(elevation(px + 1, py) - elevation(px - 1, py)), Math.abs(elevation(px, py + 1) - elevation(px, py - 1))) / 2;
+  if (h > 2000 || slope > (def.flat ? 60 : 160)) return def.flat ? 'A runway needs level ground' : 'Too steep: mountains';
+  const seat = m.provinces[prov];
+  if (seat && Math.hypot(seat.seedX - px, seat.seedY - py) < 2.2) return 'The town stands here (city upgrades: click the town)';
+  if ((v.structures ?? []).some((s) => Math.abs(s.x - px) < PLOT_PX && Math.abs(s.y - py) < PLOT_PX)) return 'Too close to another building';
+  return null;
+}
+
+function buildHover(hit: ReturnType<MapRenderer['pick']>, x: number, y: number) {
+  lastHover = { hit, x, y };
+  const b = store.ui.build;
+  if (!b?.item || !b.prov || !hit) { structures?.setGhost(null); if (store.ui.hoverPreview) store.set({ hoverPreview: null }); return; }
+  const def = store.cat?.structureDefs.find((d) => d.id === b.item);
+  if (!def) return;
+  if (def.city) {
+    structures?.setGhost(null);
+    const onTown = towns?.pick(x, y, renderer!.canvas) === b.prov;
+    store.set({ hoverPreview: { x, y, html: onTown ? `<b>${def.name}</b><div class="hint">Click the town to build</div>` : `<b>${def.name}</b><div class="hint">Click the town of ${provName(b.prov)}</div>` } });
+    return;
+  }
+  const err = plotError(b.item, b.prov, hit.px, hit.py);
+  structures?.setGhost(b.item, hit.px, hit.py, !err, buildRot);
+  store.set({ hoverPreview: { x, y, html: `<b>${def.name}</b>${err ? `<div class="bad">${err}</div>` : '<div class="hint">Click to build · R to turn · right-click to put down</div>'}` } });
+}
+
+async function buildClick(button: number, id: number, hit: ReturnType<MapRenderer['pick']>, e: MouseEvent) {
+  const b = store.ui.build!;
+  const v = store.v!;
+  if (button === 2) {
+    if (b.item) { store.set({ build: { ...b, item: null }, hoverPreview: null }); structures?.setGhost(null); return; }
+    const s = structures?.pick(e.clientX, e.clientY, renderer!.canvas);
+    if (s && s.owner === v.player) {
+      const def = store.cat?.structureDefs.find((d) => d.id === s.kind);
+      openMenu({
+        x: e.clientX, y: e.clientY, title: `${def?.name ?? s.kind}${s.months > 0 ? ` — ${Math.ceil(s.months)} months to go` : ''}`,
+        items: [{ label: s.months > 0 ? 'Abandon the works' : 'Demolish', hint: s.months > 0 ? 'Half the unspent money comes back' : 'Its level goes with it; some salvage comes back', run: () => act('demolishStructure', { id: s.id }, `${def?.name ?? 'The building'} ${s.months > 0 ? 'abandoned' : 'demolished'}.`) }],
+      });
+    }
+    return;
+  }
+  if (button !== 0 || !hit) return;
+  // choosing the province (one of ours) first, or another one
+  if (!b.item || !b.prov) {
+    if (id && v.prov[id]?.[0] === v.player && v.prov[id]?.[1] === v.player) {
+      store.set({ build: { ...b, prov: id } });
+      renderer?.setSelected(id);
+      refreshBuildOptions();
+    } else if (id) store.toast('Choose one of our own provinces (not occupied).', 'bad');
+    return;
+  }
+  const def = store.cat?.structureDefs.find((d) => d.id === b.item);
+  if (!def) return;
+  if (def.city) {
+    if (towns?.pick(e.clientX, e.clientY, renderer!.canvas) !== b.prov) { store.toast(`Click the town of ${provName(b.prov)} to build ${def.name.toLowerCase()}.`, 'bad'); return; }
+    if (await act('place', { prov: b.prov, kind: b.item, x: 0, y: 0, rot: 0 }, `${def.name} under way in ${provName(b.prov)}.`)) refreshBuildOptions();
+    return;
+  }
+  const err = plotError(b.item, b.prov, hit.px, hit.py);
+  if (err) { store.toast(err, 'bad'); return; }
+  if (await act('place', { prov: b.prov, kind: b.item, x: hit.px, y: hit.py, rot: buildRot }, `${def.name} under way in ${provName(b.prov)}.`)) refreshBuildOptions();
+}
+
+/** The builder's prices and what stands in the way, for the chosen province. */
+export async function refreshBuildOptions() {
+  const b = store.ui.build;
+  if (!b?.prov) { store.set({ buildOptions: null }); return; }
+  const res = await tryCall<BuildOptionsView>('buildOptions', { prov: b.prov });
+  if (res.ok && res.data && store.ui.build?.prov === b.prov) store.set({ buildOptions: res.data });
+}
+
+export function pickBuildItem(item: string | null) {
+  const b = store.ui.build;
+  if (!b) return;
+  store.set({ build: { ...b, item: b.item === item ? null : item } });
+  if (!item) structures?.setGhost(null);
+}
+
 /** Build mode on or off: the interface hides and the builder's tray opens (on our selected province, if any). */
 export function enterBuildMode() {
-  if (store.ui.build) { store.set({ build: null }); return; }
+  if (store.ui.build) { store.set({ build: null, buildOptions: null, hoverPreview: null }); structures?.setGhost(null); return; }
   const v = store.v;
   const prov = store.ui.selectedProv && v?.prov[store.ui.selectedProv]?.[0] === v?.player ? store.ui.selectedProv : 0;
-  store.set({ build: { prov, item: null }, panel: null, profile: false, dock: null, selectedUnits: [], selectedFleet: 0, selectedWing: 0, menu: null, openPending: null });
+  store.set({ build: { prov, item: null }, buildOptions: null, panel: null, profile: false, dock: null, selectedUnits: [], selectedFleet: 0, selectedWing: 0, menu: null, openPending: null, hoverPreview: null });
+  if (prov) { renderer?.setSelected(prov); refreshBuildOptions(); }
 }
 
 /** Run the world on to the first day of next month (stopping early if a decision needs us). */
@@ -1116,6 +1220,7 @@ export function syncAll(force = false) {
   air?.sync(inGame ? v : { ...v, wings: [] });
   if (v.wx) renderer?.terrain.setWeather(v.wx);
   towns?.update(v, force);
+  structures?.sync(v);
   labels?.update(v, force);
   if (store.cat) names?.update(v, store.cat);
 }
@@ -1263,6 +1368,7 @@ function bindInput(canvas: HTMLCanvasElement) {
       return;
     }
     const hit = renderer!.pick(e.clientX, e.clientY);
+    if (store.ui.build) buildHover(hit, e.clientX, e.clientY);
     if (hit && store.ui.roads.build && store.ui.roads.mode === 'draw') drawCursor(hit.px, hit.py);
     const id = hit?.prov ?? 0;
     if (!id && hit && store.ui.selectedUnits.length && !store.ui.roads.build) seaHover(hit.px, hit.py, e.clientX, e.clientY);
@@ -1285,6 +1391,10 @@ function bindInput(canvas: HTMLCanvasElement) {
     // what was clicked: a town (its buildings), else the land (a province) or the sea
     const town = store.ui.screen === 'game' && !store.ui.roads.build ? towns?.pick(e.clientX, e.clientY, canvas) ?? 0 : 0;
     const sea = !!hit && id === 0 && hit.py > 0 && hit.py < (store.map?.height ?? 0);
+    if (store.ui.build && store.ui.screen === 'game') {
+      buildClick(d.button, id, hit, e);
+      return;
+    }
     if (d.button === 0) {
       if (store.ui.screen === 'game' && hit && roadClick(id, hit.px, hit.py)) return;
       // an army's own figures are its click target, as its counter is; otherwise the town, else the land
@@ -1369,6 +1479,11 @@ function bindInput(canvas: HTMLCanvasElement) {
     const panelKeys: Record<string, Panel> = { c: 'council', r: 'research', l: 'laws', i: 'spies', t: 'economy', p: 'diplomacy', F1: 'council', F2: 'research', F3: 'laws', F4: 'spies', F5: 'economy', F6: 'diplomacy' };
     const dockKeys: Record<string, UIState['dock']> = { f: 'factions', g: 'land', n: 'sea', v: 'air', x: 'wars', m: 'modes' };
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (store.ui.build) {
+      if (k === 'r' || k === 'q' || k === 'e') { buildRot = (buildRot + (k === 'q' ? -45 : 45) + 360) % 360; if (lastHover) buildHover(lastHover.hit, lastHover.x, lastHover.y); return; }
+      if (k === 'b') enterBuildMode();
+      return;
+    }
     if (panelKeys[k] && !store.ui.build) { e.preventDefault(); store.set({ panel: store.ui.panel === panelKeys[k] ? null : panelKeys[k], profile: false }); }
     else if (dockKeys[k] && !store.ui.build) store.set({ dock: store.ui.dock === dockKeys[k] ? null : dockKeys[k] });
     else if (k === 'b') enterBuildMode();
