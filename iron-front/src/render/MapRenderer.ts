@@ -314,7 +314,8 @@ export class MapRenderer {
   setMinimap(el: HTMLElement | null) {
     if (!el) { this.mini?.rt.dispose(); this.mini = null; return; }
     if (this.mini) { this.mini.el = el; return; }
-    const rt = new THREE.WebGLRenderTarget(384, 384, { type: THREE.HalfFloatType, samples: 4 });
+    // (no multisampling: the picture is small and redrawn only when the view moves)
+    const rt = new THREE.WebGLRenderTarget(320, 320, { type: THREE.HalfFloatType });
     const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 3000);
     cam.up.set(0, 0, -1);
     const quad = new THREE.Mesh(
@@ -382,7 +383,7 @@ export class MapRenderer {
     // (kept off the ends of the world, north and south)
     m.cz = THREE.MathUtils.clamp(m.cz, -WORLD_H / 2 + m.span / 2, WORLD_H / 2 - m.span / 2);
     const sig = `${m.cx.toFixed(2)}:${m.cz.toFixed(2)}:${m.span.toFixed(2)}`;
-    if (sig !== m.sig || now - m.at > 1000) {
+    if (sig !== m.sig || now - m.at > 4000) {
       m.sig = sig;
       m.at = now;
       const h = m.span / 2;

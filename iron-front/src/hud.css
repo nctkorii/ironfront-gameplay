@@ -393,3 +393,7 @@ body { font-size: 14px; letter-spacing: 0.01em; }
 .ao-clear:hover { color: var(--text); border-color: var(--brass); }
 .ap-group { display: flex; gap: 4px; margin-top: 6px; }
 .ap-group .chip.on { background: rgba(74, 63, 34, 0.95); border-color: var(--brass); color: var(--brass-2); }
+/* far zoom: corps gathered under their army (or army group) */
+.counter.agg .c-name { display: none; }
+.counter .c-agg { order: 3; padding: 0 6px; font: 700 12px var(--ui); letter-spacing: 0.06em; text-transform: uppercase; color: #f4e6c2; white-space: nowrap; }
+.counter { transition: opacity 0.25s ease-out; }

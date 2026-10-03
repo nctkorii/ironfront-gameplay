@@ -443,8 +443,8 @@ export class WeatherFx {
     u.uSpan.value = span;
     u.uHeight.value = Math.max(0.5, Math.min(2.2, h * 0.35));
     (u.uCenter.value as THREE.Vector3).set(cx, groundAt(cx, cz), cz);
-    // rain and snow only close enough to be seen falling
-    this.rain.visible = this.snow.visible = h < 45;
+    // rain and snow only close enough to be seen falling, and only when some falls in view (likewise the clouds):
+    // the particle shaders cost nothing when there is nothing to draw
 
     // the disasters of the day: their strength now, what they add to the weather, where their effects stand
     const surfT = this.surfTarget;
@@ -516,6 +516,27 @@ export class WeatherFx {
       }
     }
     this.busy = near;
+    // what falls (and floats) in view: sampled at a few points around the centre of the view
+    let rainy = false, snowy = false, cloudy = false;
+    {
+      const ids = this.map.ids, W = MAP_W, H = this.map.height;
+      const r = Math.max(span, h * 1.4);
+      for (let a = -2; a <= 2; a++) {
+        for (let b = -2; b <= 2; b++) {
+          const px = Math.floor((((cx + a * r * 0.25 + WORLD_W / 2) / WORLD_PER_PX) % W + W) % W);
+          const py = Math.floor((cz + b * r * 0.25 + WORLD_H / 2) / WORLD_PER_PX);
+          if (py < 0 || py >= H) continue;
+          const id = ids[py * W + px];
+          if (!id) continue;
+          if (cur[id * 4] > 0.02) rainy = true;
+          if (cur[id * 4 + 1] > 0.02) snowy = true;
+          if (cur[id * 4 + 2] > 0.05) cloudy = true;
+        }
+      }
+    }
+    this.rain.visible = h < 45 && rainy;
+    this.snow.visible = h < 45 && snowy;
+    this.clouds.visible = h > 9 && h < 110 && cloudy;
 
     this.syncStorms(storms, cx);
     this.drawEmitters(t, cx);

@@ -156,10 +156,17 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
           <h3><Icon name="army" size={16} /> Armies</h3>
           <p>
-            Click a province or town to see it; select divisions by clicking their banner or the soldiers themselves, then right-click another province to march or attack. Tick divisions in
-            the army panel to move only some. Divisions travel only along roads, railways (fastest, behind the front) and ferries, and at sea by troopship.
-            Set a stance: <b>Rest</b> (halt; also calls off an attack), <b>March order</b> (formed up, moves off at once), <b>Dig in</b> (trenches deepen
-            every six days). Starting from rest or the trenches takes a little time.
+            Click a counter or the soldiers themselves to select a formation; <b>ctrl-click</b> adds or removes one, <b>shift-drag</b> draws a box
+            round several. With troops selected the cursor tells you what a <b>right-click</b> will do — march, attack, enter or storm a town, embark,
+            land — and a card shows the route, the days and anything to know, or why it cannot be done. Orders stand until done: an offensive fights
+            on through the enemy's provinces, a march goes on day after day. <b>Shift+right-click</b> adds a waypoint; <b>Z</b> stops at once.
+            Right-click another of our formations to follow it, support it, merge with it or exchange divisions. Nothing merges unless you ask.
+          </p>
+          <p>
+            Postures change how a force moves and fights: <b>forced march</b> (faster, tiring), <b>entrench</b> (digs in), <b>encamp</b> (rest and refit),
+            <b>reconnaissance</b> (sees two provinces out), <b>reserve</b> (moves up to battles nearby) and <b>strategic redeployment</b> (fast by rail
+            through friendly land, unready on arrival). Enemy troops watch the provinces around them: you cannot slip past them, and moving among
+            them is slow.
           </p>
           <h3><Icon name="battle" size={16} /> Battles</h3>
           <p>

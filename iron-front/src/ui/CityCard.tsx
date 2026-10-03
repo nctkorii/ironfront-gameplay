@@ -160,12 +160,25 @@ function Orders({ d }: { d: ProvinceDetail }) {
         </div>
         {d.garrison > 0 && (
           <div class="slot">
-            <Round icon="army" size={58} badge={d.garrison} tip={`Garrison: ${plural(d.garrison, 'division')} in the town\nClick to select`} onClick={() => selectUnits(v.units.filter((u) => u.prov === d.id && u.city && u.owner === v.player).map((u) => u.id))} />
+            <Round icon="army" size={58} badge={d.garrison} tip={garrisonTip(d.id, d.garrison, (d as any).garrisonCap)} onClick={() => selectUnits(v.units.filter((u) => u.prov === d.id && u.city && u.owner === v.player).map((u) => u.id))} />
           </div>
         )}
       </div>
     </div>
   );
+}
+
+/** The garrison's formations by name, and how many the town can quarter. */
+function garrisonTip(prov: number, n: number, cap?: number) {
+  const v = store.v!;
+  const inTown = v.units.filter((u) => u.prov === prov && u.city);
+  const byF = new Map<string, number>();
+  for (const u of inTown) {
+    const name = u.owner !== v.player ? `${v.nations[u.owner]?.adj ?? u.owner} troops` : v.formations?.find((f) => f.id === u.f)?.name ?? u.name;
+    byF.set(name, (byF.get(name) ?? 0) + 1);
+  }
+  const list = [...byF].map(([name, k]) => `· ${name}${k > 1 ? ` (${k} divisions)` : ''}`).join('\n');
+  return `Garrison: ${plural(n, 'division')} in the town${cap ? ` (room for ${cap})` : ''}\n${list}\nClick to select them · they leave with "Leave the town" in the army panel`;
 }
 
 function Order({ title, name, icon, sub, err, tip, prev, next, go }: { title: string; name: string; icon: string; sub: string; err: string | null; tip: string; prev: () => void; next: () => void; go: () => void }) {

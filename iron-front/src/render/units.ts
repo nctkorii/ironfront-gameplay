@@ -748,15 +748,45 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
     this.runEffects(dt, h);
   }
 
-  /** Counters that would overlap merge into the one on top (per owner); a click on a merged counter zooms in. */
+  /**
+   * Representation by zoom. Close in: every formation's counter (with its commander and name) above its figures. From
+   * further out the counters turn compact, and those that would overlap merge into the one on top (×N). Further out
+   * still the corps gather under their army — one marker per army where its corps stand — and at the strategic zoom
+   * under their army group. A click on a merged or gathered marker offers the formations it stands for.
+   */
   private declutter(shown: Stack[], h: number) {
     shown.sort((a, b) => (a.selected === b.selected ? a.sy - b.sy : a.selected ? -1 : 1));
     const placed: Stack[] = [];
-    // counters keep a steady size on screen, compact from afar (and merge where they would overlap)
     const compact = h > 40;
-    const W = compact ? 60 : 84, H = compact ? 18 : 24;
+    // the level of aggregation: 0 formations, 1 armies, 2 army groups
+    const level = h > 125 ? 2 : h > 80 ? 1 : 0;
+    const W = level ? 140 : compact ? 60 : 84, H = level ? 22 : compact ? 18 : 24;
+    const forms = new Map((this.view?.formations ?? []).map((f) => [f.id, f]));
+    const groupOf = (st: Stack) => {
+      if (level === 0 || st.transit || !st.formation) return null;
+      let f = forms.get(st.formation);
+      for (let k = 0; k < level && f?.parent; k++) f = forms.get(f.parent) ?? f;
+      return f && f.id !== st.formation ? f : null;
+    };
     for (const st of shown) st.badge.classList.toggle('compact', compact);
+    const aggName = new Map<Stack, string>();
+    const agg = new Map<string, Stack>();
     for (const st of shown) {
+      const gf = groupOf(st);
+      if (gf) {
+        const key = `${st.owner}|${gf.id}`;
+        const host = agg.get(key);
+        if (host && !st.selected) {
+          host.merged.push(st.key);
+          // the gathered marker stands at the middle of its corps
+          const n = host.merged.length + 1;
+          host.sx += (st.sx - host.sx) / n;
+          host.sy += (st.sy - host.sy) / n;
+          st.badge.style.display = 'none';
+          continue;
+        }
+        if (!host) { agg.set(key, st); aggName.set(st, gf.name); }
+      }
       const host = placed.find((o) => o.owner === st.owner && Math.abs(o.sx - st.sx) < W && Math.abs(o.sy - st.sy) < H);
       if (host && !st.selected) {
         host.merged.push(st.key);
@@ -781,6 +811,17 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
         st.html = '';
       } else if (extra) {
         extra.remove();
+      }
+      // gathered under an army (or army group): its name instead of the corps'
+      const name = aggName.get(st);
+      const tag = st.badge.querySelector('.c-agg') as HTMLElement | null;
+      if (name && st.merged.length) {
+        if (tag) { if (tag.textContent !== name) tag.textContent = name; }
+        else st.badge.insertAdjacentHTML('beforeend', `<span class="c-agg">${name}</span>`);
+        st.badge.classList.add('agg');
+      } else {
+        tag?.remove();
+        st.badge.classList.remove('agg');
       }
     }
   }

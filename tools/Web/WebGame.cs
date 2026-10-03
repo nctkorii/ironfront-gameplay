@@ -685,6 +685,7 @@ namespace IronFront.Web
                 ["rivers"] = g.RoadsOf[id].Select(ei => g.Roads[ei]).Where(e => e.River).Select(e => (object)e.Other(id)).ToList(),
                 ["seen"] = rec == null || rec.Seen < 0 ? -1 : g.Day - rec.Seen, ["source"] = rec?.Source, ["surveyed"] = rec == null || rec.Surveyed < 0 ? -1 : g.Day - rec.Surveyed,
                 ["garrison"] = me == null ? 0 : Q.UnitsIn(g, id).Count(u => u.InCity && (u.Owner == me || Intel.CanSee(g, me, u))),
+                ["garrisonCap"] = Military.GarrisonCapacity(g.Provinces[id]),
                 ["id"] = id, ["owner"] = p.Owner, ["controller"] = p.Controller, ["cores"] = p.Cores.Cast<object>().ToList(), ["claims"] = p.Claims.Cast<object>().ToList(),
                 ["pop"] = me == null || lvl != IntelLevel.Unknown || cv >= 1 ? R(p.Pop, 0) : -1, ["dev"] = p.Dev, ["factories"] = ownOrOcc || cv >= 3 ? p.Ind : Known(p.Ind, rec?.Ind ?? -1), ["fort"] = Known(p.Fort, rec?.Fort ?? -1), ["vp"] = p.Vp,
                 ["maxFactories"] = Economy.MaxFactories(p), ["factoryLevel"] = Economy.FactoryLevelNames[Math.Min(Economy.FactoryLevelNames.Length - 1, p.Ind)],

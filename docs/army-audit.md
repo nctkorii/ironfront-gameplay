@@ -72,3 +72,28 @@ Status legend: **OK** functional · **PART** partially functional · **BUG** bug
    concentrate).
 8. **Intel**: estimated values for foreign divisions; the `disband` call routed through `recall`.
 9. **Tests**: an engine scenario runner (`Sim armytest`) and browser scenarios.
+
+## Outcome
+
+| Definition of done | Where it stands |
+|---|---|
+| Unit, province and city selection | Army figures/counters, towns and land picked separately; tested in `tools/browser-tests/armyui.mjs`. |
+| Contextual right-click | One resolver (selection + target) drives the cursor, the hover preview and the order. |
+| No random merges, duplicates or disappearances | Merges only on an explicit, confirmed order; one record per division; `armytest` checks counts across save/load and that every division has a map representation. |
+| Never permanently stuck | Explicit derived state; daily validation repairs contradictions; halted orders report why and blocked ones retry. |
+| Multi-day movement, waypoints, cancel | Standing orders carry on day after day; shift+right-click waypoints; Z / Stop / Clear route. |
+| Several formations together | Ctrl-click, shift-drag box, stack chooser; group, spacing and concentrate moves; formations stay separate. |
+| Formation interaction | Follow, support, merge, exchange divisions, attach to army, form an army. |
+| Cities vs provinces | Right-click a town to garrison it (capacity), the land to deploy; Leave the town. |
+| Commanders | One staff per general (tested); command bonuses down the chain; kept across save/load. |
+| Stances | Eight postures with movement, combat, vision and readiness effects. |
+| Ocean movement | Inland troops march to a harbour, embark, sail and land (tested end to end); amphibious assaults on enemy coasts. |
+| Save/load | Orders, routes, states and commanders survive a save mid-march (tested). |
+| AI | Uses the same `MoveUnits`/order framework (tested: AI divisions carry standing orders). |
+| Zoom | Counters keep a fixed screen size; compact from afar; overlapping counters merge; corps gather under armies, then army groups. |
+| Invalid actions | Every refused order says why (access, war, town full, route, retreat). |
+| Performance | ~20–30 ms per day of war with ~400 divisions (engine); routes are computed only on orders, hover and replanning. |
+
+Known limits: the game runs in continuous days, so "turn" ranges are shown as a week's and a month's march; recall
+is the disband path (95% of the men, half the equipment's value); the front-line system is not built yet, but orders,
+follow/support and the formation hierarchy are the pieces it will rest on.
