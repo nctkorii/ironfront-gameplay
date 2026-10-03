@@ -372,3 +372,24 @@ body { font-size: 14px; letter-spacing: 0.01em; }
 
 /* build mode: the map is for building on — army counters let clicks through to it */
 .app.build-mode .overlay .counter { pointer-events: none; opacity: 0.55; }
+
+/* ---- commanding troops on the map ------------------------------------------------------------------- */
+.select-box { position: fixed; z-index: 40; pointer-events: none; border: 1px solid rgba(240, 195, 90, 0.95); background: rgba(240, 195, 90, 0.12); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
+.waypoint { position: absolute; left: 0; top: 0; z-index: 3; display: grid; place-items: center; width: 22px; height: 22px; margin-top: -4px; border: 2px solid #14110c; border-radius: 50%; background: var(--brass-2, #e6c77a); color: #14110c; font: 700 12px var(--ui); pointer-events: auto; cursor: context-menu; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); }
+.waypoint::after { content: ''; position: absolute; left: 50%; bottom: -9px; width: 2px; height: 8px; background: #14110c; }
+.counter.enemy .c-org, .counter.other .c-org { display: none; }
+.ap-orders .round.small { width: 30px; height: 30px; }
+.ap-order { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 2px 12px 6px; padding: 6px 10px; border: 1px solid rgba(201, 162, 74, 0.35); border-radius: 2px; background: rgba(12, 14, 16, 0.45); font: 500 13px var(--ui); color: var(--text); }
+.ap-order.blocked { border-color: rgba(230, 160, 60, 0.7); }
+.ap-order.failed { border-color: rgba(224, 85, 59, 0.7); }
+.ao-state { font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; font-size: 11px; color: var(--brass-2); }
+.ao-why { color: #e6a04a; }
+.ap-order.failed .ao-why { color: var(--alarm); }
+.ao-route { display: flex; flex-wrap: wrap; gap: 4px; }
+.ao-wp { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 7px; border-radius: 10px; background: rgba(230, 199, 122, 0.16); color: var(--brass-2); font-size: 12px; }
+.ao-wp button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
+.ao-wp button:hover { color: var(--alarm); }
+.ao-clear { margin-left: auto; padding: 2px 8px; border: 1px solid rgba(201, 162, 74, 0.45); border-radius: 2px; background: none; color: var(--muted); font: 600 11px var(--ui); letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
+.ao-clear:hover { color: var(--text); border-color: var(--brass); }
+.ap-group { display: flex; gap: 4px; margin-top: 6px; }
+.ap-group .chip.on { background: rgba(74, 63, 34, 0.95); border-color: var(--brass); color: var(--brass-2); }

@@ -91,6 +91,8 @@ export interface UIState {
   notes: Note[];
   /** Build mode: the rest of the interface hidden, the builder's tray along the bottom. */
   build: null | { prov: number; item: string | null };
+  /** How several formations selected together move to one place. */
+  groupMode: 'group' | 'spread' | 'concentrate';
   buildOptions: BuildOptionsView | null;
 }
 
@@ -143,6 +145,7 @@ class Store {
     notes: [],
     build: null,
     buildOptions: null,
+    groupMode: 'group',
   };
   private subs = new Set<Listener>();
   private toastId = 1;

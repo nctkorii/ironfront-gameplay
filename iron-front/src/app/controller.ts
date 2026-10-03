@@ -18,9 +18,10 @@ import { loadModels } from '../render/models';
 import { initRoutes, route, routeFromPts, seat, setCustomShapes, slice } from '../render/routes';
 import { K, NET_COLORS, NET_WIDTH, networkLayer, networkMaterial } from '../render/network';
 import type { LineSpec } from '../render/lines';
-import { FLAG_ATTACK, FLAG_FOG, FLAG_MOVE, FLAG_OUTDATED, FLAG_STRIPES, FLAG_SUBJECT, FLAG_UNKNOWN } from '../render/terrain';
+import { FLAG_ATTACK, FLAG_FAR, FLAG_FOG, FLAG_MOVE, FLAG_OUTDATED, FLAG_STRIPES, FLAG_SUBJECT, FLAG_UNKNOWN } from '../render/terrain';
 import { call, startEngine, tryCall } from '../engine';
-import type { BattleView, BuildOptionsView, Catalog, FleetView, ReachResult, RoadLink, RouteQuote, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
+import type { BattleView, BuildOptionsView, Catalog, FleetView, ReachResult, RoadLink, RouteQuote, RoutePreview, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
+import { COMMAND_LABEL, cursorFor, type CommandKind } from '../ui/cursors';
 import { fmtDate, money } from '../ui/fmt';
 
 let renderer: MapRenderer | null = null;
@@ -39,6 +40,12 @@ let overlayNet: THREE.Group | null = null;
 let ordersNet: THREE.Group | null = null;
 let reach: ReachResult | null = null;
 let reachKey = '';
+/** The order a right-click would give at the place under the cursor (worked out while hovering). */
+let intent: { key: string; kind: CommandKind; target: number; city: boolean; px: number; py: number; reason?: string; formation?: number } | null = null;
+/** The planned route drawn while hovering, and the numbered waypoint markers of the selection's orders. */
+let previewNet: THREE.Group | null = null;
+const waypointEls: HTMLDivElement[] = [];
+let overlayEl: HTMLDivElement | null = null;
 let roadLinks: RoadLink[] = [];
 let roadKey = '';
 
@@ -53,6 +60,7 @@ const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16
 export const TERRAIN_COL: Record<string, string> = { P: '#a9b86a', F: '#4f7a3a', H: '#a39360', M: '#8a7d6b', D: '#dcc48c', J: '#3a8a4a', S: '#6f8f7c', T: '#c6d0d4' };
 const GOV_COL: Record<string, string> = { AbsoluteMonarchy: '#8a5fb0', ConstitutionalMonarchy: '#c9a24a', Republic: '#4a7fc8', Communist: '#b8322a', Fascist: '#4f4336' };
 const RES_COL: Record<string, string> = { Coal: '#3f3f45', Iron: '#a0523a', Oil: '#161616', Gold: '#e8c24a' };
+const TERRAIN_NAME: Record<string, string> = { P: 'Plains', F: 'Forest', H: 'Hills', M: 'Mountains', D: 'Desert', J: 'Jungle', S: 'Marsh', T: 'Tundra' };
 
 if (import.meta.hot) import.meta.hot.accept(() => location.reload());
 
@@ -88,7 +96,9 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     onStackContext: (prov, ev, f, owner) => stackContext(prov, ev, f, owner),
     onBattleClick: (b) => openBattle(b),
     onClusterClick: (x, z) => renderer?.rig.flyTo(x, z + 0.5, Math.max(renderer.rig.min, renderer.rig.goalHeight * 0.45)),
+    onStackChoose: (stacks, ev, x, z) => chooseStack(stacks, ev, x, z),
   });
+  overlayEl = overlay;
   fleets = new FleetLayer(renderer, overlay, { onClick: (id) => selectFleet(id), onContext: (id, ev) => fleetContext(id, ev) });
   air = new AirLayer(renderer, overlay, (id) => seat(id), {
     onBaseClick: (prov, ids) => selectWing(nextWing(prov, ids)),
@@ -103,6 +113,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     towns!.frame(t, h, canvas.clientHeight, units!.figure);
     structures!.frame();
     weather!.frame(dt, t);
+    placeWaypoints();
     labels!.frame();
     names!.frame(h, towns!.scale);
     netMat.uniforms.uPx.value = renderer!.pxWorld();
@@ -435,24 +446,66 @@ function clearSelection() {
   air?.setSelected(0);
 }
 
-/** Clicking a counter selects that corps' divisions standing there (shift adds them to the selection). */
+/**
+ * Clicking a counter (or the figures) selects that formation. Ctrl- (or shift-) click adds it to the selection or takes
+ * it out again; several formations selected stay separate formations. Foreign troops are only inspected: what our
+ * intelligence knows of them is shown, and they never become controllable.
+ */
 function onStackClick(ids: number[], owner: Tag, prov: number, ev: MouseEvent, formation: number) {
   const v = store.v;
   if (!v || store.ui.screen !== 'game') return;
   if (owner !== v.player) {
-    selectProvince(prov);
+    clearSelection();
+    clearPreview();
+    store.set({ selectedUnits: ids, selectedProv: prov, armyFocus: { formation, division: 0, brigade: -1, battalion: -1 } });
+    renderer?.setSelected(prov);
+    refreshReach();
+    syncUnits();
     return;
   }
-  const keep = ev.shiftKey ? [...store.ui.selectedUnits] : [];
+  const add = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+  const mine = store.ui.selectedUnits.filter((id) => v.units.find((u) => u.id === id)?.owner === v.player);
+  let sel: number[];
+  if (add && ids.every((id) => mine.includes(id))) sel = mine.filter((id) => !ids.includes(id));
+  else sel = add ? [...new Set([...mine, ...ids])] : ids;
   clearSelection();
-  const sel = [...new Set([...keep, ...ids])];
-  store.set({ selectedUnits: sel, selectedProv: prov, panel: store.ui.panel === 'battle' ? null : store.ui.panel, armyFocus: { formation, division: 0, brigade: -1, battalion: -1 } });
+  clearPreview();
+  const focus = sel.length && ids.some((id) => sel.includes(id)) ? formation : v.units.find((u) => u.id === sel[0])?.f ?? 0;
+  store.set({ selectedUnits: sel, selectedProv: prov, panel: store.ui.panel === 'battle' ? null : store.ui.panel, armyFocus: { formation: focus, division: 0, brigade: -1, battalion: -1 } });
   renderer?.setSelected(prov);
   refreshReach();
   syncUnits();
 }
 
+/** Drop the troop selection and everything drawn for it (reach, planned route, waypoints). */
+export function deselectUnits() {
+  store.set({ selectedUnits: [], armyFocus: { formation: 0, division: 0, brigade: -1, battalion: -1 } });
+  clearPreview();
+  refreshReach();
+  syncUnits();
+}
+
+/** A counter standing for several formations: choose which (each stays its own formation). */
+function chooseStack(stacks: { units: number[]; owner: Tag; prov: number; formation: number; name: string }[], ev: MouseEvent, x: number, z: number) {
+  const v = store.v;
+  if (!v) return;
+  const mine = stacks.filter((s) => s.owner === v.player);
+  const items: ContextMenu['items'] = [];
+  for (const st of stacks) {
+    const own = st.owner === v.player;
+    items.push({
+      label: `${own ? '' : (v.nations[st.owner]?.adj ?? st.owner) + ' — '}${st.name}`,
+      hint: `${st.units.length} division${st.units.length === 1 ? '' : 's'} at ${provName(st.prov)}${own ? '' : ' (inspect: what our intelligence knows)'}`,
+      run: () => onStackClick(st.units, st.owner, st.prov, { ctrlKey: false, metaKey: false, shiftKey: false } as MouseEvent, st.formation),
+    });
+  }
+  if (mine.length > 1) items.push({ label: `All ${mine.length} of our formations`, hint: 'Select them together (they stay separate formations)', run: () => { onStackClick([...new Set(mine.flatMap((s) => s.units))], v.player!, mine[0].prov, { ctrlKey: false, metaKey: false, shiftKey: false } as MouseEvent, mine[0].formation); } });
+  items.push({ label: 'Zoom in', hint: 'Bring the camera down to tell them apart', run: () => renderer?.rig.flyTo(x, z + 0.5, Math.max(renderer.rig.min, renderer.rig.goalHeight * 0.45)) });
+  openMenu({ x: ev.clientX, y: ev.clientY, title: `${stacks.length} formations here`, items });
+}
+
 export function selectUnits(ids: number[], formation?: number) {
+  clearPreview();
   store.ui.selectedCity = 0;
   store.ui.selectedFleet = 0;
   store.ui.selectedWing = 0;
@@ -474,6 +527,7 @@ export function selectProvince(id: number, add = false) {
   // clicking the land selects the province, never the troops standing on it: armies are picked by their icon or model
   const keep = add ? [...store.ui.selectedUnits] : [];
   clearSelection();
+  clearPreview();
   const sel = keep;
   const f = v?.units.find((u) => u.id === sel[0])?.f ?? 0;
   store.set({ selectedProv: id, selectedUnits: sel, armyFocus: { formation: f, division: 0, brigade: -1, battalion: -1 } });
@@ -491,6 +545,7 @@ export function selectCity(id: number) {
   const v = store.v;
   if (!v || store.ui.screen !== 'game') return;
   clearSelection();
+  clearPreview();
   towns?.setSelected(id);
   if (names) names.selected = id;
   // the town's dossier only; its garrison is picked from the dossier or its own marker
@@ -544,7 +599,8 @@ function myReady(): UnitView[] {
 }
 
 /** Where the selection can march (fetched from the engine, then drawn on the map). */
-async function refreshReach() {
+async function refreshReach(force = false) {
+  if (force) reachKey = '';
   const sel = myReady();
   if (!sel.length) {
     reach = null;
@@ -595,9 +651,77 @@ export async function orderTo(target: number, opts: { city?: boolean; join?: num
   }
   // the exact point clicked: the troops go by road or rail to the province, then across country to it
   const at = opts.at && !opts.city && !opts.join ? { x: opts.at[0], y: opts.at[1] } : {};
-  const res = await call<{ msg: string | null; view: Update }>('moveEx', { units: sel.map((u) => u.id), target, join: Math.max(0, opts.join ?? 0), mode: opts.mode ?? 0, city: !!opts.city, ...at });
+  const res = await call<{ msg: string | null; error?: boolean; view: Update }>('moveEx', { units: sel.map((u) => u.id), target, join: Math.max(0, opts.join ?? 0), mode: opts.mode ?? 0, city: !!opts.city, ...at });
   applyUpdate(res.view, 400);
-  if (res.msg) store.toast(res.msg);
+  if (res.msg) store.toast(res.msg, res.error ? 'bad' : 'info');
+  clearPreview();
+}
+
+/** Several formations selected: send them together in the chosen manner (group, spread out, concentrated). */
+export async function orderGroup(target: number, at: [number, number] | null) {
+  const sel = myReady();
+  if (!sel.length) return;
+  const res = await call<{ msg: string | null; error?: boolean; view: Update }>('moveGroup', { units: sel.map((u) => u.id), target, mode: store.ui.groupMode, ...(at ? { x: at[0], y: at[1] } : {}) });
+  applyUpdate(res.view, 400);
+  if (res.msg) store.toast(res.msg, res.error ? 'bad' : 'info');
+  clearPreview();
+}
+
+/** Shift+right-click: add a waypoint to the selection's march (or start one). */
+export async function addWaypoint(target: number, at: [number, number] | null, city = false) {
+  const sel = myReady();
+  if (!sel.length) return;
+  const res = await tryCall<{ msg: string | null; error?: boolean; view: Update }>('orderAppend', { units: sel.map((u) => u.id), target, city, ...(at && !city ? { x: at[0], y: at[1] } : {}) });
+  if (res.data?.view) applyUpdate(res.data.view, 400);
+  if (!res.ok) store.toast(res.error ?? 'Cannot add that waypoint.', 'bad');
+  else if (res.data?.msg) store.toast(res.data.msg, res.data.error ? 'bad' : 'info');
+}
+
+/** Stop the selection at once (the march ends where they stand). */
+export async function stopSelected() {
+  const ids = myReady().map((u) => u.id);
+  if (!ids.length) return;
+  await act('orderStop', { units: ids });
+  clearPreview();
+}
+
+export async function removeWaypoint(index: number) {
+  const ids = myReady().map((u) => u.id);
+  if (ids.length) await act('orderRemoveWaypoint', { units: ids, index });
+}
+
+export async function leaveTown() {
+  const ids = selectedUnitObjs().filter((u) => u.owner === store.v?.player && u.city).map((u) => u.id);
+  if (ids.length) await act('leaveCity', { units: ids });
+}
+
+/**
+ * Right-click on another of our formations with troops selected: what the two can do together — follow, support,
+ * merge, exchange divisions, and (for corps) join its army or form a new army with it. Only what the chain of
+ * command allows is offered; nothing merges unless asked.
+ */
+function formationMenu(ev: MouseEvent, prov: number, targetFormation: number, targetUnits: number[]) {
+  const v = store.v;
+  if (!v) return;
+  const sel = myReady();
+  if (!sel.length) return;
+  const tf = v.formations?.find((f) => f.id === targetFormation);
+  const sf = [...new Set(sel.map((u) => u.f))].map((id) => v.formations?.find((f) => f.id === id)).filter((f): f is NonNullable<typeof f> => !!f);
+  const name = tf?.name ?? `the troops at ${provName(prov)}`;
+  const here = targetUnits.length;
+  const items: ContextMenu['items'] = [
+    { label: 'Follow', hint: `March after ${name} wherever it goes`, disabled: tf ? null : 'Only a formation can be followed', run: () => act('orderFollow', { units: sel.map((u) => u.id), target: targetFormation }) },
+    { label: 'Support', hint: `Stay close to ${name} and join its battles`, disabled: tf ? null : 'Only a formation can be supported', run: () => act('orderFollow', { units: sel.map((u) => u.id), target: targetFormation, support: true }) },
+    { label: 'Merge', hint: `March there and join ${name} (one corps, one commander)`, disabled: here + sel.length > 6 ? 'A corps holds at most six divisions' : null, run: () => { if (confirm(`Merge ${sel.length} division${sel.length === 1 ? '' : 's'} into ${name}? They become one corps under its commander.`)) orderTo(prov, { join: targetFormation || -1, mode: 1 }); } },
+    { label: 'Exchange divisions', hint: 'March there, then move divisions between the two corps', run: () => orderTo(prov, { join: targetFormation || -1, mode: 2 }) },
+  ];
+  const parent = tf?.parent ? v.formations?.find((f) => f.id === tf.parent) : undefined;
+  if (tf && tf.level === 0 && sf.length && sf.every((f) => f.level === 0)) {
+    if (parent && sf.some((f) => f.parent !== parent.id)) items.push({ label: `Attach to ${parent.name}`, hint: `Put the selected corps under ${parent.name}'s command`, run: () => Promise.all(sf.map((f) => act('attachFormation', { id: f.id, parent: parent.id }))).then(() => store.toast(`Now under ${parent.name}.`, 'good')) });
+    if (!tf.parent && sf.every((f) => !f.parent)) items.push({ label: 'Form an army', hint: `Raise a new army from ${name} and the selected corps`, run: () => act('raise', { ids: [tf.id, ...sf.map((f) => f.id)] }, 'A new army is formed.') });
+  }
+  items.push({ label: 'Cancel', hint: 'Give no order', run: () => undefined });
+  openMenu({ x: ev.clientX, y: ev.clientY, title: `Our troops — ${name}`, items });
 }
 
 /** Right-click on water with troops selected: embark for that point at sea (or change a convoy's course). */
@@ -610,12 +734,18 @@ export async function seaMoveTo(x: number, y: number, prov = 0) {
   else if (res.data?.msg) store.toast(res.data.msg);
 }
 
-/** Right-click on one of our own counters with troops selected: the same choice as its province. */
-function stackContext(prov: number, ev: MouseEvent, _f: number, owner: Tag) {
+/** Right-click on a counter with troops selected: attack it if hostile, or the formation menu if it is ours. */
+function stackContext(prov: number, ev: MouseEvent, f: number, owner: Tag) {
   const v = store.v;
-  if (!v || !store.ui.selectedUnits.length) return;
-  if (owner !== v.player) { orderTo(prov); return; }
-  orderTo(prov, { ev });
+  if (!v || !myReady().length) return;
+  if (owner !== v.player) {
+    if (atWar(v.player!, owner)) orderTo(prov);
+    else store.toast(`Those are ${v.nations[owner]?.adj ?? owner} troops: we are not at war with them.`, 'bad');
+    return;
+  }
+  const targetUnits = v.units.filter((u) => u.f === f && u.prov === prov).map((u) => u.id);
+  if (targetUnits.some((id) => store.ui.selectedUnits.includes(id))) return;
+  formationMenu(ev, prov, f, targetUnits);
 }
 
 /** Right-click on a town: march the selection into it as a garrison (or its base camp), with no merge prompt. */
@@ -627,12 +757,19 @@ function cityContext(prov: number, ev: MouseEvent) {
   if (store.ui.selectedFleet) { fleetOrders(store.ui.selectedFleet, ev, prov, 0, 0); return; }
 }
 
-export async function setStance(stance: 'Idle' | 'March' | 'Entrench' | 'Encamp') {
+const STANCE_DONE: Record<string, string> = {
+  Idle: 'The divisions halt in their normal posture.', March: 'Formed up in march columns, ready to move off.', ForcedMarch: 'Forced march: the columns push on as hard as they can.',
+  Entrench: 'The divisions start digging in.', Encamp: 'The divisions make camp: rest, refit and replacements.', Recon: 'Patrols go out: the force scouts ahead.',
+  Reserve: 'Held in reserve: ready to move up to any battle close by.', Redeploy: 'Strategic redeployment: the troops entrain for a fast move through friendly territory.',
+};
+
+export async function setStance(stance: import('../types').Stance) {
   const ids = myReady().map((u) => u.id);
-  if (!ids.length) return;
+  if (!ids.length) { store.toast('Select troops of ours first.', 'bad'); return; }
   const res = await call<{ msg: string | null; view: Update }>('stance', { units: ids, stance });
   applyUpdate(res.view);
-  store.toast(res.msg ?? (stance === 'Entrench' ? 'The divisions start digging in.' : stance === 'March' ? 'Formed up in march columns, ready to move off.' : stance === 'Encamp' ? 'The divisions make camp: rest, refit and replacements.' : 'The divisions halt.'), res.msg ? 'bad' : 'info');
+  store.toast(res.msg ? `Cannot: ${res.msg}` : STANCE_DONE[stance] ?? 'Done.', res.msg ? 'bad' : 'info');
+  refreshReach(true);
 }
 
 // ---- fleets and air wings --------------------------------------------------------------------------------------
@@ -1347,7 +1484,8 @@ export function syncMap() {
   const player = v.player;
   const inGame = store.ui.screen === 'game';
   const r = inGame ? reach : null;
-  const move = new Set((r?.move ?? []).filter((m) => m[2]).map((m) => m[0]));
+  const move = new Set((r?.move ?? []).filter((m) => m[4]).map((m) => m[0]));
+  const far = new Set((r?.move ?? []).filter((m) => m[2] && !m[4]).map((m) => m[0]));
   const attack = new Set(r?.attack ?? []);
   const route_ = new Set<number>(store.ui.roads.quote?.path ?? []);
   if (store.ui.roads.from) route_.add(store.ui.roads.from);
@@ -1404,6 +1542,7 @@ export function syncMap() {
     let flags = 0;
     if (controller !== owner && (mode === 'political' || mode === 'diplomatic')) flags |= FLAG_STRIPES;
     if (move.has(id) || route_.has(id)) flags |= FLAG_MOVE;
+    else if (far.has(id)) flags |= FLAG_FAR;
     if (attack.has(id)) flags |= FLAG_ATTACK;
     // the intelligence picture: confirmed (clear), estimated (light fog), outdated (faded), unknown (dark)
     if (inGame && intel) {
@@ -1423,6 +1562,7 @@ export function syncMap() {
     if (oi == null) ownerIdx.set(owner, (oi = nextIdx++ % 255 || 1));
     B[i + 3] = oi;
   }
+  renderer.terrain.setOverlay(r?.zoc ?? [], r?.support ?? []);
   renderer.terrain.upload();
   renderer.terrain.updateBorderField();
   renderer.setSelected(store.ui.selectedProv);
@@ -1441,6 +1581,7 @@ export function syncUnits(ms = 350) {
 
 function bindInput(canvas: HTMLCanvasElement) {
   let down: { x: number; y: number; button: number; world: THREE.Vector3 | null; moved: boolean; px: number; py: number } | null = null;
+  let box: { x: number; y: number; el: HTMLDivElement | null } | null = null;
   const keys = new Set<string>();
   let mouse = { x: -1, y: -1, inside: false, t: 0 };
   window.addEventListener('resize', () => (mouse.inside = false));
@@ -1448,6 +1589,8 @@ function bindInput(canvas: HTMLCanvasElement) {
   canvas.addEventListener('pointerdown', (e) => {
     const hit = renderer!.pick(e.clientX, e.clientY);
     down = { x: e.clientX, y: e.clientY, button: e.button, world: hit?.world ?? null, moved: false, px: hit?.px ?? 0, py: hit?.py ?? 0 };
+    // shift + drag on the map: a box to select our formations in it
+    box = e.button === 0 && e.shiftKey && store.ui.screen === 'game' && !store.ui.build && !store.ui.roads.build ? { x: e.clientX, y: e.clientY, el: null } : null;
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointerenter', () => (mouse.inside = true));
@@ -1463,6 +1606,12 @@ function bindInput(canvas: HTMLCanvasElement) {
   canvas.addEventListener('pointermove', (e) => {
     mouse = { x: e.clientX, y: e.clientY, inside: true, t: performance.now() };
     if (down && Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) > 5) down.moved = true;
+    if (box && down?.moved) {
+      if (!box.el) { box.el = document.createElement('div'); box.el.className = 'select-box'; document.body.appendChild(box.el); }
+      const x0 = Math.min(box.x, e.clientX), y0 = Math.min(box.y, e.clientY);
+      Object.assign(box.el.style, { left: `${x0}px`, top: `${y0}px`, width: `${Math.abs(e.clientX - box.x)}px`, height: `${Math.abs(e.clientY - box.y)}px` });
+      return;
+    }
     if (down && down.moved && down.button === 0 && down.world && store.ui.roads.build && store.ui.roads.mode === 'draw') {
       // drawing a road: the drag lays a straight stretch instead of moving the map
       const hit = renderer!.pick(e.clientX, e.clientY);
@@ -1491,7 +1640,14 @@ function bindInput(canvas: HTMLCanvasElement) {
     if (store.ui.build) buildHover(hit, e.clientX, e.clientY);
     if (hit && store.ui.roads.build && store.ui.roads.mode === 'draw') drawCursor(hit.px, hit.py);
     const id = hit?.prov ?? 0;
-    if (!id && hit && store.ui.selectedUnits.length && !store.ui.roads.build) seaHover(hit.px, hit.py, e.clientX, e.clientY);
+    const commanding = store.ui.screen === 'game' && !store.ui.build && !store.ui.roads.build && myCommandable().length > 0;
+    if (commanding) {
+      // troops selected: say what a right-click here would do (cursor, card, planned route)
+      hoverCommand(e, hit);
+      if (id !== store.ui.hoverProv) { renderer!.setHover(id); store.ui.hoverProv = id; }
+      return;
+    }
+    canvas.style.cursor = '';
     if (id !== store.ui.hoverProv) {
       renderer!.setHover(id);
       store.ui.hoverProv = id;
@@ -1505,6 +1661,18 @@ function bindInput(canvas: HTMLCanvasElement) {
     const d = down;
     down = null;
     if (endStraight()) return;
+    if (box) {
+      const b = box;
+      box = null;
+      b.el?.remove();
+      if (d?.moved && units && store.v?.player) {
+        const ids = units.stacksInRect(b.x, b.y, e.clientX, e.clientY, store.v.player);
+        const keep = e.ctrlKey || e.metaKey ? store.ui.selectedUnits.filter((id) => store.v!.units.find((u) => u.id === id)?.owner === store.v!.player) : [];
+        const sel = [...new Set([...keep, ...ids])];
+        if (sel.length) { clearSelection(); clearPreview(); store.set({ selectedUnits: sel, armyFocus: { formation: store.v.units.find((u) => u.id === sel[0])?.f ?? 0, division: 0, brigade: -1, battalion: -1 } }); refreshReach(); syncUnits(); store.toast(`${sel.length} division${sel.length === 1 ? '' : 's'} selected.`); }
+        return;
+      }
+    }
     if (!d || d.moved) return;
     const hit = renderer!.pick(e.clientX, e.clientY);
     const id = hit?.prov ?? 0;
@@ -1538,11 +1706,8 @@ function bindInput(canvas: HTMLCanvasElement) {
         else setRoadBuild(null);
       } else if (store.ui.selectedFleet && hit) fleetOrders(store.ui.selectedFleet, e, sea ? 0 : id, hit.px, hit.py);
       else if (store.ui.selectedWing && hit) openMenu(airMenu(sea ? 0 : id, e, hit.px, hit.py));
-      else if (store.ui.selectedUnits.length && hit) {
-        if (town) orderTo(town, { city: true });
-        else if (sea) seaMoveTo(hit.px, hit.py);
-        else orderTo(id, { ev: e, at: [hit.px, hit.py] });
-      }
+      else if (myCommandable().length && hit) commandAt(e, hit, id, town, sea);
+      else if (store.ui.selectedUnits.length && hit) store.toast('Those troops are not ours to command — select our own formations.', 'bad');
     }
   });
   canvas.addEventListener(
@@ -1591,7 +1756,8 @@ function bindInput(canvas: HTMLCanvasElement) {
       else if (store.ui.panel) {
         if (store.ui.panel === 'roads') toggleRoads(false);
         else store.set({ panel: null });
-      } else selectProvince(0);
+      } else if (store.ui.selectedUnits.length) deselectUnits();
+      else selectProvince(0);
     }
     if (e.key === 'Enter') {
       if (store.ui.roads.build && store.ui.roads.quote && !store.ui.roads.quote.error) buildRoad();
@@ -1617,11 +1783,16 @@ function bindInput(canvas: HTMLCanvasElement) {
     if (panelKeys[k] && !store.ui.build) { e.preventDefault(); store.set({ panel: store.ui.panel === panelKeys[k] ? null : panelKeys[k], profile: false }); }
     else if (dockKeys[k] && !store.ui.build) store.set({ dock: store.ui.dock === dockKeys[k] ? null : dockKeys[k] });
     else if (k === 'b') enterBuildMode();
+    else if (k === 'z' && myCommandable().length) stopSelected();
     else if (k === 'o') toggleRoads();
     else if (k === 'h' && store.v?.player) focusProvince(capitalOf(store.v.player), 24);
     else if (k === 'Tab') { e.preventDefault(); store.set({ profile: !store.ui.profile }); }
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+  window.addEventListener('keyup', (e) => {
+    keys.delete(e.key.toLowerCase());
+    // shift released: the cursor goes back from "waypoint" to the plain order
+    if (e.key === 'Shift' && intent) { intent = null; if (lastPointer) hoverCommand(lastPointer.e, lastPointer.hit); }
+  });
   window.addEventListener('blur', () => keys.clear());
   renderer!.onFrame((dt) => {
     const rig = renderer!.rig;
@@ -1647,6 +1818,244 @@ function bindInput(canvas: HTMLCanvasElement) {
       rig.clampGoal();
       renderer!.invalidate();
     }
+  });
+}
+
+// ---- commanding the selected troops from the map -----------------------------------------------------------------
+
+/** Our own selected divisions that can take orders (at sea too: a convoy can be redirected). */
+function myCommandable(): UnitView[] {
+  const v = store.v;
+  if (!v) return [];
+  return selectedUnitObjs().filter((u) => u.owner === v.player);
+}
+
+let lastPointer: { e: PointerEvent; hit: ReturnType<MapRenderer['pick']> } | null = null;
+let previewSeq = 0;
+
+/**
+ * Work out what a right-click would do at the cursor, from what is selected and what is under it: an army (ours: the
+ * formation menu; the enemy's: attack it), a town (enter it, or assault it), the sea (embark), or the land (march,
+ * attack, land from the ships…). The cursor changes to say so, the card gives the route, the days and anything to know,
+ * and the planned route is drawn. The engine is asked only when the place under the cursor changes.
+ */
+function hoverCommand(e: PointerEvent, hit: ReturnType<MapRenderer['pick']>) {
+  lastPointer = { e, hit };
+  const v = store.v!;
+  const canvas = renderer!.canvas;
+  const sel = myCommandable();
+  if (!hit) { setIntent(null, e); return; }
+  const id = hit.prov;
+  const army = units?.pickModel(e.clientX, e.clientY, canvas) ?? null;
+  const town = army ? 0 : towns?.pick(e.clientX, e.clientY, canvas) ?? 0;
+  const sea = id === 0 && hit.py > 0 && hit.py < (store.map?.height ?? 0);
+  const ids = sel.map((u) => u.id);
+  if (army && army.owner === v.player && !army.units.some((u) => ids.includes(u))) {
+    setIntent({ key: `F${army.formation}`, kind: 'formation', target: army.prov, city: false, px: hit.px, py: hit.py, formation: army.formation }, e,
+      `<b>${COMMAND_LABEL.formation}</b><div>${v.formations?.find((f) => f.id === army.formation)?.name ?? 'Our troops'}</div><div class="hint">Right-click: follow, support, merge, exchange divisions…</div>`);
+    return;
+  }
+  if (army && army.owner !== v.player && !atWar(v.player!, army.owner)) {
+    setIntent({ key: `N${army.prov}`, kind: 'invalid', target: army.prov, city: false, px: hit.px, py: hit.py, reason: `We are not at war with ${v.nations[army.owner]?.name ?? army.owner}` }, e,
+      `<b>${COMMAND_LABEL.invalid}</b><div class="note bad">We are not at war with ${v.nations[army.owner]?.name ?? army.owner}</div>`);
+    return;
+  }
+  if (sea) {
+    const key = `S${Math.round(hit.px / 8)},${Math.round(hit.py / 8)}`;
+    if (intent?.key !== key) { setIntent({ key, kind: 'embark', target: 0, city: false, px: hit.px, py: hit.py }, e); seaHover(hit.px, hit.py, e.clientX, e.clientY); }
+    else if (store.ui.hoverPreview) store.set({ hoverPreview: { ...store.ui.hoverPreview, x: e.clientX, y: e.clientY } });
+    return;
+  }
+  const target = army ? army.prov : town || id;
+  if (!target) { setIntent(null, e); return; }
+  const city = !!town;
+  const wp = e.shiftKey && sel.some((u) => u.order && (u.order.status === 'Active' || u.order.status === 'Blocked'));
+  // within a province the clicked spot matters only to the last leg: re-ask the engine per province (and per town)
+  const key = `${wp ? 'W' : 'P'}${target}|${city ? 1 : 0}|${ids.join(',')}`;
+  if (intent?.key === key) {
+    const moved = Math.hypot(intent.px - hit.px, intent.py - hit.py);
+    intent.px = hit.px;
+    intent.py = hit.py;
+    if (store.ui.hoverPreview) store.set({ hoverPreview: { ...store.ui.hoverPreview, x: e.clientX, y: e.clientY } });
+    // the last leg follows the cursor across the province
+    if (moved > 0.8 && lastPreview) drawPreview(lastPreview.pv, lastPreview.sel);
+    return;
+  }
+  intent = { key, kind: 'move', target, city, px: hit.px, py: hit.py };
+  const seq = ++previewSeq;
+  tryCall<RoutePreview>('routePreview', { units: ids, target, city }).then(async (r) => {
+    if (seq !== previewSeq || !r.ok || !r.data) return;
+    const pv = r.data;
+    let kind: CommandKind = pv.kind === 'invalid' || pv.kind === 'none' ? 'invalid' : pv.kind === 'move' ? ((pv.days ?? 0) > 7 ? 'moveFar' : 'move') : pv.kind;
+    if (wp && kind !== 'invalid') kind = 'waypoint';
+    intent = { key, kind, target, city, px: intent?.px ?? hit.px, py: intent?.py ?? hit.py, reason: pv.reason };
+    let odds = '';
+    if (pv.kind === 'attack' && sel.length && !sel.some((u) => u.transit) && (pv.path?.length ?? 0) === 1) {
+      const cp = await call<{ atk: number; def: number; ratio: number; notes: string[] } | null>('preview', { units: ids, target });
+      if (seq !== previewSeq) return;
+      if (cp) {
+        const word = cp.ratio > 1.5 ? 'Overwhelming' : cp.ratio > 1.15 ? 'Favourable' : cp.ratio > 0.9 ? 'Even' : cp.ratio > 0.6 ? 'Unfavourable' : 'Hopeless';
+        odds = `<div class="odds ${cp.ratio > 1.15 ? 'good' : cp.ratio > 0.9 ? 'even' : 'bad'}">${word} odds (${cp.ratio.toFixed(2)}×)</div>${cp.notes.slice(0, 4).map((n) => `<div class="note">${n}</div>`).join('')}`;
+      }
+    }
+    setIntent(intent, lastPointer?.e ?? e, previewCard(kind, pv, odds, sel.length > 1 && new Set(sel.map((u) => u.f)).size > 1));
+    drawPreview(pv, sel);
+  });
+}
+
+function setIntent(i: typeof intent, e: PointerEvent, html?: string) {
+  intent = i;
+  const canvas = renderer!.canvas;
+  canvas.style.cursor = i ? cursorFor(i.kind) : '';
+  if (!i) { clearPreview(); return; }
+  if (html) store.set({ hoverPreview: { x: e.clientX, y: e.clientY, html } });
+}
+
+const MODE_TEXT: Record<string, string> = { r: 'by rail', d: 'by road', o: 'across country', f: 'by ferry' };
+
+/** The hover card for an order before it is given. */
+function previewCard(kind: CommandKind, pv: RoutePreview, odds: string, group: boolean) {
+  const name = pv.prov ? provName(pv.prov) : '';
+  if (kind === 'invalid') return `<b>${name}</b><div class="note bad">${pv.reason ?? 'That cannot be done'}</div>`;
+  const lines: string[] = [];
+  const days = Math.max(1, Math.ceil(pv.days ?? 0));
+  if (pv.kind === 'embark') lines.push(`By sea from ${provName(pv.port ?? 0)}: about ${days} days`);
+  else if (pv.kind === 'amphibious') lines.push(`An amphibious assault${pv.defended ? ' on a defended coast' : ''}${pv.days ? ` — about ${days} days` : ''}`);
+  else if (pv.kind === 'disembark') lines.push('Land the troops here');
+  else if ((pv.path?.length ?? 0) > 0) lines.push(`${days} day${days === 1 ? '' : 's'}${pv.mode && MODE_TEXT[pv.mode] ? ` · first ${MODE_TEXT[pv.mode]}` : ''} · ${pv.path!.length} province${pv.path!.length === 1 ? '' : 's'}`);
+  else lines.push('Within the province: straight across country');
+  if ((pv.battles ?? 0) > (pv.kind === 'attack' || pv.kind === 'attackCity' ? 1 : 0)) lines.push(`<span class="note bad">Fights through ${pv.battles} defended province${pv.battles === 1 ? '' : 's'} on the way</span>`);
+  else if ((pv.hostile ?? 0) > 0) lines.push(`Takes ${pv.hostile} undefended enemy province${pv.hostile === 1 ? '' : 's'} on the way`);
+  if (pv.zoc) lines.push('<span class="note">Passes through the enemy\'s zone of control: slow going</span>');
+  if (pv.terrain) lines.push(`Terrain: ${pv.terrain}`);
+  if (pv.supply != null && pv.kind !== 'attack' && pv.kind !== 'attackCity') lines.push(`Supply there: ${Math.round(pv.supply * 100)}%${pv.supply < 0.3 ? ' — <span class="note bad">out of supply</span>' : ''}`);
+  if (pv.access === 'friendly') lines.push('Allied territory');
+  const hint = kind === 'waypoint' ? 'Shift+right-click to add this as the next waypoint' : `Right-click to order${group ? ` (${GROUP_TEXT[store.ui.groupMode]})` : ''} · shift+right-click: add a waypoint`;
+  return `<b>${COMMAND_LABEL[kind]}${name ? ` — ${name}` : ''}</b>${lines.map((l) => `<div>${l}</div>`).join('')}${odds}<div class="hint">${hint}</div>`;
+}
+
+const GROUP_TEXT: Record<string, string> = { group: 'as a group', spread: 'spread across neighbouring provinces', concentrate: 'concentrated on one spot' };
+
+let lastPreview: { pv: RoutePreview; sel: UnitView[] } | null = null;
+
+/** Draw the route an order would take (dashed, from the lead division along the roads, then to the spot). */
+function drawPreview(pv: RoutePreview, sel: UnitView[]) {
+  clearPreview(false);
+  lastPreview = { pv, sel };
+  if (!renderer || !pv.path || !sel.length || pv.kind === 'invalid') return;
+  const lead = sel.find((u) => !u.transit);
+  if (!lead) return;
+  const lines: LineSpec[] = [];
+  if (!pv.path.length) {
+    // within the province: straight across country from where the division stands
+    if (!intent || intent.city) return;
+    const [sx, sy] = lead.sx >= 0 ? [lead.sx, lead.sy] : seat(lead.prov);
+    lines.push({ pts: [sx, sy, intent.px, intent.py], width: 5, kind: K.order, color: [1, 0.9, 0.35, 1] });
+    previewNet = networkLayer(lines, netMat, 7);
+    renderer.scene.add(previewNet);
+    renderer.invalidate();
+    return;
+  }
+  const col: [number, number, number, number] = pv.kind === 'attack' || pv.kind === 'attackCity' ? [1, 0.4, 0.25, 1] : [1, 0.9, 0.35, 1];
+  let cur = lead.prov;
+  for (const nx of pv.path) {
+    lines.push({ pts: route(cur, nx).pts, width: 8, kind: K.order, color: col });
+    cur = nx;
+  }
+  if (intent && !intent.city && intent.target === cur) {
+    const [sx, sy] = seat(cur);
+    if (Math.hypot(intent.px - sx, intent.py - sy) > 1) lines.push({ pts: [sx, sy, intent.px, intent.py], width: 5, kind: K.order, color: col });
+  }
+  previewNet = networkLayer(lines, netMat, 7);
+  renderer.scene.add(previewNet);
+  renderer.invalidate();
+}
+
+/** Take the hover preview away (route, card and cursor). */
+function clearPreview(all = true) {
+  if (previewNet && renderer) {
+    renderer.scene.remove(previewNet);
+    (previewNet.children[0] as THREE.Mesh | undefined)?.geometry.dispose();
+    previewNet = null;
+    renderer.invalidate();
+  }
+  if (all) {
+    intent = null;
+    lastPreview = null;
+    previewSeq++;
+    if (renderer) renderer.canvas.style.cursor = '';
+    if (store.ui.hoverPreview) store.set({ hoverPreview: null });
+  }
+}
+
+/** The right-click itself: carry out what the cursor said. */
+function commandAt(e: MouseEvent, hit: NonNullable<ReturnType<MapRenderer['pick']>>, id: number, town: number, sea: boolean) {
+  const v = store.v!;
+  const canvas = renderer!.canvas;
+  const sel = myCommandable();
+  const army = units?.pickModel(e.clientX, e.clientY, canvas) ?? null;
+  const ids = sel.map((u) => u.id);
+  if (army && army.owner === v.player && !army.units.some((u) => ids.includes(u))) { formationMenu(e, army.prov, army.formation, army.units); return; }
+  if (army && army.owner !== v.player) {
+    if (!atWar(v.player!, army.owner)) { store.toast(`Cannot attack: we are not at war with ${v.nations[army.owner]?.name ?? army.owner}.`, 'bad'); return; }
+    orderTo(army.prov);
+    return;
+  }
+  if (sea) { seaMoveTo(hit.px, hit.py); return; }
+  const target = town || id;
+  if (!target) return;
+  const key = intent?.key ?? '';
+  if (intent && intent.kind === 'invalid' && key.includes(`${target}|${town ? 1 : 0}|`)) { store.toast(intent.reason ?? 'That cannot be done.', 'bad'); return; }
+  if (e.shiftKey) { addWaypoint(target, town ? null : [hit.px, hit.py], !!town); return; }
+  const embarked = sel.some((u) => u.transit);
+  if (embarked) { orderTo(target); return; }
+  if (town) {
+    const hostile = atWar(v.player!, v.prov[town]?.[1] ?? '');
+    orderTo(town, hostile ? {} : { city: true });
+    return;
+  }
+  const forces = new Set(sel.map((u) => (u.f > 0 ? u.f : -u.id)));
+  if (forces.size > 1) orderGroup(target, [hit.px, hit.py]);
+  else orderTo(target, { at: [hit.px, hit.py] });
+}
+
+/** Numbered markers at the selection's waypoints (right-click one to take it out). */
+function placeWaypoints() {
+  const v = store.v;
+  if (!v || !renderer || !overlayEl) return;
+  const sel = store.ui.screen === 'game' ? myCommandable() : [];
+  const seen = new Set<number>();
+  const pts: { x: number; y: number; n: number; idx: number; city: boolean }[] = [];
+  for (const u of sel) {
+    const o = u.order;
+    if (!o || seen.has(o.id) || !(o.status === 'Active' || o.status === 'Blocked') || o.route.length < 1) continue;
+    seen.add(o.id);
+    o.route.forEach(([prov, x, y, city], i) => {
+      const [sx, sy] = x >= 0 ? [x, y] : seat(prov);
+      pts.push({ x: sx, y: sy, n: i + 1, idx: i, city });
+    });
+  }
+  while (waypointEls.length < pts.length) {
+    const el = document.createElement('div');
+    el.className = 'waypoint';
+    el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    el.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); removeWaypoint(Number(el.dataset.idx)); });
+    overlayEl.appendChild(el);
+    waypointEls.push(el);
+  }
+  const camX = renderer.rig.target.x;
+  waypointEls.forEach((el, i) => {
+    const p = pts[i];
+    if (!p) { el.style.display = 'none'; return; }
+    let [wx, wz] = pxToWorld(p.x, p.y);
+    wx = nearestCopy(wx, camX);
+    const pr = renderer!.project(new THREE.Vector3(wx, 0.02, wz));
+    el.style.display = pr.visible ? '' : 'none';
+    el.style.transform = `translate(${Math.round(pr.x)}px, ${Math.round(pr.y)}px) translate(-50%, -100%)`;
+    const txt = String(p.n);
+    if (el.textContent !== txt) el.textContent = txt;
+    el.dataset.idx = String(p.idx);
+    el.dataset.tip = `Waypoint ${p.n}${p.city ? ' (into the town)' : ''}\nRight-click to take it out`;
   });
 }
 
@@ -1690,7 +2099,28 @@ async function updateHoverPreview(x: number, y: number) {
   }
   if (r.build) return;
   const rr = reach;
-  if (!rr) return;
+  if (!rr) {
+    // nothing selected: what the place is
+    const cat = store.cat;
+    const row = v.prov[id];
+    if (!row || !cat) return;
+    const [owner, controller, popK, dev, ind, fort, , port, airf] = row;
+    const own = v.nations[owner], ctl = v.nations[controller];
+    const known = (n: number, label: string) => (n < 0 ? `${label} ?` : n > 0 ? `${label} ${n}` : '');
+    const infra = [known(ind, 'industry'), known(fort, 'forts'), known(port, 'harbour'), known(airf, 'airfield')].filter(Boolean).join(' · ');
+    const ours = v.units.filter((u) => u.prov === id && u.owner === v.player).length;
+    const theirs = v.units.filter((u) => u.prov === id && u.owner !== v.player).length;
+    const terr = TERRAIN_NAME[cat.provinces[id]?.terrain ?? 'P'] ?? '';
+    const lv = v.intel && v.intel.length === v.prov.length ? v.intel.charCodeAt(id) - 48 : 3;
+    const intelTxt = lv >= 3 ? '' : lv === 2 ? 'Intelligence: estimated' : lv === 1 ? 'Intelligence: outdated' : 'Intelligence: unknown';
+    store.set({
+      hoverPreview: {
+        x, y,
+        html: `<b>${provName(id)}</b><div>${own?.name ?? owner}${controller !== owner ? ` — occupied by ${ctl?.name ?? controller}` : ''}</div><div>${terr} · ${Number(popK).toLocaleString('en')}k people · development ${dev}</div>${infra ? `<div>${infra}</div>` : ''}${ours || theirs ? `<div>${ours ? `${ours} of our divisions` : ''}${ours && theirs ? ' · ' : ''}${theirs ? `${theirs} foreign division${theirs === 1 ? '' : 's'} seen` : ''}</div>` : ''}${intelTxt ? `<div class="note">${intelTxt}</div>` : ''}`,
+      },
+    });
+    return;
+  }
   if (!rr.attack.includes(id)) {
     const m = rr.move.find((mv) => mv[0] === id);
     if (!m) return;

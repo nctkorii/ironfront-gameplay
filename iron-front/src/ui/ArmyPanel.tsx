@@ -4,7 +4,7 @@
 // divisions, a division its brigades and regiments, a brigade its battalions, a battalion its companies; an army its
 // corps. Clicking a general selects everything under his command.
 import { store, useStore, provName, unitDef, leader as leaderOf } from '../app/store';
-import { act, applyUpdate, focusProvince, openBattle, selectUnits, selectedUnitObjs, setStance, syncAll } from '../app/controller';
+import { act, applyUpdate, deselectUnits, focusProvince, leaveTown, openBattle, removeWaypoint, selectUnits, selectedUnitObjs, setStance, stopSelected } from '../app/controller';
 import { call, tryCall } from '../engine';
 import type { DivisionCard, FormationDetail, LeaderMini, Update } from '../types';
 import { flagURL } from './flags';
@@ -15,10 +15,23 @@ import { natoSvg } from './nato';
 import { portraitUrl } from './portrait';
 import { armImage } from './unitImage';
 
-const STANCES: { id: 'March' | 'Entrench' | 'Encamp'; icon: string; label: string; tip: string }[] = [
-  { id: 'March', icon: 'march', label: 'March', tip: 'Marching order: formed up in columns, ready to move off at once.\nColumns caught on the road defend at −20%; forced marches wear cohesion down.' },
-  { id: 'Entrench', icon: 'trench', label: 'Trench', tip: 'Dig in: a trench level every six days (+15% defence each, +10% while dug in).\nCohesion recovers slowly. Leaving the trenches takes a day.' },
+type Posture = 'Idle' | 'March' | 'ForcedMarch' | 'Entrench' | 'Encamp' | 'Recon' | 'Reserve' | 'Redeploy';
+
+const STANCES: { id: Posture; icon: string; label: string; tip: string }[] = [
+  { id: 'Idle', icon: 'flag', label: 'Normal', tip: 'Normal posture: standard movement and combat.\nTroops left in place scrape out foxholes slowly.' },
+  { id: 'March', icon: 'march', label: 'March', tip: 'Marching order: formed up in columns, ready to move off at once.\nColumns caught on the road defend at −20%.' },
+  { id: 'ForcedMarch', icon: 'forced', label: 'Forced march', tip: 'Forced march: +30% speed on roads and across country.\nCohesion −1.5 a day on the move; attack −10%, defence −15%. Back to normal on arrival.' },
+  { id: 'Entrench', icon: 'trench', label: 'Entrench', tip: 'Dig in: a trench level every six days (+15% defence each, +10% while dug in).\nNo movement. Leaving the trenches takes a day.' },
   { id: 'Encamp', icon: 'rest', label: 'Encamp', tip: 'Make camp: rest and refit — cohesion and strength recover fastest, replacements arrive twice as quickly.\nSurprised in camp the troops defend at −10%; breaking camp takes a day.' },
+  { id: 'Recon', icon: 'recon', label: 'Reconnaissance', tip: 'Reconnaissance: patrols watch two provinces out, in war and peace.\nAttack −20%, defence −10%.' },
+  { id: 'Reserve', icon: 'reserve', label: 'Reserve', tip: 'Reserve: halt and stand ready. The force moves up by itself to any battle our side fights within four days\' march,\nand lends the defence of neighbouring provinces more support.' },
+  { id: 'Redeploy', icon: 'train', label: 'Strategic redeployment', tip: 'Strategic redeployment: by rail and road through friendly territory at top speed (rail ×1.5, roads ×1.6, entraining twice as fast).\nNot from the front line or when cut off. On arrival the troops need a day and a half to sort themselves out, cohesion at most 45%.\nAttack −30%, defence −25% while under way.' },
+];
+
+const GROUP_MODES: { id: 'group' | 'spread' | 'concentrate'; label: string; tip: string }[] = [
+  { id: 'group', label: 'Group', tip: 'Group move: all to the same place, each formation to its own spot around it' },
+  { id: 'spread', label: 'Spacing', tip: 'Maintain spacing: each formation to its own province — the one clicked and its neighbours' },
+  { id: 'concentrate', label: 'Concentrate', tip: 'Concentrate: every formation to the very same spot' },
 ];
 
 function Portrait({ l, tag, size, lead, onClick, tip }: { l: LeaderMini | null; tag: string; size: number; lead?: boolean; onClick?: () => void; tip?: string }) {
@@ -72,7 +85,7 @@ export function ArmyPanel() {
   };
   return (
     <div class="card-panel army-panel">
-      <button class="cp-close" onClick={() => { store.set({ selectedUnits: [], armyFocus: { formation: 0, division: 0, brigade: -1, battalion: -1 } }); syncAll(); }} aria-label="Close">
+      <button class="cp-close" onClick={() => deselectUnits()} aria-label="Close">
         <Icon name="close" size={15} />
       </button>
       <div class="ap-head" style={{ '--nation': owner?.color ?? '#777' } as any}>
@@ -92,6 +105,7 @@ export function ArmyPanel() {
           <span data-tip={`Supply ${Math.round(sup * 100)}% (the worst-supplied division)\nWell-supplied troops fight, march and recover at full strength.\nBelow 30% they are out of supply: attrition, no replacements.`}><Icon name="goods" size={14} /><Bar value={sup * 100} /></span>
         </div>
       </div>
+      <OrderLine />
       {battle && (
         <button class="pc-battle" onClick={() => openBattle(battle)}>
           <Icon name="battle" size={16} /> Battle of {provName(battle.prov)} — day {battle.days}, odds {battle.ratio.toFixed(2)}×
@@ -116,11 +130,19 @@ export function ArmyPanel() {
           </div>
           <div class="ap-orders">
             {STANCES.map((st) => (
-              <button class={`round ${stances.size === 1 && stances.has(st.id) ? 'on' : ''}`} onClick={() => setStance(st.id)} data-tip={st.tip}>
-                <Icon name={st.icon} size={18} />
+              <button class={`round small ${stances.size === 1 && stances.has(st.id) ? 'on' : ''}`} onClick={() => setStance(st.id)} data-tip={`${st.label}\n${st.tip}`}>
+                <Icon name={st.icon} size={15} />
               </button>
             ))}
             <span class="ap-sep" />
+            <button class="round small" disabled={!sel.some((u) => u.next > 0 || u.gp > 0 || (u.order && (u.order.status === 'Active' || u.order.status === 'Blocked')))} onClick={() => stopSelected()} data-tip="Stop (Z): halt at once — the march ends where they stand">
+              <Icon name="stop" size={15} />
+            </button>
+            {sel.some((u) => u.city) && (
+              <button class="round small" onClick={() => leaveTown()} data-tip="Leave the town: the garrison marches out and deploys in the province">
+                <Icon name="undo" size={15} />
+              </button>
+            )}
             <button class="round" disabled={!sel.length} onClick={() => detach()} data-tip="Move the selected divisions out of this force\n(they form a new corps of their own where they stand)">
               <Icon name="undo" size={17} />
             </button>
@@ -132,6 +154,11 @@ export function ArmyPanel() {
             </button>
           </div>
           <div class="ap-bonus muted small">{f?.bonus ? `Command bonus +${f.bonus}%` : 'No commander: no command bonus'}</div>
+          {new Set(sel.map((u) => (u.f > 0 ? u.f : -u.id))).size > 1 && (
+            <div class="ap-group" data-tip="How the selected formations move together (they stay separate formations)">
+              {GROUP_MODES.map((m) => <button class={`chip ${s.ui.groupMode === m.id ? 'on' : ''}`} onClick={() => store.set({ groupMode: m.id })} data-tip={m.tip}>{m.label}</button>)}
+            </div>
+          )}
         </div>
         <div class="ap-cards">
           <div class="ap-crumbs">
@@ -196,7 +223,42 @@ export function ArmyPanel() {
           )}
         </div>
       </div>
-      <div class="ac-hint">Right-click: march or attack · right-click our own troops: merge or transfer · right-click a town: garrison it · right-click the sea: embark</div>
+      <div class="ac-hint">Right-click: march, attack, enter a town or embark · shift+right-click: add a waypoint · right-click our own troops: formation orders · ctrl-click or shift-drag: select several · Z: stop</div>
+    </div>
+  );
+}
+
+const STATE_LABEL: Record<string, string> = {
+  Idle: 'Standing ready', Moving: 'On the move', Embarking: 'Embarking', Embarked: 'At sea', Disembarking: 'Landing', Garrisoned: 'In garrison',
+  Entrenched: 'Dug in', Encamped: 'In camp', InCombat: 'In battle', Retreating: 'Falling back', Reorganizing: 'Getting under way',
+};
+
+/** The selection's standing order: what it is, where it stands, and the waypoints still to come (× takes one out). */
+function OrderLine() {
+  const s = useStore();
+  const sel = selectedUnitObjs().filter((u) => u.owner === s.v?.player);
+  if (!sel.length) return null;
+  const lead = sel.find((u) => u.order) ?? sel[0];
+  const o = lead.order;
+  const live = o && (o.status === 'Active' || o.status === 'Blocked' || o.status === 'Queued');
+  const state = STATE_LABEL[lead.state ?? 'Idle'] ?? '';
+  return (
+    <div class={`ap-order ${o?.status === 'Blocked' ? 'blocked' : o?.status === 'Failed' ? 'failed' : ''}`}>
+      <span class="ao-state">{state}</span>
+      {o && live && <span class="ao-desc">{o.desc ?? o.type}</span>}
+      {o?.status === 'Blocked' && <span class="ao-why">halted — {o.reason}</span>}
+      {o?.status === 'Failed' && <span class="ao-why">order abandoned — {o.reason}</span>}
+      {o && live && o.route.length > 0 && (
+        <span class="ao-route">
+          {o.route.map(([prov, , , city], i) => (
+            <span class="ao-wp" data-tip={`Waypoint ${i + 1}: ${city ? 'the town of ' : ''}${provName(prov)}\nClick × to take it out`}>
+              {i + 1}. {provName(prov)}
+              <button onClick={() => removeWaypoint(i)} aria-label="Remove waypoint">×</button>
+            </span>
+          ))}
+        </span>
+      )}
+      {o && live && <button class="ao-clear" onClick={() => stopSelected()} data-tip="Clear the route and stop">Clear route</button>}
     </div>
   );
 }
@@ -297,7 +359,7 @@ function ForeignForce() {
   const cmd = f?.cmd ? v.leaders?.[f.cmd] : null;
   return (
     <div class="card-panel army-panel foreign">
-      <button class="cp-close" onClick={() => store.set({ selectedUnits: [] })} aria-label="Close"><Icon name="close" size={15} /></button>
+      <button class="cp-close" onClick={() => deselectUnits()} aria-label="Close"><Icon name="close" size={15} /></button>
       <div class="ap-head" style={{ '--nation': owner?.color ?? '#777' } as any}>
         <img class="pc-flag" src={flagURL(owner?.flag ?? '', 66, 44)} alt="" />
         <div class="pc-titles">

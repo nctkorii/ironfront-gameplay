@@ -130,7 +130,7 @@ export interface NationView {
   infamy?: number;
 }
 
-export type Stance = 'Idle' | 'March' | 'Entrench' | 'Encamp';
+export type Stance = 'Idle' | 'March' | 'Entrench' | 'Encamp' | 'ForcedMarch' | 'Recon' | 'Reserve' | 'Redeploy';
 
 export interface TransitView {
   from: number;
@@ -185,6 +185,41 @@ export interface UnitView {
   gx: number;
   gy: number;
   gp: number;
+  /** Our own divisions only: what the division is doing (one value) and its standing order. (For foreign troops
+   *  org, sup and exp are null: unknown; str is an estimate.) */
+  state?: ArmyState | null;
+  order?: OrderView | null;
+}
+
+export type ArmyState = 'Idle' | 'Moving' | 'Embarking' | 'Embarked' | 'Disembarking' | 'Garrisoned' | 'Entrenched' | 'Encamped' | 'InCombat' | 'Retreating' | 'Reorganizing';
+
+export interface OrderView {
+  id: number;
+  type: 'Move' | 'Attack' | 'Garrison' | 'Embark' | 'Follow' | 'Support' | 'Reinforce' | 'Redeploy';
+  status: 'Queued' | 'Active' | 'Paused' | 'Blocked' | 'Completed' | 'Cancelled' | 'Failed';
+  reason: string | null;
+  desc: string | null;
+  /** Waypoints still to reach: [province, x, y (map px, −1 = the town), into the town]. */
+  route: [number, number, number, boolean][];
+  target: number;
+}
+
+/** What a right-click would do with the selection at a place (engine routePreview). */
+export interface RoutePreview {
+  kind: 'none' | 'invalid' | 'move' | 'attack' | 'enter' | 'attackCity' | 'embark' | 'disembark' | 'amphibious';
+  prov?: number;
+  reason?: string;
+  path?: number[];
+  days?: number;
+  mode?: string;
+  terrain?: string;
+  supply?: number;
+  zoc?: boolean;
+  hostile?: number;
+  battles?: number;
+  access?: 'own' | 'friendly' | 'enemy' | 'none';
+  port?: number;
+  defended?: boolean;
 }
 
 export interface FleetView {
@@ -890,8 +925,12 @@ export interface SeaQuote {
 export interface ReachResult {
   from: number;
   budget: number;
-  move: [number, number, boolean, string][];
+  /** [province, days, within the month, how (r rail, d road, o open country, f ferry), within the week] */
+  move: [number, number, boolean, string, boolean][];
   attack: number[];
+  /** Provinces in the enemy's zone of control near us, and within reach for reinforcing a battle. */
+  zoc?: number[];
+  support?: number[];
 }
 
 export interface RouteQuote {

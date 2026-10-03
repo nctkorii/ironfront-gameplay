@@ -8,6 +8,8 @@ import { initGround, STEP, V_SCALE } from './ground';
 
 export const PROV_TEX_W = 2048;
 export const FLAG_STRIPES = 1, FLAG_MOVE = 2, FLAG_ATTACK = 4, FLAG_FOG = 8, FLAG_SUBJECT = 16, FLAG_OUTDATED = 32, FLAG_UNKNOWN = 64;
+/** Within a month's march of the selection (the week's reach is FLAG_MOVE). */
+export const FLAG_FAR = 128;
 
 /**
  * A tileable noise texture (four octaves in the four channels) baked once on the CPU: the shader samples it instead of
@@ -164,8 +166,19 @@ const COLOUR = /* glsl */ `
     float st = step(0.5, fract((wp.x + wp.y) * (1.3 + 3.0 * near)));
     col = mix(col, B.rgb, st * max(pol, 0.5));
   }
+  // where the selected troops can march: strong within the week, lighter within the month
   if ((flags & 2) != 0) col = mix(col, vec3(0.30, 0.85, 0.22), 0.32);
+  else if ((flags & 128) != 0) col = mix(col, vec3(0.42, 0.72, 0.30), 0.16);
   if ((flags & 4) != 0) col = mix(col, vec3(0.95, 0.12, 0.06), 0.42);
+  {
+    // overlays for the selection: the enemy's zone of control (red hatching), the reinforcement range (a blue wash)
+    int ov = int(provC(id).a * 255.0 + 0.5);
+    if ((ov & 1) != 0) {
+      float hz = step(0.72, fract((wp.x + wp.y) * (2.0 + 5.0 * near)));
+      col = mix(col, vec3(0.85, 0.14, 0.08), hz * 0.45 + 0.06);
+    }
+    if ((ov & 2) != 0) col = mix(col, vec3(0.35, 0.62, 0.95), 0.14);
+  }
   // a paper-like grain at the strategic zoom
   col *= mix(1.0, 0.92 + 0.14 * fbm(wp * 0.45), uFar);
   if ((flags & 16) != 0) {
@@ -487,6 +500,15 @@ export class Terrain {
   upload() {
     this.provA.needsUpdate = true;
     this.provB.needsUpdate = true;
+  }
+
+  /** The selection's overlays per province (A): 1 the enemy's zone of control, 2 within reinforcement range. */
+  setOverlay(zoc: Iterable<number>, support: Iterable<number>) {
+    const d = this.provCData;
+    for (let i = 3; i < d.length; i += 4) d[i] = 0;
+    for (const id of zoc) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 1;
+    for (const id of support) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 2;
+    this.provC.needsUpdate = true;
   }
 
   /** Flood (G) and drought (B) per province, 0–1, as they spread and recede (from the weather layer). */

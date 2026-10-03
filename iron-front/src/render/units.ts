@@ -104,6 +104,8 @@ export interface UnitLayerCallbacks {
   onStackContext: (prov: number, ev: MouseEvent, formation: number, owner: Tag) => void;
   onBattleClick: (battle: BattleView) => void;
   onClusterClick: (x: number, z: number) => void;
+  /** A counter standing for several formations (merged where they would overlap): choose among them. */
+  onStackChoose?: (stacks: { units: number[]; owner: Tag; prov: number; formation: number; name: string }[], ev: MouseEvent, x: number, z: number) => void;
 }
 
 /** How a figure moves while its division marches: on foot (a stride), on horseback (a gait), or not at all. */
@@ -205,6 +207,11 @@ function flagUrl(tag: Tag, spec: string) {
   return u;
 }
 
+const STATE_TEXT: Record<string, string> = {
+  Idle: 'Standing ready', Moving: 'On the move', Embarking: 'Embarking', Embarked: 'At sea', Disembarking: 'Landing', Garrisoned: 'In garrison',
+  Entrenched: 'Dug in', Encamped: 'In camp', InCombat: 'In battle', Retreating: 'Falling back', Reorganizing: 'Getting under way',
+};
+
 const STANCE_ICON: Record<string, string> = {
   March: '<svg viewBox="0 0 12 12"><path d="M2 3l4 3-4 3M6 3l4 3-4 3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
   Entrench: '<svg viewBox="0 0 12 12"><path d="M1 8h10M2 8c1-3 7-3 8 0" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 6l-1-4M8 6l1-4" stroke="currentColor" stroke-width="1"/></svg>',
@@ -212,6 +219,10 @@ const STANCE_ICON: Record<string, string> = {
   Rail: '<svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3 10l1.5-2M9 10l-1.5-2" stroke="currentColor" stroke-width="1.2"/></svg>',
   Sea: '<svg viewBox="0 0 12 12"><path d="M6 1v8M3 4h6M2 7c1 3 7 3 8 0" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
   Encamp: '<svg viewBox="0 0 12 12"><path d="M1 10L6 2l5 8zM6 2v8M4 10l2-3 2 3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
+  ForcedMarch: '<svg viewBox="0 0 12 12"><path d="M1 3l3 3-3 3M5 3l3 3-3 3M9 3l2 3-2 3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+  Recon: '<svg viewBox="0 0 12 12"><circle cx="3.5" cy="7.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8.5" cy="7.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4.5 5.2l.7-3h1.6l.7 3" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
+  Reserve: '<svg viewBox="0 0 12 12"><path d="M6 1l4.5 1.8v3C10.5 8.7 8.3 10.5 6 11 3.7 10.5 1.5 8.7 1.5 5.8v-3z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6 3.5v5M3.8 6h4.4" stroke="currentColor" stroke-width="1.1"/></svg>',
+  Redeploy: '<svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3 10l1.5-2M9 10l-1.5-2M4 5h4" stroke="currentColor" stroke-width="1.2"/></svg>',
 };
 
 export class UnitLayer {
@@ -315,7 +326,9 @@ export class UnitLayer {
           if (!s) return;
           if (s.merged.length) {
             const [x, z] = [s.wx, s.wz];
-            this.cb.onClusterClick(x, z);
+            const all = [s, ...s.merged.map((k) => this.stacks.get(k)).filter((x): x is Stack => !!x)];
+            if (this.cb.onStackChoose) this.cb.onStackChoose(all.map((x) => ({ units: x.units.map((u) => u.id), owner: x.owner, prov: x.prov, formation: x.formation, name: this.stackName(x) })), ev, x, z);
+            else this.cb.onClusterClick(x, z);
             return;
           }
           this.cb.onStackClick(s.units.map((u) => u.id), s.owner, s.prov, ev, s.formation);
@@ -346,7 +359,8 @@ export class UnitLayer {
       st.battle = l.find((u) => u.battle)?.battle ?? 0;
       st.entrenched = Math.max(...l.map((u) => (u.stance === 'Entrench' && !st!.moving ? Math.max(1, u.ent) : 0)));
       st.formation = l[0].f ?? 0;
-      st.stance = st.battle ? 'Battle' : st.transit ? 'Sea' : st.moving && st.mode === 'r' ? 'Rail' : l.some((u) => u.stance === 'Entrench') ? 'Entrench' : l.every((u) => u.stance === 'Encamp') ? 'Encamp' : st.moving ? 'March' : 'Idle';
+      const posture = l[0].stance;
+      st.stance = st.battle ? 'Battle' : st.transit ? 'Sea' : st.moving && st.mode === 'r' && posture !== 'Redeploy' ? 'Rail' : ['ForcedMarch', 'Recon', 'Reserve', 'Redeploy'].includes(posture) && l.every((u) => u.stance === posture) ? posture : l.some((u) => u.stance === 'Entrench') ? 'Entrench' : l.every((u) => u.stance === 'Encamp') ? 'Encamp' : st.moving ? 'March' : 'Idle';
       st.selected = l.some((u) => selected.has(u.id));
       const sl = slots.get(st.prov);
       st.slot = sl && !st.moving && !st.transit ? sl.indexOf(key) : 0;
@@ -549,6 +563,34 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
     }
   }
 
+  /** The formation's name as the counter shows it. */
+  private stackName(st: Stack) {
+    const v = this.view;
+    const f = st.formation && v ? v.formations?.find((x) => x.id === st.formation) : undefined;
+    return f?.name ?? (st.units.length === 1 ? st.units[0].name : `${st.units.length} divisions`);
+  }
+
+  /**
+   * The hover card for a counter. Our own: the formation, its commander, strength, cohesion, supply and orders. Foreign
+   * troops: only what our intelligence has — an estimate of their strength, and the commander if he is known.
+   */
+  private tipFor(st: Stack, v: View, f: { name: string; cmd: string | null } | undefined, cmdName: string | null) {
+    const n = v.nations[st.owner];
+    const name = f?.name ?? (st.units.length === 1 ? st.units[0].name : `${st.units.length} divisions`);
+    const avg = Math.round(st.units.reduce((a, u) => a + u.str, 0) / st.units.length);
+    if (st.owner !== v.player) {
+      const men = st.units.length * 12000 * avg / 100;
+      const lo = Math.round(men * 0.75 / 1000) * 1000, hi = Math.round(men * 1.3 / 1000) * 1000;
+      return `${name}\n${n?.name ?? st.owner}\nEstimated strength: ${lo.toLocaleString('en')}–${hi.toLocaleString('en')} men (${st.units.length} division${st.units.length === 1 ? '' : 's'})\nCommander: ${cmdName ?? 'unknown'}\nSeen now (our troops or scouts are in contact)`;
+    }
+    const org = Math.round(st.units.reduce((a, u) => a + (u.org ?? 100), 0) / st.units.length);
+    const sup = Math.round(Math.min(...st.units.map((u) => u.sup ?? 1)) * 100);
+    const lead = st.units[0];
+    const o = lead.order;
+    const order = o && (o.status === 'Active' || o.status === 'Blocked' || o.status === 'Queued') ? `${o.desc ?? o.type}${o.status === 'Blocked' ? ` — halted: ${o.reason}` : ''}` : o && o.status === 'Failed' ? `Order abandoned: ${o.reason}` : STATE_TEXT[lead.state ?? 'Idle'] ?? '';
+    return `${name}\nCommander: ${cmdName ?? 'none'}\n${st.units.length} division${st.units.length === 1 ? '' : 's'} · strength ${avg}% · cohesion ${org}% · supply ${sup}%\n${order}${st.units.some((u) => u.oos) ? '\nOut of supply!' : ''}\nClick to select · ctrl-click to add or remove · right-click with troops selected: orders`;
+  }
+
   private drawCounter(st: Stack, v: View) {
     const n = v.nations[st.owner];
     const me = v.player;
@@ -559,11 +601,12 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
     const corpsName = f ? shortCorps(f.name) : '';
     const title = st.units.length === 1 ? shortName(lead.name) : corpsName || `${st.units.length} divisions`;
     const ent = st.entrenched > 0 && st.stance === 'Entrench' ? `<span class="c-pips">${'▮'.repeat(st.entrenched)}</span>` : '';
+    const known = st.owner === me;
     const org = st.units.reduce((a, u) => a + (u.org ?? 100), 0) / st.units.length;
     const cmd = f?.cmd ? v.leaders?.[f.cmd] : null;
     const face = cmd ? `<img class="c-cmd" src="${portraitUrl(cmd.id, cmd.tag || st.owner, { year: v.date.y })}" alt="">` : '';
     const html = `<img class="c-flag" src="${flagUrl(st.owner, n?.flag ?? '')}" alt="">${face}<span class="c-nato">${natoSvg(st.transit ? 'sea' : st.dominant)}</span>`
-      + `<span class="c-body"><span class="c-name">${title}${st.units.length > 1 && corpsName ? ` <em>${st.units.length}</em>` : ''}</span><span class="c-bar"><i style="width:${Math.round(avg)}%;background:${avg > 66 ? '#9ccf6b' : avg > 33 ? '#e6c14a' : '#e0553b'}"></i></span><span class="c-org"><i style="width:${Math.round(org)}%"></i></span></span>`
+      + `<span class="c-body"><span class="c-name">${title}${st.units.length > 1 && corpsName ? ` <em>${st.units.length}</em>` : ''}</span><span class="c-bar"><i style="width:${Math.round(avg)}%;background:${avg > 66 ? '#9ccf6b' : avg > 33 ? '#e6c14a' : '#e0553b'}"></i></span>${known ? `<span class="c-org"><i style="width:${Math.round(org)}%"></i></span>` : ''}</span>`
       + (st.stance !== 'Idle' ? `<span class="c-stance s-${st.stance.toLowerCase()}">${STANCE_ICON[st.stance] ?? ''}${ent}</span>` : '')
       + (st.units.some((u) => u.oos) ? '<span class="c-oos" title="Out of supply">!</span>' : '');
     const cls = `counter ${rel}${st.selected ? ' selected' : ''}${st.stance === 'Battle' ? ' fighting' : ''}`;
@@ -572,6 +615,8 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
       st.html = html;
     }
     if (st.badge.className !== cls) st.badge.className = cls;
+    const tip = this.tipFor(st, v, f, cmd?.name ?? null);
+    if (st.badge.dataset.tip !== tip) st.badge.dataset.tip = tip;
     st.badge.style.setProperty('--nation', n?.color ?? '#888');
     const names = st.units.slice(0, 6).map((u) => `${u.name} (${Math.round(u.str)}% · org ${Math.round(u.org ?? 100)}%)`).join('\n');
     const sup = Math.min(...st.units.map((u) => u.sup ?? 1));
@@ -800,6 +845,18 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
       e.sprite.material.opacity = 1 - k;
     }
     void h;
+  }
+
+  /** Our formations whose counters lie in a screen rectangle (for the drag box). */
+  stacksInRect(x0: number, y0: number, x1: number, y1: number, owner: Tag): number[] {
+    const ax = Math.min(x0, x1), bx = Math.max(x0, x1), ay = Math.min(y0, y1), by = Math.max(y0, y1);
+    const out: number[] = [];
+    for (const st of this.stacks.values()) {
+      if (st.ghost || st.owner !== owner || st.transit || !st.shown) continue;
+      // the counter (drawn above its figure) or the figure itself
+      if (st.sx >= ax && st.sx <= bx && st.sy >= ay - 20 && st.sy <= by + 40) out.push(...st.units.map((u) => u.id));
+    }
+    return out;
   }
 
   /** The world position of a division as drawn now (for the camera and the orders). */
