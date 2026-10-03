@@ -80,6 +80,16 @@ namespace IronFront.Core.Sim
             {
                 if (u.Transit != null || (u.Owner != viewer && !sharing.Contains(u.Owner))) continue;
                 vis.Add(u.Prov);
+                // a force scouting ahead (reconnaissance posture) watches two provinces out, in war or peace
+                if (u.Stance == Stance.Recon)
+                {
+                    foreach (int nb in g.Provinces[u.Prov].Neighbors)
+                    {
+                        vis.Add(nb);
+                        foreach (int nb2 in g.Provinces[nb].Neighbors) vis.Add(nb2);
+                    }
+                    continue;
+                }
                 if (!war) continue;
                 foreach (int nb in g.Provinces[u.Prov].Neighbors) vis.Add(nb);
             }

@@ -66,6 +66,7 @@ namespace IronFront.Core.Sim
             else if (river) v *= g.Nations[u.Owner].HasTech("assault_engineers") ? 0.88 : 0.75;
             v *= Weather.Attack((Wx)target.Wx);
             v *= 1 + Formations.CommandBonus(g, u, true);
+            v *= StanceAttack(u.Stance);
             return v;
         }
 
@@ -85,9 +86,19 @@ namespace IronFront.Core.Sim
             if (u.Stance == Stance.March && u.Path.Count > 0) v *= 0.8;
             else if (u.Stance == Stance.Encamp) v *= 0.9;
             else if (u.Stance == Stance.Entrench) v *= 1.1;
+            else v *= StanceDefence(u.Stance);
             v *= 1 + Formations.CommandBonus(g, u, false);
             return v;
         }
+
+        /// <summary>What a posture costs or gives in attack: scouting and fast marches leave the troops ill-prepared to assault.</summary>
+        public static double StanceAttack(Stance s) => s == Stance.Recon ? 0.8 : s == Stance.ForcedMarch ? 0.9 : s == Stance.Redeploy ? 0.7 : 1;
+
+        /// <summary>... and in defence: strung out on a forced march, or caught aboard trains, troops defend badly.</summary>
+        public static double StanceDefence(Stance s) => s == Stance.ForcedMarch ? 0.85 : s == Stance.Recon ? 0.9 : s == Stance.Redeploy ? 0.75 : 1;
+
+        /// <summary>Postures in which a force is on the move (an order to march keeps them).</summary>
+        public static bool Moving(Stance s) => s == Stance.March || s == Stance.ForcedMarch || s == Stance.Redeploy || s == Stance.Recon;
 
         static double WidthSum(List<double> vals)
         {
@@ -119,7 +130,19 @@ namespace IronFront.Core.Sim
             double navA = Naval.Bombardment(g, target, atkTags), navD = Naval.Bombardment(g, target, defTags);
             atk *= (1 + 0.25 * air) * (1 + casA) * (1 + navA);
             def *= (1 - 0.25 * air) * (1 + casD) * (1 + navD * 0.5);
+            // forces standing in the provinces next door lend the defence their fire and their reserves
+            double support = 0;
+            if (defenders.Count > 0)
+            {
+                foreach (int nb in p.Neighbors)
+                    foreach (var su in Q.UnitsIn(g, nb))
+                        if (su.Battle == 0 && su.Path.Count == 0 && su.Transit == null && su.Stance != Stance.Encamp && defTags.Any(t => t == su.Owner || Q.WarAllies(g, t).Contains(su.Owner)))
+                            support += UnitDefense(g, su, g.Provinces[nb], 0) * (su.Stance == Stance.Reserve ? 0.3 : 0.15);
+                support = Math.Min(support, def * 0.4);
+                def += support;
+            }
             var pv = new CombatPreview { Atk = atk, Def = def, Ratio = def > 0 ? atk / def : 99, Terrain = UnitData.TerrainDef[p.Terrain], Fort = p.Fort };
+            if (support > 0.01 && def > 0) pv.Notes.Add($"Defenders supported from neighbouring provinces +{Math.Round(support / (def - support) * 100)}%");
             if (air > 0.1) pv.Notes.Add($"Air superiority +{Math.Round(air * 25)}%");
             if (air < -0.1) pv.Notes.Add($"Enemy air superiority −{Math.Round(-air * 25)}%");
             if (casA > 0.01) pv.Notes.Add($"Close air support +{Math.Round(casA * 100)}%");
@@ -228,6 +251,8 @@ namespace IronFront.Core.Sim
                             u.Days = 0;
                             u.Path.Clear();
                             u.EdgeKm = 0;
+                            u.InCity = false;
+                            u.RetreatDays = 2;
                             retreatedTo = r;
                         }
                     }
@@ -410,6 +435,7 @@ namespace IronFront.Core.Sim
                 u.Exp = Math.Min(1, u.Exp + 0.05);
                 if (!won) { u.Path.Clear(); u.EdgeKm = 0; u.Stance = Stance.Idle; u.Prep = 1; }
             }
+            if (!won) Orders.Halt(g, attackers.Where(u => u.Transit == null), OrderStatus.Failed, $"the attack on {p.Name} was {how}");
             // assaults from the sea: ashore, or back to the ships
             var landed = attackers.Where(u => u.Transit != null).ToList();
             if (landed.Count > 0)
@@ -433,6 +459,7 @@ namespace IronFront.Core.Sim
                         if (r < 0) { g.Units.Remove(u.Id); destroyed++; continue; }
                         u.Str = Math.Max(1, u.Str - (rout ? 14 : 6));
                         if (rout) u.Org = Math.Min(u.Org, 5);
+                        Orders.Halt(g, new[] { u }, OrderStatus.Failed, $"forced to fall back from {p.Name}");
                         u.Prov = r;
                         u.Entrench = 0;
                         u.Stance = Stance.Idle;
@@ -440,6 +467,10 @@ namespace IronFront.Core.Sim
                         u.Path.Clear();
                         u.EdgeKm = 0;
                         u.Battle = 0;
+                        u.InCity = false;
+                        u.SpotProv = 0;
+                        u.GoalProv = 0;
+                        u.RetreatDays = 2;
                         retreatedTo = r;
                     }
                 }
@@ -466,28 +497,54 @@ namespace IronFront.Core.Sim
         public static double PrepDays(Stance s) => s == Stance.Entrench || s == Stance.Encamp ? 1 : s == Stance.Idle ? 0.5 : 0;
 
         /// <summary>Order a group in one province to march to a target along the fastest route (the march itself happens day by day).</summary>
-        public static MoveResult MoveUnits(GameState g, List<Unit> units, int to, int join = 0, byte joinMode = 0, bool intoCity = false)
+        public static MoveResult MoveUnits(GameState g, List<Unit> units, int to, int join = 0, byte joinMode = 0, bool intoCity = false, bool through = false, bool keepOrder = false)
         {
             if (units.Count == 0) return new MoveResult { Reason = "No units" };
             int from = units[0].Prov;
             var group = units.Where(u => u.Prov == from && u.Transit == null).ToList();
             if (group.Count == 0) return new MoveResult();
+            var falling = group.FirstOrDefault(u => Orders.CanOrder(u) != null);
+            if (falling != null) return new MoveResult { Reason = $"{falling.Name}: {Orders.CanOrder(falling).ToLower()}" };
             string tag = group[0].Owner;
             var dest = g.Provinces[to];
             if (Q.AtWar(g, tag, dest.Controller) && Negotiation.Truce(g, tag, dest.Controller))
                 return new MoveResult { Reason = $"A ceasefire is in force with {Names.Nation(g, dest.Controller)}: our troops may not advance" };
             if (dest.Dmz > g.Now && dest.Owner == tag) return new MoveResult { Reason = $"{dest.Name} is a demilitarised zone: our troops may not enter it" };
+            if (intoCity)
+            {
+                string gerr = CanGarrison(g, group, to);
+                if (gerr != null) return new MoveResult { Reason = gerr };
+            }
+            bool redeploy = group.All(u => u.Stance == Stance.Redeploy);
+            if (redeploy)
+            {
+                if (Q.CanEnter(g, tag, dest) != 'm') return new MoveResult { Reason = "Strategic redeployment moves only through friendly territory" };
+                if (Roads.WarZone(g, tag, from)) return new MoveResult { Reason = "Cannot strategically redeploy from the front line" };
+                if (group.Any(u => u.Supply < 0.5)) return new MoveResult { Reason = "Cannot strategically redeploy while cut off from supply" };
+            }
             if (from == to)
             {
                 // already there: into (or out of) the town, or join a corps
-                foreach (var u in group) { u.InCity = intoCity; if (intoCity) { u.SpotProv = 0; u.GoalProv = 0; } if (join > 0 && joinMode == 1) u.Formation = join; }
+                foreach (var u in group)
+                {
+                    u.InCity = intoCity;
+                    if (intoCity) { u.SpotProv = 0; u.GoalProv = 0; }
+                    if (join > 0 && joinMode == 1) u.Formation = join;
+                    if (!keepOrder && u.Order != null && u.Order.Live) u.Order = null;
+                }
                 if (join > 0 && joinMode == 1) Formations.Merge(g, group, join);
                 if (join > 0 && joinMode == 2) g.TransferReady.Add(new[] { group[0].Formation, join, to });
                 Cache.TouchUnits(g);
                 return new MoveResult { Moved = true };
             }
-            var path = Roads.FindPath(g, group, from, to, out double days);
-            if (path == null || path.Count == 0) return new MoveResult { Reason = "No route — divisions march only along roads and railways" };
+            bool assault = through && Q.CanEnter(g, tag, dest) == 'a';
+            var path = Roads.FindPath(g, group, from, to, out double days, through, assault);
+            if (path == null || path.Count == 0)
+            {
+                char ce = Q.CanEnter(g, tag, dest);
+                string why = ce == '\0' ? $"Military access required to enter {dest.Name}" : through ? $"No way through to {dest.Name} (enemy troops or closed roads bar every route)" : "No route — divisions march only along roads and railways";
+                return new MoveResult { Reason = why };
+            }
             double prep = 0;
             foreach (var u in group)
             {
@@ -502,15 +559,36 @@ namespace IronFront.Core.Sim
                 // keep progress if continuing along the same first link
                 if (u.Path.Count == 0 || u.Path[0] != path[0]) u.EdgeKm = 0;
                 if (u.Battle != 0 && (u.Path.Count == 0 || u.Path[0] != path[0] || path.Count > 1)) u.Battle = 0;
-                if (u.Stance != Stance.March) u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
+                if (!Moving(u.Stance)) u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
                 if (u.Stance == Stance.Entrench) u.Entrench = 0;
-                u.Stance = Stance.March;
+                // marching orders keep a moving posture (forced march, redeployment, reconnaissance); any other becomes march
+                if (!Moving(u.Stance)) u.Stance = Stance.March;
                 u.Dig = 0;
                 u.Path = new List<int>(path);
                 prep = Math.Max(prep, u.Prep);
             }
+            if (!keepOrder)
+            {
+                var type = redeploy ? OrderType.Redeploy : intoCity ? OrderType.Garrison : Q.CanEnter(g, tag, dest) == 'a' ? OrderType.Attack : OrderType.Move;
+                Orders.Issue(g, group, type, new[] { new Waypoint { Prov = to, City = intoCity } });
+            }
             Cache.TouchUnits(g);
             return new MoveResult { Moved = true, Days = days + prep, Steps = new List<int>(path) };
+        }
+
+        /// <summary>How many divisions a town can quarter: more behind forts and in large towns.</summary>
+        public static int GarrisonCapacity(Province p) => 2 + p.Fort + p.Dev / 3 + (p.Vp >= 10 ? 2 : 0);
+
+        /// <summary>Why a group cannot enter a town as its garrison, or null.</summary>
+        public static string CanGarrison(GameState g, List<Unit> group, int prov)
+        {
+            var p = g.Provinces[prov];
+            string tag = group[0].Owner;
+            if (!Q.Friendly(g, tag, p.Controller)) return Q.AtWar(g, tag, p.Controller) ? $"Cannot enter: {p.Name} is held by the enemy — take the province first" : $"Cannot enter: {p.Name} belongs to another nation";
+            int there = g.Units.Values.Count(u => u.Owner == tag && u.Prov == prov && u.InCity && !group.Contains(u));
+            int cap = GarrisonCapacity(p);
+            if (there + group.Count > cap) return $"The town of {p.Name} can quarter only {cap} divisions ({there} there already)";
+            return null;
         }
 
         /// <summary>Change what a group is doing. Entrenching halts a march; marching order forms the columns (ready to move off at once).</summary>
@@ -523,12 +601,37 @@ namespace IronFront.Core.Sim
                 if (u.Stance == s && !(s == Stance.Idle && (u.Battle != 0 || u.Path.Count > 0))) continue;
                 switch (s)
                 {
+                    case Stance.Redeploy:
+                        if (u.Battle != 0) { err = "In battle — cannot redeploy"; continue; }
+                        if (Roads.WarZone(g, u.Owner, u.Prov)) { err = "Cannot strategically redeploy from the front line"; continue; }
+                        if (u.Supply < 0.5) { err = "Cannot strategically redeploy while cut off from supply"; continue; }
+                        u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
+                        u.Entrench = 0;
+                        u.Dig = 0;
+                        break;
+                    case Stance.ForcedMarch:
+                    case Stance.Recon:
+                        // the march (if any) carries on, faster or scouting ahead
+                        if (u.Stance == Stance.Entrench || u.Stance == Stance.Encamp) u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
+                        u.Entrench = Math.Min(u.Entrench, s == Stance.Recon ? 1 : 0);
+                        u.Dig = 0;
+                        break;
+                    case Stance.Reserve:
+                        // halt and stand ready to move up to any battle close by
+                        if (u.Battle != 0) { err = "In battle — cannot go into reserve"; continue; }
+                        u.Path.Clear();
+                        u.EdgeKm = 0;
+                        u.After = null;
+                        u.Dig = 0;
+                        if (u.Order != null && u.Order.Live) { u.Order.Status = OrderStatus.Cancelled; u.Order.Reason = "Placed in reserve"; }
+                        break;
                     case Stance.Entrench:
                         if (u.Battle != 0) { err = "Attacking — cannot dig in"; continue; }
                         u.Path.Clear();
                         u.EdgeKm = 0;
                         u.Dig = 0;
                         u.Prep = 0;
+                        if (u.Order != null && u.Order.Live) { u.Order.Status = OrderStatus.Cancelled; u.Order.Reason = "Digging in"; }
                         break;
                     case Stance.Idle:
                     case Stance.Encamp:
@@ -539,6 +642,7 @@ namespace IronFront.Core.Sim
                         u.Prep = 0;
                         u.After = null;
                         if (s == Stance.Encamp) { u.Entrench = Math.Min(u.Entrench, 1); u.Dig = 0; }
+                        if (u.Order != null && u.Order.Live) { u.Order.Status = OrderStatus.Cancelled; u.Order.Reason = s == Stance.Idle ? "Halted" : "Making camp"; }
                         break;
                     case Stance.March:
                         u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
@@ -573,17 +677,33 @@ namespace IronFront.Core.Sim
                 var q = g.Provinces[next];
                 var e = Roads.Edge(g, cur, next);
                 char mode = e == null ? '\0' : Roads.Mode(g, tag, e, cur, next);
-                if (mode == '\0') { foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; u.Stance = Stance.Idle; } res.Reason = "Route blocked"; break; }
+                if (mode == '\0')
+                {
+                    foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; if (u.Stance == Stance.March) u.Stance = Stance.Idle; }
+                    res.Reason = "Route blocked";
+                    string why = Q.CanEnter(g, tag, q) == '\0' ? $"no access to {q.Name}" : $"the way to {q.Name} is closed";
+                    Orders.Halt(g, group, OrderStatus.Blocked, why);
+                    break;
+                }
                 bool hostile = Q.CanEnter(g, tag, q) == 'a';
                 bool defended = Q.HostileUnitsIn(g, tag, next).Count > 0;
                 if (defended && group[0].Path.Count > 1)
                 {
+                    var o = group[0].Order;
+                    if (o != null && o.Live && o.Type != OrderType.Attack && o.Type != OrderType.Reinforce)
+                    {
+                        // a march under orders does not blunder into a battle on the way: it halts and waits for a way round
+                        foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; }
+                        Orders.Halt(g, group, OrderStatus.Blocked, $"route blocked by hostile troops at {q.Name}");
+                        res.Reason = "Enemy troops bar the way";
+                        break;
+                    }
                     foreach (var u in group) { u.Path.RemoveRange(1, u.Path.Count - 1); }
                     res.Reason = "Enemy troops bar the way";
                 }
                 double target = defended ? ContactKm(e) : e.Km;
                 // boarding a train or a ferry takes time: once, when the division steps onto the link
-                double load = LoadDays(mode) + Roads.RiverDays(e, mode);
+                double load = LoadDays(mode) * (group.All(u => u.Stance == Stance.Redeploy) ? 0.5 : 1) + Roads.RiverDays(e, mode);
                 if (load > 0 && group.Any(u => u.EdgeKm <= 0))
                 {
                     foreach (var u in group) if (u.EdgeKm <= 0) { u.EdgeKm = 0.01; u.Prep += load; u.Rail = mode == 'r'; }
@@ -634,7 +754,18 @@ namespace IronFront.Core.Sim
                     foreach (var u in group) { u.Path.Clear(); u.Days = 0; }
                 }
             }
-            foreach (var u in group) if (u.Path.Count == 0 && u.Battle == 0 && u.Stance == Stance.March && u.Prep <= 0) u.Stance = Stance.Idle;
+            foreach (var u in group)
+            {
+                if (u.Path.Count > 0 || u.Battle != 0 || u.Prep > 0) continue;
+                if (u.Stance == Stance.March || u.Stance == Stance.ForcedMarch) u.Stance = Stance.Idle;
+                else if (u.Stance == Stance.Redeploy && (u.Order == null || u.Order.Route.Count <= 1))
+                {
+                    // the trains have arrived: the division must sort itself out before it is fit to fight
+                    u.Stance = Stance.Idle;
+                    u.Org = Math.Min(u.Org, 45);
+                    u.Prep = Math.Max(u.Prep, 1.5);
+                }
+            }
             if (group.Count > 0 && group[0].Path.Count == 0 && group[0].Battle == 0) Arrive(g, group);
             return res;
         }
@@ -664,8 +795,9 @@ namespace IronFront.Core.Sim
                 var o = sea[0].After;
                 foreach (var u in sea) u.After = null;
                 string err = Naval.Sail(g, sea, o.DestProv, o.DestCell);
-                if (err != null && sea[0].Owner == g.Player) GameLog.Add(g, $"The troops at {g.Provinces[sea[0].Prov].Name} cannot embark: {err}.", LogKind.Bad, sea[0].Prov, sea[0].Owner);
+                if (err != null) Orders.Halt(g, sea, OrderStatus.Failed, $"cannot embark at {g.Provinces[sea[0].Prov].Name}: {err.ToLower()}");
             }
+            Orders.Arrived(g, group.Where(u => u.Transit == null));
             Cache.TouchUnits(g);
         }
 
@@ -683,6 +815,9 @@ namespace IronFront.Core.Sim
                 l.Add(u);
             }
             foreach (var grp in groups.Values) Advance(g, grp);
+            foreach (var grp in groups.Values)
+                foreach (var u in grp)
+                    if (u.Stance == Stance.ForcedMarch && u.Transit == null) u.Org = Math.Max(15, u.Org - 1.5);
             FieldDay(g);
         }
 
@@ -735,7 +870,7 @@ namespace IronFront.Core.Sim
                 double kmDay = s * (d.Motor ? 0.35 : 0.5) / Math.Max(0.5, rough) * Weather.Move((Wx)p.Wx, false) * (0.75 + 0.25 * Math.Max(0, Math.Min(1, u.Supply)));
                 double stepPx = Math.Max(0.05, kmDay / KmPerPx(p));
                 u.SpotProv = u.Prov;
-                if (stepPx >= dist) { u.SpotX = u.GoalX; u.SpotY = u.GoalY; u.GoalProv = 0; }
+                if (stepPx >= dist) { u.SpotX = u.GoalX; u.SpotY = u.GoalY; u.GoalProv = 0; Orders.Arrived(g, new[] { u }); }
                 else { u.SpotX = (float)(x + dx / dist * stepPx); u.SpotY = (float)(y + dy / dist * stepPx); }
                 if (u.Stance == Stance.March && u.GoalProv == 0) u.Stance = Stance.Idle;
                 touched = true;

@@ -9,7 +9,12 @@ namespace IronFront.Core.Sim
     /// What a division is doing: halted, on the march (or formed up to march), dug in, or in camp (resting and
     /// refitting: organisation and strength recover fastest, but it takes a day to break camp).
     /// </summary>
-    public enum Stance { Idle, March, Entrench, Encamp }
+    /// <summary>
+    /// A force's posture. Idle is the normal posture; March is formed up in columns; the rest are the deliberate
+    /// postures (each with its own costs and benefits — see Military and Orders). New values go at the end (saves keep
+    /// enums by name, but the order is part of the client protocol).
+    /// </summary>
+    public enum Stance { Idle, March, Entrench, Encamp, ForcedMarch, Recon, Reserve, Redeploy }
     /// <summary>Warships by class; TR counts the troopships and transports that carry armies overseas (a pool, not a fleet).</summary>
     public enum ShipType { BB, CR, SUB, CV, TR }
     /// <summary>Air wings: fighters, bombers, reconnaissance, maritime patrol and transport.</summary>
@@ -171,6 +176,10 @@ namespace IronFront.Core.Sim
         /// </summary>
         public int GoalProv;
         public float GoalX, GoalY;
+        /// <summary>What the division has been told to do (null = nothing standing): see <see cref="Orders"/>.</summary>
+        public Order Order;
+        /// <summary>Days of falling back after a lost battle (the division cannot be given orders meanwhile).</summary>
+        public int RetreatDays;
     }
 
     /// <summary>A sea voyage waiting at the end of a march to the port of embarkation.</summary>
@@ -533,6 +542,7 @@ namespace IronFront.Core.Sim
         public Province[] Provinces; // index = id; [0] placeholder
         public Dictionary<int, Unit> Units = new Dictionary<int, Unit>();
         public int NextUnitId = 1;
+        public int NextOrderId = 1;
         public List<War> Wars = new List<War>();
         public int NextWarId = 1;
         public List<Faction> Factions = new List<Faction>();

@@ -46,12 +46,14 @@ namespace IronFront.Core.Sim
                     if ((g.Day + TagSeed(n.Tag)) % every == 0) AI.Military(g, n);
                 }
             });
+            Time("orders", () => Orders.Day(g));
             Time("march", () => Military.MarchDay(g));
             Time("navy", () => Naval.Day(g));
             Time("sail", () => Military.SailDay(g));
             Time("air", () => Air.Day(g));
             Time("battle", () => Military.FightBattles(g));
             Time("upkeep", () => Military.UpkeepDay(g));
+            Time("validate", () => { Orders.Validate(g); Orders.Track(g); });
             Time("production", () => Economy.ProductionDay(g));
             Time("spies", () => Espionage.Day(g));
             Time("intel", () => Intel.Day(g));

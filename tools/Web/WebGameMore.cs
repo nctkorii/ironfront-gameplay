@@ -266,6 +266,74 @@ namespace IronFront.Web
                         Arg(a, "x") != null ? (float)Num(a, "x") : -1, Arg(a, "y") != null ? (float)Num(a, "y") : -1);
                     return Ok(r);
                 }
+                // ---- standing orders -------------------------------------------------------------------------------
+                case "orderStop":
+                {
+                    var units = MyUnits(a);
+                    if (units.Count == 0) return Fail("No divisions of ours selected");
+                    Orders.Stop(g, units);
+                    return Ok(new D { ["msg"] = units.Count == 1 ? $"{units[0].Name} halts." : "The troops halt.", ["view"] = Lite(false) });
+                }
+                case "orderAppend":
+                {
+                    var units = MyUnits(a);
+                    int prov = I(a, "target");
+                    if (units.Count == 0 || prov <= 0) return Fail("Nothing to add a waypoint to");
+                    var wp = new Waypoint { Prov = prov, X = Arg(a, "x") != null ? (float)Num(a, "x") : -1, Y = Arg(a, "y") != null ? (float)Num(a, "y") : -1, City = B(a, "city") };
+                    var err = Orders.Append(g, units, wp);
+                    if (err != null)
+                    {
+                        // nothing under way: the waypoint simply becomes the order
+                        var r = Move(units.Select(u => u.Id).ToList(), prov, 0, 0, wp.City, wp.X, wp.Y);
+                        return Ok(r);
+                    }
+                    int n = units.First(u => u.Order != null).Order.Route.Count;
+                    return Ok(new D { ["msg"] = $"Waypoint {n}: {g.Provinces[prov].Name}.", ["view"] = Lite(false) });
+                }
+                case "orderRemoveWaypoint":
+                {
+                    var err = Orders.RemoveWaypoint(g, MyUnits(a), I(a, "index"));
+                    return err == null ? Ok(new D { ["view"] = Lite(false) }) : Fail(err);
+                }
+                case "orderFollow":
+                {
+                    var units = MyUnits(a).Where(u => u.Transit == null).ToList();
+                    var target = Formations.Get(g, I(a, "target"));
+                    if (units.Count == 0) return Fail("No divisions of ours selected");
+                    if (target == null || target.Owner != me) return Fail("No such formation of ours");
+                    if (units.Any(u => u.Formation == target.Id)) return Fail("A formation cannot follow itself");
+                    bool support = B(a, "support");
+                    Orders.Issue(g, units, support ? OrderType.Support : OrderType.Follow, null, target.Id);
+                    Orders.Kick(g, units);
+                    return Ok(new D { ["msg"] = support ? $"Supporting the {target.Name}: we stay close and join its battles." : $"Following the {target.Name}.", ["view"] = Lite(false) });
+                }
+                case "moveGroup": return Ok(MoveGroup(a));
+                case "leaveCity":
+                {
+                    var units = MyUnits(a).Where(u => u.InCity).ToList();
+                    if (units.Count == 0) return Fail("None of these divisions is in a town");
+                    foreach (var u in units) { u.InCity = false; u.Order = null; }
+                    Cache.TouchUnits(g);
+                    return Ok(new D { ["msg"] = "The garrison marches out of the town and deploys in the province.", ["view"] = Lite(false) });
+                }
+                case "routePreview": return Ok(RoutePreview(a));
+                case "armyLog":
+                {
+                    if (Arg(a, "enable") != null) ArmyLog.Enabled = B(a, "enable");
+                    return Ok(new D { ["enabled"] = ArmyLog.Enabled, ["log"] = ArmyLog.Recent.Skip(Math.Max(0, ArmyLog.Recent.Count - 300)).Cast<object>().ToList() });
+                }
+                case "armyState":
+                {
+                    // (development and tests: the engine's own record of divisions)
+                    var ids = Ints(a, "units");
+                    var list = (ids.Count > 0 ? ids.Where(g.Units.ContainsKey).Select(i => g.Units[i]) : g.Units.Values.Where(u => u.Owner == me)).ToList();
+                    return Ok(L(list, u => new D
+                    {
+                        ["id"] = u.Id, ["prov"] = u.Prov, ["state"] = Orders.StateOf(u).ToString(), ["stance"] = u.Stance.ToString(), ["path"] = u.Path.Cast<object>().ToList(),
+                        ["edgeKm"] = R(u.EdgeKm, 1), ["battle"] = u.Battle, ["city"] = u.InCity, ["transit"] = u.Transit != null, ["formation"] = u.Formation,
+                        ["order"] = OrderRow(u), ["org"] = R(u.Org, 1), ["str"] = R(u.Str, 1), ["retreat"] = u.RetreatDays, ["spot"] = u.SpotProv, ["goal"] = u.GoalProv,
+                    }));
+                }
                 case "seaMove": return Ok(SeaMove(a));
                 case "seaQuote": return Ok(SeaQuote(a));
 
@@ -509,6 +577,7 @@ namespace IronFront.Web
                 if (here.SeaCell >= 0)
                 {
                     var err = Naval.Sail(g, list, prov, cell);
+                    if (err == null) Orders.Issue(g, list, OrderType.Embark, prov > 0 ? new[] { new Waypoint { Prov = prov } } : null);
                     msg = err ?? $"The troops embark at {here.Name}{(here.Port > 0 ? "" : " over the open beach (slow)")}.";
                     continue;
                 }
@@ -524,6 +593,139 @@ namespace IronFront.Web
             }
             Cache.TouchUnits(g);
             return new D { ["msg"] = msg, ["view"] = Lite(false) };
+        }
+
+        /// <summary>
+        /// Several formations sent to one place: as a group (each to its own spot around the point), spread out (each to
+        /// its own province, the clicked one and its neighbours) or concentrated (all to the same spot). They stay
+        /// separate formations whatever the mode.
+        /// </summary>
+        static object MoveGroup(Dictionary<string, object> a)
+        {
+            var g = _g;
+            var units = MyUnits(a);
+            int target = I(a, "target");
+            string mode = S(a, "mode") ?? "group";
+            float x = Arg(a, "x") != null ? (float)Num(a, "x") : -1, y = Arg(a, "y") != null ? (float)Num(a, "y") : -1;
+            if (units.Count == 0 || target <= 0) return new D { ["msg"] = "No divisions of ours selected", ["error"] = true, ["view"] = Lite(false) };
+            var forces = units.GroupBy(u => u.Formation > 0 ? u.Formation : -u.Id).Select(f => f.Select(u => u.Id).ToList()).ToList();
+            if (mode == "concentrate" || forces.Count == 1) return Move(units.Select(u => u.Id).ToList(), target, 0, 0, false, x, y);
+            var dest = g.Provinces[target];
+            var places = new List<(int prov, float x, float y)>();
+            if (mode == "spread")
+            {
+                places.Add((target, x, y));
+                char kind = Q.CanEnter(g, g.Player, dest);
+                foreach (int nb in dest.Neighbors.OrderBy(nb => (g.Provinces[nb].X - (x >= 0 ? x : dest.X)) * (g.Provinces[nb].X - (x >= 0 ? x : dest.X)) + (g.Provinces[nb].Y - (y >= 0 ? y : dest.Y)) * (g.Provinces[nb].Y - (y >= 0 ? y : dest.Y))))
+                {
+                    var q = g.Provinces[nb];
+                    char k = Q.CanEnter(g, g.Player, q);
+                    if (k == '\0' || (kind == 'm' && k != 'm')) continue;
+                    places.Add((nb, -1, -1));
+                }
+            }
+            else
+            {
+                // around the point: a ring of spots a few kilometres apart, so the formations do not stand on each other
+                float cx = x >= 0 ? x : dest.X, cy = y >= 0 ? y : dest.Y;
+                for (int i = 0; i < forces.Count; i++)
+                {
+                    double ang = i * 2.39996, r = i == 0 ? 0 : 1.6 + 0.6 * Math.Sqrt(i);
+                    places.Add((target, (float)(cx + Math.Cos(ang) * r), (float)(cy + Math.Sin(ang) * r)));
+                }
+            }
+            string msg = null;
+            bool failed = false;
+            for (int i = 0; i < forces.Count; i++)
+            {
+                var p = places[i % places.Count];
+                var r = (D)Move(forces[i], p.prov, 0, 0, false, p.x, p.y);
+                if (r.TryGetValue("error", out var e) && e is bool eb && eb) { failed = true; msg = (string)r["msg"]; }
+                else if (!failed) msg = (string)r["msg"];
+            }
+            if (!failed) msg = mode == "spread" ? $"{forces.Count} formations deploy across {Math.Min(forces.Count, places.Count)} provinces around {dest.Name}." : $"{forces.Count} formations move to {dest.Name} together.";
+            return new D { ["msg"] = msg, ["error"] = failed, ["view"] = Lite(false) };
+        }
+
+        /// <summary>
+        /// What a right-click would do with the selected troops at a place, before it is done: the kind of order, the
+        /// route, the days, and anything to know (access, supply there, the terrain, enemy zones of control on the way) —
+        /// or why it cannot be done.
+        /// </summary>
+        static object RoutePreview(Dictionary<string, object> a)
+        {
+            var g = _g;
+            string me = g.Player;
+            var units = MyUnits(a);
+            int target = I(a, "target");
+            bool city = B(a, "city");
+            if (units.Count == 0 || target <= 0 || target >= g.Provinces.Length) return new D { ["kind"] = "none" };
+            var dest = g.Provinces[target];
+            char ce = Q.CanEnter(g, me, dest);
+            var o = new D { ["prov"] = target, ["terrain"] = ProvinceData.TerrainNames.TryGetValue(dest.Terrain, out var tn) ? tn : "", ["supply"] = R(Supply.At(g, me, target), 2) };
+            string Invalid(string why) { o["kind"] = "invalid"; o["reason"] = why; return null; }
+            var why0 = units.Select(Orders.CanOrder).FirstOrDefault(x => x != null);
+            if (why0 != null) { Invalid($"Cannot move: {why0.ToLower()}"); return o; }
+            var atSea = units.Where(u => u.Transit != null).ToList();
+            if (atSea.Count > 0)
+            {
+                if (dest.SeaCell < 0) { Invalid("Ships can only land troops on a coast"); return o; }
+                if (ce == '\0') { Invalid($"Cannot land: we have no access to {dest.Name}"); return o; }
+                o["kind"] = ce == 'a' ? "amphibious" : "disembark";
+                o["defended"] = Q.HostileUnitsIn(g, me, target).Count > 0;
+                return o;
+            }
+            var grp = units.Where(u => u.Prov == units[0].Prov).ToList();
+            if (city)
+            {
+                if (ce == 'a') o["kind"] = "attackCity";
+                else if (ce == 'm')
+                {
+                    var err = Military.CanGarrison(g, grp, target);
+                    if (err != null) { Invalid(err); return o; }
+                    o["kind"] = "enter";
+                }
+                else { Invalid($"Cannot enter: {dest.Name} belongs to another nation (military access required)"); return o; }
+            }
+            else if (ce == '\0') { Invalid($"Military access required to enter {dest.Name}"); return o; }
+            else o["kind"] = ce == 'a' && Q.HostileUnitsIn(g, me, target).Count > 0 ? "attack" : "move";
+            if (grp[0].Prov == target) { o["path"] = new List<object>(); o["days"] = 0; return o; }
+            var path = Roads.FindPath(g, grp, grp[0].Prov, target, out double days, through: true, assault: ce == 'a');
+            if (path == null)
+            {
+                // overseas?
+                if (dest.SeaCell >= 0 && ce != '\0')
+                {
+                    var here = g.Provinces[grp[0].Prov];
+                    int port = here.SeaCell >= 0 ? here.Id : NearestPort(g, grp, grp[0].Prov);
+                    if (port > 0)
+                    {
+                        var err = Naval.CanSail(g, me, port, target, -1, grp.Count, out _, out double sea);
+                        if (err == null)
+                        {
+                            o["kind"] = ce == 'a' ? "amphibious" : "embark";
+                            o["port"] = port;
+                            o["days"] = R(sea, 1);
+                            return o;
+                        }
+                        Invalid("Cannot embark: " + err.ToLower());
+                        return o;
+                    }
+                }
+                Invalid(Roads.InZoc(g, me, grp[0].Prov) ? $"No way to {dest.Name}: enemy troops bar every route" : $"No route to {dest.Name} by road or rail");
+                return o;
+            }
+            double prep = grp.Max(u => Math.Max(u.Prep, Military.Moving(u.Stance) ? 0 : Military.PrepDays(u.Stance)));
+            o["path"] = path.Cast<object>().ToList();
+            o["days"] = R(days + prep, 1);
+            var zoc = Roads.Zoc(g, me);
+            o["zoc"] = path.Any(zoc.Contains);
+            o["hostile"] = path.Take(path.Count - 1).Count(p => Q.CanEnter(g, me, g.Provinces[p]) == 'a');
+            o["battles"] = path.Count(p => Q.HostileUnitsIn(g, me, p).Count > 0);
+            var e0 = Roads.Edge(g, grp[0].Prov, path[0]);
+            o["mode"] = e0 == null ? "" : Roads.Mode(g, me, e0, grp[0].Prov, path[0]).ToString();
+            o["access"] = dest.Controller == me ? "own" : Q.Friendly(g, me, dest.Controller) ? "friendly" : ce == 'a' ? "enemy" : "none";
+            return o;
         }
 
         static int NearestPort(GameState g, List<Unit> units, int from)

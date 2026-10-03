@@ -15,6 +15,13 @@ namespace IronFront.Core.Sim
         public Dictionary<int, List<Unit>> UnitIndex = new Dictionary<int, List<Unit>>();
         public readonly Dictionary<string, HashSet<int>> Visible = new Dictionary<string, HashSet<int>>();
         public int VisibleTurn = -1;
+        /// <summary>Zones of control by nation (provinces next to its enemies' troops), for the day and units version stamped.</summary>
+        public readonly Dictionary<string, (long stamp, HashSet<int> set)> Zoc = new Dictionary<string, (long, HashSet<int>)>();
+        /// <summary>Each division's state when last looked at (for the development log of transitions).</summary>
+        public readonly Dictionary<int, ArmyState> ArmyStates = new Dictionary<int, ArmyState>();
+        /// <summary>Halt notices already given today (formation or division, and the reason), so one stop is one message.</summary>
+        public readonly HashSet<string> Notices = new HashSet<string>();
+        public int NoticeDay = -1;
         /// <summary>Diplomatic state (wars, alliances, access, subjects) — bumped whenever it changes; caches below follow it.</summary>
         public int DiploVersion = 1, DiploCached = -1, DiploDay = -1;
         public readonly Dictionary<(string, string), bool> Friend = new Dictionary<(string, string), bool>();

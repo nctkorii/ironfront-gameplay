@@ -35,6 +35,7 @@ namespace IronFront.Tools
             if (cmd == "art") return ArtPreview(args);
             if (cmd == "geo") return GeoBuild();
             if (cmd == "webtest") return WebTest.Run(Root);
+            if (cmd == "armytest") return ArmyTest.Run(Root);
             if (cmd == "webmodels") return WebModels.Build(Root);
             if (cmd == "seadebug")
             {

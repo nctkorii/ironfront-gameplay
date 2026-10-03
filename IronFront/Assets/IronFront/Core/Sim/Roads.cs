@@ -243,9 +243,14 @@ namespace IronFront.Core.Sim
             bool paved = mode == 'r' || e.Road >= RoadLevel.Road;
             double wx = Math.Min(Weather.Move(wa, paved), Weather.Move(wb, paved));
             double sup = 0.75 + 0.25 * Math.Max(0, Math.Min(1, u.Supply));
+            // postures: forced marches push on harder, strategic redeployment moves as fast as the roads and trains allow
+            if (u.Stance == Stance.ForcedMarch && mode != 'r' && mode != 'f') s *= 1.3;
+            if (u.Stance == Stance.Redeploy) s *= mode == 'r' ? 1 : 1.6;
+            // a zone of control: moving between provinces both watched by enemy troops is slow and wary
+            if (mode != 'r' && mode != 'f' && InZoc(g, u.Owner, e.A) && InZoc(g, u.Owner, e.B)) s *= 0.67;
             switch (mode)
             {
-                case 'r': return RailKmPerDay * (wa == Wx.Blizzard || wb == Wx.Blizzard ? 0.7 : 1);
+                case 'r': return RailKmPerDay * (wa == Wx.Blizzard || wb == Wx.Blizzard ? 0.7 : 1) * (u.Stance == Stance.Redeploy ? 1.5 : 1);
                 case 'f': return FerryKmPerDay * Math.Min(Weather.Sea(wa), Weather.Sea(wb));
                 case 'o': return s * (d.Motor ? 0.35 : 0.5) / e.Rough * wx * sup;
                 default:
@@ -268,12 +273,54 @@ namespace IronFront.Core.Sim
             return extra + Math.Max(0, e.Km - kmDone) / Math.Max(1, Speed(g, u, e, mode));
         }
 
-        /// <summary>Fastest route (in days) for a group; hostile provinces may only be the destination.</summary>
-        public static List<int> FindPath(GameState g, List<Unit> group, int from, int to, out double days)
+        /// <summary>Days a battle on the way is reckoned to cost when an offensive is planned through defended provinces.</summary>
+        public const double BattleDays = 8;
+
+        // ---- zones of control ------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// The provinces an enemy of <paramref name="tag"/> holds with troops, and those next to them by land (not across
+        /// straits, nor over mountain passes, which troops cannot watch from the far side).
+        /// </summary>
+        public static HashSet<int> Zoc(GameState g, string tag)
+        {
+            var c = Cache.Of(g);
+            long stamp = (long)g.Day * 1_000_000 + c.UnitsVersion;
+            if (c.Zoc.TryGetValue(tag, out var hit) && hit.stamp == stamp) return hit.set;
+            var set = new HashSet<int>();
+            var enemies = Q.EnemiesOf(g, tag);
+            if (enemies.Count > 0)
+            {
+                foreach (var u in g.Units.Values)
+                {
+                    if (u.Transit != null || !enemies.Contains(u.Owner)) continue;
+                    set.Add(u.Prov);
+                    foreach (int ei in g.RoadsOf[u.Prov])
+                    {
+                        var e = g.Roads[ei];
+                        if (e.Ferry || e.Rough >= 2.2f) continue;
+                        set.Add(e.Other(u.Prov));
+                    }
+                }
+            }
+            c.Zoc[tag] = (stamp, set);
+            return set;
+        }
+
+        public static bool InZoc(GameState g, string tag, int prov) => g.RoadsOf != null && Zoc(g, tag).Contains(prov);
+
+        /// <summary>
+        /// Fastest route (in days) for a group. Hostile provinces may only be the destination — unless
+        /// <paramref name="through"/> (a standing order to press on), when the route may cross enemy ground that no enemy
+        /// troops hold. A route never slips from one province in the enemy's zone of control to another that we do not
+        /// hold: enemy troops cannot simply be walked past.
+        /// </summary>
+        public static List<int> FindPath(GameState g, List<Unit> group, int from, int to, out double days, bool through = false, bool assault = false)
         {
             days = 0;
             if (from == to) return new List<int>();
             string tag = group[0].Owner;
+            var zoc = Zoc(g, tag);
             var dist = new Dictionary<int, double> { [from] = 0 };
             var prev = new Dictionary<int, int>();
             var pq = new SortedSet<(double, int)> { (0, from) };
@@ -283,15 +330,24 @@ namespace IronFront.Core.Sim
                 pq.Remove(pq.Min);
                 if (id == to) break;
                 if (d > dist[id]) continue;
-                if (id != from && Q.CanEnter(g, tag, g.Provinces[id]) != 'm') continue; // cannot pass through hostile ground
+                if (id != from)
+                {
+                    char ce = Q.CanEnter(g, tag, g.Provinces[id]);
+                    // cannot pass through hostile ground (unless pressing on through enemy land: undefended, or — on an
+                    // offensive — fighting through the provinces the enemy holds with troops)
+                    if (ce != 'm' && !(through && ce == 'a' && (assault || Q.HostileUnitsIn(g, tag, id).Count == 0))) continue;
+                }
                 foreach (int ei in g.RoadsOf[id])
                 {
                     var e = g.Roads[ei];
                     int nb = e.Other(id);
                     char mode = Mode(g, tag, e, id, nb);
                     if (mode == '\0') continue;
+                    if (nb != to && zoc.Contains(id) && zoc.Contains(nb) && g.Provinces[nb].Controller != tag && Q.HostileUnitsIn(g, tag, nb).Count == 0) continue;
                     double t = 0;
                     foreach (var u in group) t = Math.Max(t, EdgeDays(g, u, e, mode));
+                    // a battle on the way costs time (and the route avoids it where it can)
+                    if (assault && nb != to && Q.HostileUnitsIn(g, tag, nb).Count > 0) t += BattleDays;
                     double nd = d + t;
                     if (dist.TryGetValue(nb, out double old) && old <= nd) continue;
                     if (dist.ContainsKey(nb)) pq.Remove((old, nb));
