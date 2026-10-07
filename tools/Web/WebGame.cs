@@ -187,6 +187,9 @@ namespace IronFront.Web
                     ["id"] = u.Id, ["name"] = u.Name, ["short"] = u.Short, ["type"] = u.Type.ToString(), ["desc"] = u.Desc, ["cost"] = u.Cost, ["upkeep"] = u.Upkeep,
                     ["men"] = u.Men, ["days"] = u.Days, ["atk"] = u.Atk, ["def"] = u.Def, ["speed"] = u.Speed, ["motor"] = u.Motor, ["tech"] = u.Tech,
                     ["oilPeace"] = u.OilPeace, ["oilWar"] = u.OilWar,
+                    // the fighting values of the battle model (HOI4's)
+                    ["org"] = u.Org, ["hp"] = u.Hp, ["soft"] = u.SoftAtk, ["hard"] = u.HardAtk, ["defense"] = u.Defense, ["breakthrough"] = u.Breakthrough,
+                    ["hardness"] = u.Hardness, ["armor"] = u.Armor, ["piercing"] = u.Piercing, ["width"] = u.Width,
                 }),
                 ["ships"] = L(UnitData.Ships.Values, s => new D { ["id"] = s.Id, ["name"] = s.Name, ["desc"] = s.Desc, ["type"] = s.Type.ToString(), ["tech"] = s.Tech }),
                 ["air"] = L(UnitData.Air.Values, s => new D { ["id"] = s.Id, ["name"] = s.Name, ["desc"] = s.Desc, ["tech"] = s.Tech }),
@@ -400,14 +403,16 @@ namespace IronFront.Web
             var g = _g;
             bool own = u.Owner == me;
             int next = u.Path.Count > 0 ? u.Path[0] : -1;
-            double prog = 0;
+            double prog = 0, atkProg = 0;
             string mode = "";
             if (next > 0)
             {
                 var e = Roads.Edge(g, u.Prov, next);
                 if (e != null)
                 {
-                    prog = e.Km > 0 ? Math.Min(1, u.EdgeKm / e.Km) : 0;
+                    // in an attack the division is drawn where it stood when the battle began; the attack's own progress is sent apart
+                    prog = e.Km > 0 ? Math.Min(1, (u.Battle != 0 ? u.HoldKm : u.EdgeKm) / e.Km) : 0;
+                    if (u.Battle != 0) atkProg = e.Km > 0 ? Math.Min(1, u.EdgeKm / e.Km) : 0;
                     char m = Roads.Mode(g, u.Owner, e, u.Prov, next);
                     mode = m == '\0' ? "" : m.ToString();
                 }
@@ -416,7 +421,7 @@ namespace IronFront.Web
             {
                 // what we know of foreign troops is an estimate: strength to the nearest tenth, nothing of their cohesion or supply
                 ["id"] = u.Id, ["owner"] = u.Owner, ["type"] = UnitData.Land[u.Type].Id, ["name"] = u.Name ?? "", ["prov"] = u.Prov, ["str"] = own ? R(u.Str, 0) : Math.Max(10, Math.Round(u.Str / 10) * 10),
-                ["next"] = next, ["prog"] = R(prog, 3), ["mode"] = mode, ["stance"] = u.Stance.ToString(), ["prep"] = R(u.Prep, 1), ["battle"] = u.Battle,
+                ["next"] = next, ["prog"] = R(prog, 3), ["aprog"] = R(atkProg, 3), ["defending"] = u.Defending, ["mode"] = mode, ["stance"] = u.Stance.ToString(), ["prep"] = R(u.Prep, 1), ["battle"] = u.Battle,
                 ["ent"] = u.Entrench, ["exp"] = own ? R(u.Exp, 2) : (object)null, ["oos"] = own && u.Oos, ["rail"] = u.Rail,
                 ["path"] = own ? u.Path.Cast<object>().ToList() : null,
                 ["general"] = own ? Formations.CommanderOf(g, u) : null,
@@ -439,7 +444,7 @@ namespace IronFront.Web
                 ["id"] = b.Id, ["prov"] = b.Prov, ["attacker"] = b.Attacker, ["atk"] = b.AttackerTags.Cast<object>().ToList(), ["def"] = b.DefenderTags.Cast<object>().ToList(),
                 ["progress"] = R(b.Progress, 0), ["ratio"] = R(b.Ratio, 2), ["days"] = b.Days, ["atkLoss"] = R(b.AtkLoss, 0), ["defLoss"] = R(b.DefLoss, 0),
                 ["fronts"] = g.Units.Values.Where(u => u.Battle == b.Id).Select(u => u.Prov).Distinct().Cast<object>().ToList(),
-                ["units"] = g.Units.Values.Where(u => u.Battle == b.Id).Count(), ["defenders"] = Military.Defenders(g, b).Count,
+                ["units"] = g.Units.Values.Where(u => u.Battle == b.Id).Count(), ["defenders"] = Q.HostileUnitsIn(g, b.Attacker, b.Prov).Count(u => u.Transit == null),
             };
         }
 

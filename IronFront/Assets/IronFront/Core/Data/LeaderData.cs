@@ -477,17 +477,221 @@ OTT|general|Colmar von der Goltz|-|1909|1916|organiser:4
 OTT|general|Otto Liman von Sanders|-|1913|1918|defensive:4
 OTT|general|Fevzi Çakmak|-|1900|1944|defensive:3
 OTT|general|Kâzım Karabekir|-|1910|1924|offensive:3
+CHI|head|Ronglu|con|1900|1903|autocrat
 CHI|head|Li Hongzhang|con|1900|1901|statesman
-CHI|head|Yuan Shikai|con|1901|1916|autocrat
-CHI|head|Sun Yat-sen|nat|1911|1925|revolutionary
-CHI|head|Chiang Kai-shek|nat|1926|1949|autocrat
-CHI|head|Wang Jingwei|nat|1925|1944|appeaser
-CHI|head|Mao Zedong|soc|1935|1976|revolutionary
+CHI|head|Prince Qing|con|1903|1911|caretaker
+CHI|head|Zhang Zhidong|con|1907|1909|reformer
+CHI|head|Prince Chun|con|1908|1911|caretaker
+CHI|head|Yuan Shikai|con|1911|1916|autocrat
+CHI|economy|Liang Qichao|lib|1917|1917|financier
+CHI|head|Li Yuanhong|lib|1916|1923|caretaker
+CHI|head|Duan Qirui|nat|1916|1926|autocrat
+CHI|head|Xu Shichang|con|1918|1922|caretaker
+CHI|head|Cao Kun|con|1923|1924|autocrat
+CHI|head|Zhang Zuolin|con|1926|1928|autocrat
+CHI|foreign|Li Hongzhang|con|1900|1901|diplomat
+CHI|foreign|Prince Qing|con|1901|1911|dove
+CHI|foreign|Lu Zhengxiang|lib|1912|1920|diplomat
+CHI|foreign|Cao Rulin|con|1915|1919|dove
+CHI|foreign|Wellington Koo|lib|1920|1928|diplomat
+CHI|economy|Sheng Xuanhuai|con|1900|1911|industrialist
+CHI|economy|Zaize|con|1907|1911|financier
+CHI|economy|Zhou Xuexi|con|1912|1920|industrialist
+CHI|economy|Liang Shiyi|con|1912|1922|financier
+CHI|security|Yuan Shikai|con|1901|1908|policeman
+CHI|security|Zhao Bingjun|con|1912|1914|police_state
+CHI|security|Xu Shuzheng|nat|1917|1925|policeman
+CHI|army|Ronglu|-|1900|1903|organiser
+CHI|army|Yuan Shikai|-|1903|1909|organiser
+CHI|army|Tieliang|-|1906|1910|defensive
+CHI|army|Yinchang|-|1910|1912|defensive
 CHI|army|Duan Qirui|-|1912|1920|organiser
-CHI|general|Zhang Zuolin|-|1916|1928|cavalry:3
-CHI|general|Bai Chongxi|-|1926|1949|mobile:4
-CHI|general|Li Zongren|-|1926|1949|defensive:4
-CHI|general|Zhu De|-|1928|1949|infantry:4
+CHI|army|Wu Peifu|-|1920|1926|offensive
+CHI|navy|Sa Zhenbing|-|1900|1926|sea_power
+CHI|navy|Zaixun|-|1909|1911|sea_power
+CHI|general|Nie Shicheng|-|1900|1900|infantry:2
+CHI|general|Dong Fuxiang|-|1900|1901|cavalry:2
+CHI|general|Song Qing|-|1900|1902|defensive:2
+CHI|general|Ma Yukun|-|1900|1908|infantry:2
+CHI|general|Yuan Shikai|-|1900|1911|organiser:3
+CHI|general|Zhang Xun|-|1900|1917|defensive:2
+CHI|general|Feng Guozhang|-|1905|1919|infantry:3
+CHI|general|Duan Qirui|-|1905|1920|organiser:3
+CHI|general|Duan Zhigui|-|1910|1920|defensive:2
+CHI|general|Cao Kun|-|1906|1924|infantry:2
+CHI|general|Xu Shuzheng|-|1914|1925|offensive:3
+CHI|general|Wu Peifu|-|1914|1927|offensive:4
+CHI|general|Sun Chuanfang|-|1920|1927|infantry:3
+CHI|general|Zhang Zongchang|-|1922|1928|cavalry:2
+KMT|head|Sun Yat-sen|nat|1911|1925|revolutionary
+KMT|head|Huang Xing|nat|1911|1916|war_leader
+KMT|head|Song Jiaoren|lib|1912|1913|reformer
+KMT|head|Hu Hanmin|nat|1925|1931|statesman
+KMT|head|Wang Jingwei|nat|1925|1938|appeaser
+KMT|head|Chiang Kai-shek|nat|1926|1975|autocrat
+KMT|head|Lin Sen|nat|1931|1943|caretaker
+KMT|head|Sun Fo|lib|1931|1948|reformer
+KMT|head|Li Zongren|nat|1948|1949|caretaker
+KMT|foreign|Wang Chonghui|lib|1912|1937|diplomat
+KMT|foreign|Eugene Chen|nat|1926|1932|hawk
+KMT|foreign|Wang Zhengting|lib|1928|1931|diplomat
+KMT|foreign|Wellington Koo|lib|1931|1946|diplomat
+KMT|foreign|Song Ziwen|lib|1941|1945|diplomat
+KMT|foreign|Wang Shijie|lib|1945|1948|dove
+KMT|economy|Liao Zhongkai|nat|1923|1925|economist
+KMT|economy|Song Ziwen|lib|1928|1933|financier
+KMT|economy|Kong Xiangxi|con|1933|1944|financier
+KMT|economy|Weng Wenhao|lib|1935|1948|industrialist
+KMT|economy|Yu Hongjun|lib|1944|1948|economist
+KMT|security|Chen Qimei|nat|1911|1916|policeman
+KMT|security|Chen Lifu|nat|1928|1949|police_state
+KMT|security|Dai Li|nat|1932|1946|police_state
+KMT|army|Huang Xing|-|1911|1916|organiser
+KMT|army|Chiang Kai-shek|-|1924|1949|organiser
+KMT|army|He Yingqin|-|1930|1948|defensive
+KMT|army|Bai Chongxi|-|1946|1949|mobile
+KMT|army|Chen Cheng|-|1946|1949|organiser
+KMT|navy|Chen Shaokuan|-|1928|1945|sea_power
+KMT|navy|Gui Yongqing|-|1948|1952|sea_power
+KMT|general|Huang Xing|-|1911|1916|infantry:3
+KMT|general|Cai E|-|1911|1916|defensive:4
+KMT|general|Chen Jiongming|-|1917|1922|infantry:3
+KMT|general|Xu Chongzhi|-|1917|1925|infantry:2
+KMT|general|Chiang Kai-shek|-|1924|1949|organiser:3
+KMT|general|Li Zongren|-|1926|1949|defensive:4
+KMT|general|Bai Chongxi|-|1926|1949|mobile:5
+KMT|general|Xue Yue|-|1926|1949|defensive:5
+KMT|general|Zhang Fakui|-|1926|1949|offensive:4
+KMT|general|Chen Cheng|-|1930|1949|organiser:3
+KMT|general|Tang Enbo|-|1930|1949|infantry:3
+KMT|general|Hu Zongnan|-|1930|1949|infantry:2
+KMT|general|Gu Zhutong|-|1930|1949|logistics:2
+KMT|general|Zhang Zizhong|-|1930|1940|defensive:4
+KMT|general|Wei Lihuang|-|1935|1949|infantry:3
+KMT|general|Fu Zuoyi|-|1937|1949|defensive:4
+KMT|general|Sun Liren|-|1937|1949|infantry:5
+KMT|general|Du Yuming|-|1937|1949|armour:3
+CCP|head|Chen Duxiu|soc|1921|1927|revolutionary
+CCP|head|Qu Qiubai|soc|1927|1928|revolutionary
+CCP|head|Li Lisan|soc|1928|1930|revolutionary
+CCP|head|Bo Gu|soc|1931|1935|caretaker
+CCP|head|Zhang Wentian|soc|1935|1943|caretaker
+CCP|head|Mao Zedong|soc|1935|1976|revolutionary
+CCP|foreign|Zhou Enlai|soc|1927|1976|diplomat
+CCP|economy|Mao Zemin|soc|1931|1943|planner
+CCP|economy|Chen Yun|soc|1935|1976|planner
+CCP|security|Deng Fa|soc|1931|1937|police_state
+CCP|security|Kang Sheng|soc|1937|1949|police_state
+CCP|army|Zhu De|-|1928|1954|organiser
+CCP|army|Peng Dehuai|-|1937|1954|offensive
+CCP|general|Zhu De|-|1927|1954|infantry:4
+CCP|general|He Long|-|1927|1954|infantry:3
+CCP|general|Ye Ting|-|1927|1946|infantry:4
+CCP|general|Peng Dehuai|-|1928|1954|offensive:5
+CCP|general|Chen Yi|-|1928|1954|infantry:4
+CCP|general|Lin Biao|-|1930|1971|mobile:5
+CCP|general|Liu Bocheng|-|1930|1954|offensive:5
+CCP|general|Xu Xiangqian|-|1931|1954|infantry:4
+CCP|general|Zhang Guotao|-|1931|1938|infantry:3
+CCP|general|Su Yu|-|1934|1954|mobile:5
+CCP|general|Nie Rongzhen|-|1937|1954|organiser:3
+FNG|head|Zhang Zuolin|con|1916|1928|autocrat
+FNG|head|Zhang Xueliang|nat|1928|1936|reformer
+FNG|army|Yang Yuting|-|1920|1929|organiser
+FNG|general|Zhang Zuolin|-|1916|1928|cavalry:3
+FNG|general|Zhang Zuoxiang|-|1916|1931|defensive:2
+FNG|general|Guo Songling|-|1920|1925|offensive:4
+FNG|general|Zhang Xueliang|-|1925|1936|mobile:3
+FNG|general|Wan Fulin|-|1925|1937|infantry:2
+ZHI|head|Feng Guozhang|con|1916|1919|caretaker
+ZHI|head|Cao Kun|con|1919|1924|autocrat
+ZHI|head|Wu Peifu|con|1924|1927|war_leader
+ZHI|head|Sun Chuanfang|con|1925|1927|autocrat
+ZHI|general|Wu Peifu|-|1916|1927|offensive:4
+ZHI|general|Sun Chuanfang|-|1920|1927|infantry:3
+ZHI|general|Qi Xieyuan|-|1920|1926|defensive:2
+ZHI|general|Xiao Yaonan|-|1920|1926|infantry:2
+ANH|head|Duan Qirui|nat|1916|1926|autocrat
+ANH|army|Xu Shuzheng|-|1917|1925|offensive
+ANH|general|Xu Shuzheng|-|1917|1925|offensive:3
+ANH|general|Duan Zhigui|-|1917|1920|infantry:2
+ANH|general|Lu Yongxiang|-|1917|1925|defensive:2
+SHX|head|Yan Xishan|con|1911|1949|reformer
+SHX|general|Shang Zhen|-|1920|1937|infantry:2
+SHX|general|Xu Yongchang|-|1920|1937|organiser:2
+SHX|general|Fu Zuoyi|-|1926|1949|defensive:4
+GXI|head|Lu Rongting|con|1916|1921|autocrat
+GXI|head|Li Zongren|nat|1925|1949|reformer
+GXI|general|Lu Rongting|-|1911|1924|infantry:2
+GXI|general|Li Zongren|-|1922|1949|defensive:4
+GXI|general|Bai Chongxi|-|1922|1949|mobile:5
+GXI|general|Huang Shaohong|-|1922|1930|infantry:3
+YUN|head|Cai E|nat|1915|1916|war_leader
+YUN|head|Tang Jiyao|con|1916|1927|autocrat
+YUN|head|Long Yun|con|1927|1945|autocrat
+YUN|general|Cai E|-|1911|1916|defensive:4
+YUN|general|Tang Jiyao|-|1913|1927|infantry:2
+YUN|general|Long Yun|-|1927|1945|infantry:2
+YUN|general|Lu Han|-|1930|1949|infantry:2
+SZC|head|Liu Xiang|con|1920|1938|autocrat
+SZC|head|Liu Wenhui|con|1920|1949|autocrat
+SZC|general|Liu Xiang|-|1920|1938|infantry:3
+SZC|general|Yang Sen|-|1920|1949|infantry:2
+SZC|general|Deng Xihou|-|1920|1949|defensive:2
+GMJ|head|Feng Yuxiang|soc|1924|1930|populist
+GMJ|general|Feng Yuxiang|-|1916|1930|organiser:4
+GMJ|general|Song Zheyuan|-|1924|1940|defensive:3
+GMJ|general|Sun Lianzhong|-|1924|1949|infantry:3
+GMJ|general|Han Fuju|-|1924|1938|infantry:2
+MAC|head|Ma Qi|con|1912|1931|autocrat
+MAC|head|Ma Bufang|con|1931|1949|autocrat
+MAC|general|Ma Zhongying|-|1928|1934|cavalry:4
+MAC|general|Ma Bufang|-|1928|1949|cavalry:4
+MAC|general|Ma Hongkui|-|1928|1949|cavalry:3
+XNJ|head|Yang Zengxin|con|1912|1928|autocrat
+XNJ|head|Jin Shuren|con|1928|1933|autocrat
+XNJ|head|Sheng Shicai|soc|1933|1944|autocrat
+XNJ|general|Sheng Shicai|-|1930|1944|infantry:2
+MAN|head|Zheng Xiaoxu|con|1932|1935|caretaker
+MAN|head|Zhang Jinghui|con|1935|1945|caretaker
+MAN|general|Xi Qia|-|1932|1945|infantry:1
+MNG|head|Prince De|nat|1936|1945|autocrat
+MNG|general|Li Shouxin|-|1936|1945|cavalry:2
+RNG|head|Wang Jingwei|nat|1940|1944|appeaser
+RNG|head|Chen Gongbo|nat|1944|1945|caretaker
+RNG|economy|Zhou Fohai|nat|1940|1945|financier
+ETR|head|Khoja Niyaz|nat|1933|1934|revolutionary
+ETR|head|Elihan Tore|nat|1944|1946|revolutionary
+ETR|head|Ehmetjan Qasimi|soc|1946|1949|revolutionary
+MON|head|Bogd Khan|con|1911|1924|caretaker
+MON|head|Damdin Sukhbaatar|soc|1921|1923|revolutionary
+MON|head|Khorloogiin Choibalsan|soc|1928|1952|autocrat
+MON|general|Khatanbaatar Magsarjav|-|1912|1927|cavalry:3
+TIB|head|13th Dalai Lama|con|1912|1933|reformer
+TIB|head|Reting Rinpoche|con|1934|1941|caretaker
+TIB|general|Tsarong Dzasa|-|1913|1930|organiser:2
+KOR|head|Emperor Gojong|con|1897|1907|caretaker
+KOR|head|Yi Wan-yong|con|1905|1910|appeaser
+JAP|general|Kodama Gentaro|-|1900|1906|logistics:5
+JAP|general|Oku Yasukata|-|1900|1911|infantry:3
+JAP|general|Nozu Michitsura|-|1900|1908|infantry:3
+JAP|general|Kamio Mitsuomi|-|1910|1916|siege:3
+JAP|general|Ishiwara Kanji|-|1928|1941|mobile:4
+JAP|general|Itagaki Seishiro|-|1931|1945|offensive:3
+JAP|general|Doihara Kenji|-|1931|1945|infantry:2
+JAP|general|Matsui Iwane|-|1935|1938|infantry:2
+JAP|general|Hata Shunroku|-|1937|1945|infantry:3
+JAP|general|Umezu Yoshijiro|-|1934|1945|organiser:3
+RUS|general|Yevgeni Alekseyev|-|1900|1905|organiser:1
+RUS|general|Nikolai Linevich|-|1900|1906|infantry:2
+RUS|general|Anatoly Stessel|-|1900|1905|defensive:1
+RUS|general|Roman Kondratenko|-|1900|1904|defensive:4
+RUS|general|Vasily Blyukher|-|1921|1938|offensive:4
+RUS|general|Rodion Malinovsky|-|1941|1957|mobile:5
+GBR|general|Alfred Gaselee|-|1900|1906|infantry:3
+GBR|general|Orde Wingate|-|1940|1944|mobile:4
+USA|general|Arthur MacArthur|-|1900|1902|infantry:3
+USA|general|Claire Chennault|-|1937|1945|logistics:3
 SPA|head|Antonio Maura|con|1903|1921|reformer
 SPA|head|José Canalejas|lib|1910|1912|reformer
 SPA|head|Eduardo Dato|con|1913|1921|caretaker
@@ -573,6 +777,10 @@ POL|general|Władysław Anders|-|1930|1946|cavalry:3
                       new[] { "Pasha", "Bey", "Efendi", "Rauf", "Nazım", "Şükrü", "Fethi", "Hilmi", "Refet", "Adnan" }),
             ["zh"] = (new[] { "Wang", "Li", "Zhang", "Liu", "Chen", "Yang", "Zhao", "Huang", "Zhou", "Wu" },
                       new[] { "Shiqi", "Tingfang", "Zhijiang", "Yuanhong", "Qichao", "Kunshan", "Jingwei", "Zhongkai", "Hanmin", "Yixian" }),
+            ["ko"] = (new[] { "Kim", "Yi", "Pak", "Choe", "Chong", "Kang", "Cho", "Yun", "Chang", "Im" },
+                      new[] { "Ok-gyun", "Wan-yong", "Chae-pil", "Chang-ho", "Kyu-sik", "Sung-man", "Ku", "Chun-yong", "Pong-chang", "Il-sung" }),
+            ["mn"] = (new[] { "Damdin", "Tserendorj", "Bodoo", "Dogsom", "Genden", "Amar", "Dashi", "Jamyang", "Togtokh", "Sonom" },
+                      new[] { "Bavuu", "Namnansuren", "Sanjaa", "Bat-Ochir", "Dorj", "Gombo", "Tseveen", "Luvsan", "Batbayar", "Choijil" }),
             ["asi"] = (new[] { "Chao", "Prince", "Phraya", "Reza", "Ahmad", "Mohammed", "Abdul", "Haile", "Faisal", "Ali" },
                        new[] { "Phahon", "Pibulsonggram", "Pahlavi", "Qavam", "Pasha", "Selassie", "al-Said", "Khan", "Rashid", "Zaghloul", "Sidqi" }),
         };
@@ -586,7 +794,9 @@ POL|general|Władysław Anders|-|1930|1946|cavalry:3
             "RUS" or "UKR" => "ru",
             "JAP" => "jp",
             "OTT" or "TUR" => "tr",
-            "CHI" or "MAN" => "zh",
+            "CHI" or "MAN" or "KMT" or "CCP" or "ANH" or "ZHI" or "FNG" or "SHX" or "GXI" or "YUN" or "SZC" or "GMJ" or "MAC" or "XNJ" or "RNG" => "zh",
+            "KOR" or "NKO" or "SKO" => "ko",
+            "MON" or "MNG" or "TUV" or "TIB" => "mn",
             "NET" or "BEL" or "LUX" or "SWE" or "NOR" or "DEN" or "SWI" or "FIN" or "HUN" => "ger",
             "SPA" or "POR" or "MEX" or "ARG" or "BRA" or "CHL" or "COL" or "PER" or "VEN" or "URU" or "PAR" or "BOL" or "ECU" or "CUB" or "GUA" or "HON" or "NIC" or "ELS" or "COS" or "PAN" or "DOM" or "HAI" => "rom",
             "SER" or "BUL" or "ROM" or "CZE" or "YUG" or "MNT" or "LAT" or "LIT" or "EST" => "sla",

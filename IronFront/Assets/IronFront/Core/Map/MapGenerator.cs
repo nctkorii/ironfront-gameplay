@@ -177,6 +177,7 @@ namespace IronFront.Core.Map
                         rings.Add(flat);
                     }
                     Rasterizer.FillPolygon(rings, W, H, region, val);
+                    if (!Projection.Wraps) continue;
                     foreach (int off in new[] { -W, W })
                     {
                         if ((off > 0 && minX >= 0) || (off < 0 && maxX <= W)) continue;
@@ -236,7 +237,8 @@ namespace IronFront.Core.Map
                             for (int dx = -r; dx <= r; dx++)
                             {
                                 if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
-                                int x = ((sx + dx) % W + W) % W, y = sy + dy;
+                                int x = Projection.Col(sx + dx, W), y = sy + dy;
+                                if (x < 0) continue;
                                 if (y < 0 || y >= H) continue;
                                 int i = y * W + x;
                                 if (land[i] == 0 || owner[i] != 0) continue;
@@ -277,7 +279,8 @@ namespace IronFront.Core.Map
                             int ny = y + Dy[k];
                             if (ny < 0 || ny >= H) continue;
                             int nx = x + Dx[k];
-                            if (nx < 0) nx += W; else if (nx >= W) nx -= W;
+                            nx = Projection.Col(nx, W);
+                            if (nx < 0) continue;
                             int n = ny * W + nx;
                             if (land[n] == 0) continue;
                             if (constrained && region[n] != reg) continue;
@@ -316,7 +319,9 @@ namespace IronFront.Core.Map
                     {
                         int ny = y + Dy[k];
                         if (ny < 0 || ny >= H) continue;
-                        int n = ny * W + ((x + Dx[k] + W) % W);
+                        int nxc = Projection.Col(x + Dx[k], W);
+                        if (nxc < 0) continue;
+                        int n = ny * W + nxc;
                         if (land[n] != 0 && owner[n] == 0) { starts2.Add(i); break; }
                     }
                 }
@@ -339,7 +344,9 @@ namespace IronFront.Core.Map
                     {
                         int ny = y + Dy[k];
                         if (ny < 0 || ny >= H) continue;
-                        int n = ny * W + ((x + Dx[k] + W) % W);
+                        int nxc = Projection.Col(x + Dx[k], W);
+                        if (nxc < 0) continue;
+                        int n = ny * W + nxc;
                         if (land[n] == 0) { frontier.Add(i); break; }
                     }
                 }
@@ -360,7 +367,9 @@ namespace IronFront.Core.Map
                         {
                             int ny = y + Dy[k];
                             if (ny < 0 || ny >= H) continue;
-                            int n = ny * W + ((x + Dx[k] + W) % W);
+                            int nxc = Projection.Col(x + Dx[k], W);
+                            if (nxc < 0) continue;
+                            int n = ny * W + nxc;
                             if (land[n] == 0)
                             {
                                 if (stamp[n] != iter && dcur + 1 <= R)
@@ -385,7 +394,9 @@ namespace IronFront.Core.Map
                                     {
                                         int my = cy + Dy[kk];
                                         if (my < 0 || my >= H) continue;
-                                        int m = my * W + ((cx + Dx[kk] + W) % W);
+                                        int mxc = Projection.Col(cx + Dx[kk], W);
+                                        if (mxc < 0) continue;
+                                        int m = my * W + mxc;
                                         if (land[m] != 0)
                                         {
                                             if (owner[m] == 0) { owner[m] = src; comp.Push(m); }
@@ -429,7 +440,9 @@ namespace IronFront.Core.Map
                     {
                         int ny = y + Dy[k];
                         if (ny < 0 || ny >= H) { boundary[i] = 1; continue; }
-                        int n = ny * W + ((x + Dx[k] + W) % W);
+                        int nxc = Projection.Col(x + Dx[k], W);
+                        if (nxc < 0) continue;
+                        int n = ny * W + nxc;
                         if (owner[n] != id) boundary[i] = 1;
                         if (land[n] == 0) coastalP[id] = true;
                     }
@@ -476,7 +489,9 @@ namespace IronFront.Core.Map
                     {
                         int ny = y + Dy[k];
                         if (ny < 0 || ny >= H) continue;
-                        int n = ny * W + ((x + Dx[k] + W) % W);
+                        int nxc = Projection.Col(x + Dx[k], W);
+                        if (nxc < 0) continue;
+                        int n = ny * W + nxc;
                         if (land[n] != 0 || depth[n] != 0) continue;
                         depth[n] = (byte)(depth[p] + 1);
                         renderIds[n] = renderIds[p];
@@ -623,7 +638,9 @@ namespace IronFront.Core.Map
                         {
                             int ny = y + Dy[k];
                             if (ny < 0 || ny >= H) continue;
-                            int n = ny * W + ((x + Dx[k] + W) % W);
+                            int nxc = Projection.Col(x + Dx[k], W);
+                            if (nxc < 0) continue;
+                            int n = ny * W + nxc;
                             if (land[n] != 0 || body[n] >= 0) continue;
                             body[n] = id;
                             q.Push(n);
@@ -646,7 +663,9 @@ namespace IronFront.Core.Map
                 {
                     int ny = y + Dy[k];
                     if (ny < 0 || ny >= H) continue;
-                    int n = ny * W + ((x + Dx[k] + W) % W);
+                    int nxc = Projection.Col(x + Dx[k], W);
+                    if (nxc < 0) continue;
+                    int n = ny * W + nxc;
                     if (land[n] == 0 && bodySizes[body[n]] >= 400) provBodies[id].Add(body[n]);
                 }
             }
@@ -664,7 +683,9 @@ namespace IronFront.Core.Map
                     {
                         int ny = y + Dy[k];
                         if (ny < 0 || ny >= H) continue;
-                        int n = ny * W + ((x + Dx[k] + W) % W);
+                        int nxc = Projection.Col(x + Dx[k], W);
+                        if (nxc < 0) continue;
+                        int n = ny * W + nxc;
                         if (land[n] == 0 && wsrc[n] == 0) { wsrc[n] = owner[i]; wd[n] = 1; q.Push(n); }
                     }
                 }
@@ -677,7 +698,9 @@ namespace IronFront.Core.Map
                     {
                         int ny = y + Dy[k];
                         if (ny < 0 || ny >= H) continue;
-                        int n = ny * W + ((x + Dx[k] + W) % W);
+                        int nxc = Projection.Col(x + Dx[k], W);
+                        if (nxc < 0) continue;
+                        int n = ny * W + nxc;
                         if (land[n] != 0)
                         {
                             int o = owner[n];
@@ -755,7 +778,7 @@ namespace IronFront.Core.Map
                 if (id > 0 && sp < 0) md.Warnings.Add($"province {id} was not placed");
                 int sx = sp >= 0 ? sp % W : 0, sy = sp >= 0 ? sp / W : 0;
                 double cx = area[id] > 0 ? sx + sumDX[id] / area[id] : sx;
-                cx = ((cx % W) + W) % W;
+                cx = Projection.Wraps ? ((cx % W) + W) % W : Math.Max(0, Math.Min(W - 1, cx));
                 int pb = poleBest[id];
                 neighbors[id].Sort();
                 straits[id].Sort();
@@ -796,8 +819,8 @@ namespace IronFront.Core.Map
         }
 
         /// <summary>
-        /// Chamfer distance transform (weights 10/14): distance to the nearest source pixel ×10. The map wraps east–west,
-        /// so neighbours are taken across the date line and the two sweeps run twice to carry distances over the seam.
+        /// Chamfer distance transform (weights 10/14): distance to the nearest source pixel ×10. On a world map the
+        /// neighbours are taken across the date line and the two sweeps run twice to carry distances over the seam.
         /// </summary>
         public static ushort[] Chamfer(byte[] isSource, int W, int H)
         {
@@ -812,7 +835,7 @@ namespace IronFront.Core.Map
                         int i = y * W + x;
                         int v = d[i];
                         if (v == 0) continue;
-                        int xl = x > 0 ? x - 1 : W - 1, xr = x < W - 1 ? x + 1 : 0;
+                        int xl = x > 0 ? x - 1 : Projection.Wraps ? W - 1 : x, xr = x < W - 1 ? x + 1 : Projection.Wraps ? 0 : x;
                         if (d[y * W + xl] + 10 < v) v = d[y * W + xl] + 10;
                         if (y > 0)
                         {
@@ -829,7 +852,7 @@ namespace IronFront.Core.Map
                         int i = y * W + x;
                         int v = d[i];
                         if (v == 0) continue;
-                        int xl = x > 0 ? x - 1 : W - 1, xr = x < W - 1 ? x + 1 : 0;
+                        int xl = x > 0 ? x - 1 : Projection.Wraps ? W - 1 : x, xr = x < W - 1 ? x + 1 : Projection.Wraps ? 0 : x;
                         if (d[y * W + xr] + 10 < v) v = d[y * W + xr] + 10;
                         if (y < H - 1)
                         {

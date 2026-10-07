@@ -12,7 +12,7 @@ namespace IronFront.Core.Sim
     public enum ArmyState { Idle, Moving, Embarking, Embarked, Disembarking, Garrisoned, Entrenched, Encamped, InCombat, Retreating, Reorganizing }
 
     /// <summary>The kinds of standing order a force can be given.</summary>
-    public enum OrderType { Move, Attack, Garrison, Embark, Follow, Support, Reinforce, Redeploy }
+    public enum OrderType { Move, Attack, Garrison, Embark, Follow, Support, Reinforce, Redeploy, Hunt }
 
     public enum OrderStatus { Queued, Active, Paused, Blocked, Completed, Cancelled, Failed }
 
@@ -36,7 +36,7 @@ namespace IronFront.Core.Sim
         public OrderStatus Status = OrderStatus.Active;
         /// <summary>The places still to reach, in order (the first is the one marched to now).</summary>
         public List<Waypoint> Route = new List<Waypoint>();
-        /// <summary>For follow and support: the formation (corps) followed.</summary>
+        /// <summary>For follow and support: the formation (corps) followed; for hunt: the enemy division pursued.</summary>
         public int Target;
         /// <summary>Day issued, and day of the last route planned for it.</summary>
         public int Issued, Planned = -1;
@@ -61,7 +61,7 @@ namespace IronFront.Core.Sim
 
         public static ArmyState StateOf(Unit u)
         {
-            if (u.Battle != 0) return ArmyState.InCombat;
+            if (u.Battle != 0 || u.Defending != 0) return ArmyState.InCombat;
             var t = u.Transit;
             if (t != null) return t.Wait > 0 ? ArmyState.Embarking : t.Unload > 0 ? ArmyState.Disembarking : ArmyState.Embarked;
             if (u.RetreatDays > 0) return ArmyState.Retreating;
@@ -206,6 +206,9 @@ namespace IronFront.Core.Sim
                     case OrderType.Support:
                         Accompany(g, grp, o);
                         break;
+                    case OrderType.Hunt:
+                        Pursue(g, grp, o);
+                        break;
                     default:
                         Carry(g, grp, o);
                         break;
@@ -226,7 +229,7 @@ namespace IronFront.Core.Sim
             foreach (var u in group)
             {
                 var o = u.Order;
-                if (o == null || !o.Live || o.Type == OrderType.Follow || o.Type == OrderType.Support) continue;
+                if (o == null || !o.Live || o.Type == OrderType.Follow || o.Type == OrderType.Support || o.Type == OrderType.Hunt) continue;
                 var wp = o.Next;
                 if (wp == null || wp.Prov != u.Prov || u.Path.Count > 0) continue;
                 if (wp.X >= 0 && u.GoalProv == u.Prov) continue; // still walking to the spot
@@ -246,6 +249,7 @@ namespace IronFront.Core.Sim
                 var o = l[0].Order;
                 o.Planned = -1;
                 if (o.Type == OrderType.Follow || o.Type == OrderType.Support) Accompany(g, l, o);
+                else if (o.Type == OrderType.Hunt) Pursue(g, l, o);
                 else Carry(g, l, o);
             }
         }
@@ -325,6 +329,65 @@ namespace IronFront.Core.Sim
             else foreach (var u in grp) u.Order.Status = OrderStatus.Active;
         }
 
+        /// <summary>
+        /// Attack an enemy division: march on the province it stands in and attack it there, and if it falls back, go
+        /// after it, until it is destroyed, out of reach, or at sea.
+        /// </summary>
+        static void Pursue(GameState g, List<Unit> grp, Order o)
+        {
+            var lead = grp[0];
+            if (!g.Units.TryGetValue(o.Target, out var t) || !Q.AtWar(g, lead.Owner, t.Owner))
+            {
+                foreach (var u in grp) Finish(g, u, OrderStatus.Completed, g.Units.ContainsKey(o.Target) ? "no longer at war with it" : "the enemy division is destroyed");
+                foreach (var u in grp) if (u.Path.Count > 0 && u.Battle == 0) { u.Path.Clear(); u.EdgeKm = 0; if (Military.Moving(u.Stance)) u.Stance = Stance.Idle; }
+                Cache.TouchUnits(g);
+                return;
+            }
+            if (t.Transit != null) { Halt(g, grp, OrderStatus.Blocked, $"{t.Name} is at sea"); return; }
+            int goal = t.Prov;
+            o.Route.Clear();
+            o.Route.Add(new Waypoint { Prov = goal });
+            if (lead.Prov == goal) return;
+            // already marching on it
+            if (grp.Any(u => u.Path.Count > 0) && grp[0].Path[grp[0].Path.Count - 1] == goal) return;
+            if (o.Planned == g.Day && grp.Any(u => u.Path.Count > 0)) return;
+            var res = Military.MoveUnits(g, grp, goal, through: true, keepOrder: true);
+            if (!res.Moved)
+            {
+                // no road leads through: fight forward instead — attack the enemy province next door nearest the quarry
+                var here = g.Provinces[lead.Prov];
+                var tp = g.Provinces[goal];
+                foreach (int nb in here.Neighbors.OrderBy(x => Q.WrapDist(g.Provinces[x], tp)))
+                {
+                    var q = g.Provinces[nb];
+                    if (Q.WrapDist(q, tp) >= Q.WrapDist(here, tp)) break;
+                    if (!Q.AtWar(g, lead.Owner, q.Controller) && Q.HostileUnitsIn(g, lead.Owner, nb).Count == 0) continue;
+                    res = Military.MoveUnits(g, grp, nb, through: true, keepOrder: true);
+                    if (res.Moved) break;
+                }
+            }
+            foreach (var u in grp) u.Order.Planned = g.Day;
+            if (!res.Moved) Halt(g, grp, g.Day - o.Issued < 30 ? OrderStatus.Blocked : OrderStatus.Failed, res.Reason ?? $"cannot reach {t.Name}");
+            else foreach (var u in grp) { u.Order.Status = OrderStatus.Active; u.Order.Reason = null; }
+        }
+
+        /// <summary>Order a group to attack an enemy division wherever it goes.</summary>
+        public static string Hunt(GameState g, List<Unit> units, int target)
+        {
+            if (!g.Units.TryGetValue(target, out var t)) return "No such division";
+            var own = units.Where(u => u.Transit == null && u.RetreatDays <= 0).ToList();
+            if (own.Count == 0) return "Select troops of ours first";
+            if (!Q.AtWar(g, own[0].Owner, t.Owner)) return $"We are not at war with {Names.Nation(g, t.Owner)}";
+            foreach (var grp in own.GroupBy(u => u.Prov).Select(x => x.ToList()))
+            {
+                Issue(g, grp, OrderType.Hunt, new[] { new Waypoint { Prov = t.Prov } }, target);
+                foreach (var u in grp) u.Order.Planned = -1;
+                Kick(g, grp);
+            }
+            Cache.TouchUnits(g);
+            return null;
+        }
+
         /// <summary>Forces held in reserve move up to battles their side is fighting within a few days' march.</summary>
         static void ReserveDay(GameState g)
         {
@@ -402,7 +465,7 @@ namespace IronFront.Core.Sim
                 if (o != null)
                 {
                     if (o.Live && (o.Type == OrderType.Follow || o.Type == OrderType.Support) && !g.Formations.ContainsKey(o.Target)) { o.Status = OrderStatus.Cancelled; o.Reason = "formation gone"; }
-                    if (o.Live && o.Route.Count == 0 && o.Type != OrderType.Follow && o.Type != OrderType.Support) { o.Status = OrderStatus.Completed; }
+                    if (o.Live && o.Route.Count == 0 && o.Type != OrderType.Follow && o.Type != OrderType.Support && o.Type != OrderType.Hunt) { o.Status = OrderStatus.Completed; }
                     o.Route.RemoveAll(w => w.Prov <= 0 || w.Prov >= g.Provinces.Length);
                 }
                 if (u.Formation > 0 && g.Formations.TryGetValue(u.Formation, out var f) && f.Owner != u.Owner) { u.Formation = 0; Repair(g, u, "in another nation's formation"); }
@@ -447,6 +510,7 @@ namespace IronFront.Core.Sim
                 case OrderType.Follow: return $"Following {Formations.Get(g, o.Target)?.Name ?? "a formation"}";
                 case OrderType.Support: return $"Supporting {Formations.Get(g, o.Target)?.Name ?? "a formation"}";
                 case OrderType.Reinforce: return $"Reinforcing at {Place(o.Next)}";
+                case OrderType.Hunt: return g.Units.TryGetValue(o.Target, out var hunted) ? $"Attacking {hunted.Name} at {g.Provinces[hunted.Prov].Name}" : "Attacking an enemy division";
                 case OrderType.Attack: return $"Attacking towards {Place(o.Route.LastOrDefault())}";
                 case OrderType.Garrison: return $"Into {Place(o.Next)}";
                 case OrderType.Embark: return $"By sea to {Place(o.Route.LastOrDefault())}";

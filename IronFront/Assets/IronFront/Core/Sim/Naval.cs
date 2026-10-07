@@ -24,23 +24,20 @@ namespace IronFront.Core.Sim
 
         static readonly Dictionary<string, int> NavalBases = new Dictionary<string, int>
         {
-            ["London"] = 3, ["Southampton"] = 3, ["Exeter"] = 3, ["Edinburgh"] = 2, ["Glasgow"] = 3, ["Newcastle"] = 3, ["Belfast"] = 2, ["Cork"] = 2,
-            ["Alexandria"] = 2, ["Bombay"] = 2, ["Halifax"] = 2, ["Cape Town"] = 2, ["Sydney"] = 2, ["Singapore"] = 2, ["Calcutta"] = 1,
-            ["Kiel"] = 3, ["Bremen"] = 3, ["Hamburg"] = 3, ["Danzig"] = 2, ["Stettin"] = 2, ["Tsingtao"] = 1,
-            ["Rennes"] = 3, ["Marseille"] = 3, ["Rouen"] = 2, ["Bordeaux"] = 2, ["Nantes"] = 2, ["Algiers"] = 2, ["Tunis"] = 1,
-            ["Trieste"] = 3, ["Genoa"] = 3, ["Naples"] = 3, ["Bari"] = 2, ["Venice"] = 2, ["Palermo"] = 1,
-            ["St. Petersburg"] = 3, ["Crimea"] = 3, ["Odessa"] = 2, ["Riga"] = 1, ["Libau"] = 2, ["Vladivostok"] = 2, ["Port Arthur"] = 2,
-            ["Tokyo"] = 3, ["Hiroshima"] = 3, ["Osaka"] = 2, ["Fukuoka"] = 2,
-            ["New York"] = 3, ["Philadelphia"] = 3, ["Richmond"] = 3, ["Boston"] = 2, ["San Francisco"] = 3, ["Seattle"] = 2, ["New Orleans"] = 1, ["Hawaii"] = 1,
-            ["Constantinople"] = 2, ["Smyrna"] = 1, ["Amsterdam"] = 2, ["Rotterdam"] = 2, ["Antwerp"] = 2, ["Copenhagen"] = 2, ["Stockholm"] = 2,
-            ["Lisbon"] = 2, ["Buenos Aires"] = 2, ["Shanghai"] = 1,
+            ["Tokyo"] = 3, ["Hiroshima"] = 3, ["Nagasaki"] = 3, ["Osaka"] = 2, ["Fukuoka"] = 2, ["Hakodate"] = 1, ["Naha"] = 1, ["Takao"] = 1,
+            ["Port Arthur"] = 2, ["Vladivostok"] = 2, ["Nikolayevsk"] = 1, ["Tsingtao"] = 1, ["Weihaiwei"] = 2, ["Hong Kong"] = 3,
+            ["Shanghai"] = 2, ["Foochow"] = 2, ["Tientsin"] = 1, ["Chefoo"] = 1, ["Canton"] = 1, ["Amoy"] = 1, ["Ningpo"] = 1, ["Macau"] = 1,
+            ["Singapore"] = 2, ["Penang"] = 1, ["Bombay"] = 2, ["Calcutta"] = 1, ["Madras"] = 1, ["Colombo"] = 1, ["Trincomalee"] = 2, ["Rangoon"] = 1,
+            ["Saigon"] = 2, ["Haiphong"] = 1, ["Kwangchowan"] = 1, ["Manila"] = 2, ["Batavia"] = 2, ["Surabaya"] = 2, ["Bangkok"] = 1,
+            ["Fusan"] = 1, ["Seoul"] = 1, ["Guam"] = 1,
         };
 
         /// <summary>Troopships and requisitioned liners at hand in 1900 (the merchant marines differed enormously).</summary>
         static readonly Dictionary<string, int> Troopships = new Dictionary<string, int>
         {
             ["GBR"] = 40, ["FRA"] = 14, ["GER"] = 14, ["USA"] = 12, ["JAP"] = 10, ["ITA"] = 8, ["RUS"] = 8, ["AUH"] = 4, ["OTT"] = 4, ["SPA"] = 6,
-            ["HOL"] = 6, ["NOR"] = 4, ["SWE"] = 4, ["GRE"] = 3, ["DEN"] = 2, ["POR"] = 3, ["BRA"] = 2, ["ARG"] = 2, ["CHI"] = 2, ["BEL"] = 2,
+            ["HOL"] = 6, ["NOR"] = 4, ["SWE"] = 4, ["GRE"] = 3, ["DEN"] = 2, ["POR"] = 3, ["BRA"] = 2, ["ARG"] = 2, ["CHI"] = 3, ["BEL"] = 2,
+            ["SIA"] = 1, ["KOR"] = 1, ["KMT"] = 2,
         };
 
         /// <summary>Harbours of 1900: the great naval bases, the commercial ports of the industrial nations, and colonial roadsteads.</summary>
@@ -148,10 +145,12 @@ namespace IronFront.Core.Sim
 
         static string FleetName(GameState g, Nation n, int index, Province at)
         {
-            // distant stations are named for the waters they keep, not the order they were formed in
-            if (index > 0 && Station(n.Tag, at.Lat, at.Lon) is string station) return station;
+            // the powers' squadrons in Asia are named for the waters they keep, not the order they were formed in
+            if (Station(n.Tag, at.Lat, at.Lon) is string station) return station;
             switch (n.Tag)
             {
+                case "CHI": return index == 0 ? "Beiyang Fleet" : "Nanyang Fleet";
+                case "KMT": return index == 0 ? "Nationalist Navy" : $"{at.Name} Squadron";
                 case "GBR": return index == 0 ? "Channel Fleet" : index == 1 ? "Mediterranean Fleet" : "China Station";
                 case "GER": return index == 0 ? "Hochseeflotte" : "Ostasiengeschwader";
                 case "FRA": return index == 0 ? "Escadre du Nord" : "Escadre de la Méditerranée";

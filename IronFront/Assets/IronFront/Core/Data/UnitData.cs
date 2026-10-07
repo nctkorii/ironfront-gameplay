@@ -19,6 +19,13 @@ namespace IronFront.Core.Data
         /// </summary>
         public int Days;
         public double Atk, Def;
+        /// <summary>
+        /// The division's fighting values as in Hearts of Iron IV: organisation (cohesion) and HP (the strength pool),
+        /// soft and hard attack (attacks an hour against unarmoured and armoured targets), defense (attacks it can absorb
+        /// when attacked) and breakthrough (the same when it is the attacker), hardness (how much of it is armoured),
+        /// armour and piercing, and the frontage it takes in a battle.
+        /// </summary>
+        public double Org, Hp, SoftAtk, HardAtk, Defense, Breakthrough, Hardness, Armor, Piercing, Width;
         /// <summary>March speed on a good road, km per day.</summary>
         public double Speed;
         public bool Motor;
@@ -56,28 +63,36 @@ namespace IronFront.Core.Data
             [UnitType.Inf] = new LandUnitDef
             {
                 Type = UnitType.Inf, Id = "inf", Name = "Infantry Division", Short = "INF", Cost = 1_500_000, Upkeep = 312_500, Men = 15_000, Days = 3,
-                Atk = 4, Def = 5, Speed = 24, Desc = "15,000 riflemen with machine-gun companies, field kitchens and horse-drawn trains. Cheap, sturdy, good at holding ground.",
+                Atk = 4, Def = 5, Speed = 24,
+                Org = 60, Hp = 200, SoftAtk = 48, HardAtk = 4, Defense = 170, Breakthrough = 22, Hardness = 0, Armor = 0, Piercing = 4, Width = 18,
+                Desc = "15,000 riflemen with machine-gun companies, field kitchens and horse-drawn trains. Cheap, sturdy, good at holding ground.",
             },
             [UnitType.Cav] = new LandUnitDef
             {
                 Type = UnitType.Cav, Id = "cav", Name = "Cavalry Division", Short = "CAV", Cost = 2_000_000, Upkeep = 200_000, Men = 7_000, Days = 3,
-                Atk = 5, Def = 3, Speed = 36, Desc = "Seven thousand sabres and 8,000 horses. Fast scouts and raiders — until they meet a machine gun.",
+                Atk = 5, Def = 3, Speed = 36,
+                Org = 70, Hp = 120, SoftAtk = 34, HardAtk = 2, Defense = 90, Breakthrough = 28, Hardness = 0, Armor = 0, Piercing = 2, Width = 12,
+                Desc = "Seven thousand sabres and 8,000 horses. Fast scouts and raiders — until they meet a machine gun.",
             },
             [UnitType.Art] = new LandUnitDef
             {
                 Type = UnitType.Art, Id = "art", Name = "Artillery Brigade", Short = "ART", Cost = 1_800_000, Upkeep = 125_000, Men = 4_000, Days = 4,
-                Atk = 7, Def = 3, Speed = 20, Desc = "72 field guns and howitzers. Breaks fortifications and entrenched defenders; weak on its own.",
+                Atk = 7, Def = 3, Speed = 20,
+                Org = 30, Hp = 60, SoftAtk = 85, HardAtk = 10, Defense = 35, Breakthrough = 12, Hardness = 0, Armor = 0, Piercing = 12, Width = 9,
+                Desc = "72 field guns and howitzers. Breaks fortifications and entrenched defenders; weak on its own.",
             },
             [UnitType.Tank] = new LandUnitDef
             {
                 Type = UnitType.Tank, Id = "tank", Name = "Armoured Division", Short = "ARM", Cost = 6_000_000, Upkeep = 450_000, Men = 10_000, Days = 10,
                 Atk = 12, Def = 5, Speed = 40, Motor = true, OilPeace = 4_000, OilWar = 15_000, Tech = "tanks",
+                Org = 40, Hp = 150, SoftAtk = 80, HardAtk = 40, Defense = 90, Breakthrough = 150, Hardness = 0.65, Armor = 25, Piercing = 30, Width = 24,
                 Desc = "Tanks, half-tracks and motorised support. Punches through trenches and exploits breakthroughs. Burns oil.",
             },
             [UnitType.Mot] = new LandUnitDef
             {
                 Type = UnitType.Mot, Id = "mot", Name = "Motorised Division", Short = "MOT", Cost = 3_500_000, Upkeep = 400_000, Men = 15_000, Days = 6,
                 Atk = 6, Def = 6, Speed = 45, Motor = true, OilPeace = 2_500, OilWar = 9_000, Tech = "motorization",
+                Org = 60, Hp = 200, SoftAtk = 48, HardAtk = 5, Defense = 170, Breakthrough = 26, Hardness = 0.15, Armor = 0, Piercing = 5, Width = 18,
                 Desc = "Truck-borne infantry that keeps pace with the tanks. Burns oil.",
             },
         };
@@ -98,6 +113,12 @@ namespace IronFront.Core.Data
             [AirType.RCN] = new AirDef { Type = AirType.RCN, Id = "rcn", Name = "Reconnaissance Wing", Cost = 300_000, Upkeep = 18_000, Power = 0.2, Aircraft = 24, Crew = 150, Months = 2, OilPeace = 400, OilWar = 1_200, Range = 350, Tech = "aerial_recon", Desc = "Two dozen observation aircraft with cameras: survey enemy cities, bases and troop concentrations in full detail." },
             [AirType.NAV] = new AirDef { Type = AirType.NAV, Id = "nav", Name = "Maritime Patrol Wing", Cost = 700_000, Upkeep = 40_000, Power = 0.8, Aircraft = 18, Crew = 300, Months = 4, OilPeace = 900, OilWar = 3_000, Range = 700, Tech = "seaplanes", Desc = "Flying boats and patrol bombers: find fleets and convoys at sea, and hunt submarines." },
             [AirType.TRN] = new AirDef { Type = AirType.TRN, Id = "trn", Name = "Air Transport Wing", Cost = 600_000, Upkeep = 35_000, Power = 0, Aircraft = 30, Crew = 250, Months = 3, OilPeace = 800, OilWar = 2_500, Range = 800, Tech = "air_transport", Desc = "Transport aircraft: fly supplies to cut-off or distant troops." },
+        };
+
+        /// <summary>Battle frontage of a province by terrain (HOI4's combat widths): how many divisions fight at once.</summary>
+        public static readonly Dictionary<char, double> CombatWidth = new Dictionary<char, double>
+        {
+            ['P'] = 90, ['F'] = 84, ['H'] = 80, ['M'] = 75, ['D'] = 90, ['J'] = 84, ['S'] = 78, ['T'] = 80,
         };
 
         public static readonly Dictionary<char, double> TerrainDef = new Dictionary<char, double>

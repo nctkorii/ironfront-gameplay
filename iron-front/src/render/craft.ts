@@ -50,7 +50,7 @@ function livery(tag: string, nationColor: string): Livery {
 }
 
 function tint(g: THREE.BufferGeometry, hex: string) {
-  const c = new THREE.Color(hex).convertSRGBToLinear();
+  const c = new THREE.Color(hex);
   const n = g.getAttribute('position').count;
   const col = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }

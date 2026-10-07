@@ -31,7 +31,9 @@ export function useCall<T>(method: string | null, args: object, deps: unknown[])
  * not fit turns over like the leaves of a file (the arrows, the dots or the mouse wheel).
  * `flow={false}` keeps a panel that lays itself out (the research tree, the negotiation table) as it is.
  */
-export function PanelShell({ title, icon, children, wide, sub, flow = true }: { title: string; icon: string; children: any; wide?: boolean; sub?: string; flow?: boolean }) {
+// (the department windows scroll down, as in HOI4: laid out in side-by-side pages, tall blocks that could not be split
+// jumped to the next page and left holes; `flow` keeps that layout for anyone who asks for it)
+export function PanelShell({ title, icon, children, wide, sub, flow = false }: { title: string; icon: string; children: any; wide?: boolean; sub?: string; flow?: boolean }) {
   useStore();
   const box = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);

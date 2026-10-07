@@ -8,7 +8,7 @@
 // so drawing the world's towns costs a handful of calls.
 import * as THREE from 'three';
 import type { View } from '../types';
-import { MAP_W, nearestCopy, pxToWorld, type MapData } from '../map/world';
+import { MAP_W, WORLD_PER_PX, WORLD_W, latOfPx, lonOfPx, nearestCopy, pxToWorld, type MapData } from '../map/world';
 import { groundY } from './ground';
 import type { MapRenderer } from './MapRenderer';
 
@@ -40,12 +40,8 @@ function rng(seed: number) {
   };
 }
 
-/** Latitude of a map row (Miller projection, 80°N to 58°S). */
-export function latOf(py: number) {
-  const yTop = 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * (80 * Math.PI) / 180));
-  const my = yTop - py / (MAP_W / (2 * Math.PI));
-  return ((Math.atan(Math.exp(my / 1.25)) - Math.PI / 4) / 0.4) * (180 / Math.PI);
-}
+/** Latitude of a map row. */
+export const latOf = latOfPx;
 
 type TownStyle = 'europe' | 'mideast' | 'eastasia' | 'tropics' | 'americas';
 
@@ -61,14 +57,15 @@ const WALLS: Record<TownStyle, string[]> = {
   europe: ['#e6dcc8', '#d9ccb1', '#cbb89a', '#efe7d6', '#bfa888'],
   americas: ['#e8e2d4', '#c8b8a0', '#b8a48c', '#d8d0c0'],
   mideast: ['#d8c49c', '#cdb58a', '#e2d2ae', '#c4a878'],
-  eastasia: ['#cfc6b4', '#bdb29c', '#a89c86', '#d8cfbd'],
+  eastasia: ['#d8d1c2', '#cbc2ae', '#bfb5a0', '#e2dbcc'],
   tropics: ['#d8c8a8', '#c8b088', '#e0d4b8'],
 };
 const ROOFS: Record<TownStyle, string[]> = {
   europe: ['#b8583c', '#a44a34', '#7a7c84', '#c0643e'],
   americas: ['#5a5654', '#7a4a3a', '#6a6a6e'],
   mideast: [],
-  eastasia: ['#4a4c52', '#3e4046', '#5a5046'],
+  // grey clay tiles, weathered pale (dark slate reads as a black blot from above)
+  eastasia: ['#80848c', '#737780', '#8c877d'],
   tropics: ['#8a6a40', '#7a5a36', '#9a7a4a'],
 };
 
@@ -95,7 +92,7 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
     const ab = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     const ad = new THREE.Vector3(d[0] - a[0], d[1] - a[1], d[2] - a[2]);
     const n = ab.cross(ad).normalize();
-    c.set(hex).convertSRGBToLinear();
+    c.set(hex);
     for (const v of [a, b, d]) {
       pos.push(v[0], v[1], v[2]);
       nrm.push(n.x, n.y, n.z);
@@ -126,9 +123,52 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
   const walls = WALLS[style], roofs = ROOFS[style];
   const size = Math.sqrt(Math.max(20, popK)) ;
   const houses = Math.max(5, Math.min(46, Math.round(dev * 2.6 + size * 0.45 + (capital ? 10 : 0))));
-  const radius = 8 + dev * 1.6 + size * 0.25 + (capital ? 6 : 0);
+  let radius = 8 + dev * 1.6 + size * 0.25 + (capital ? 6 : 0);
+  // a Chinese prefectural seat: a square brick wall with gate towers and corner towers round a grid of streets and
+  // courtyard houses, the drum tower at the crossing of the two great streets; suburbs outside the gates
+  const walled = style === 'eastasia' && hab >= 3 && (dev >= 2 || popK >= 120 || capital);
+  if (walled) {
+    const S = Math.round(Math.max(13, radius * 0.95));
+    const cell = 6.5;
+    const fill = Math.min(0.92, 0.45 + dev * 0.07 + (capital ? 0.2 : 0));
+    for (let gx = -S + cell * 0.8; gx < S - 2; gx += cell)
+      for (let gz = -S + cell * 0.8; gz < S - 2; gz += cell) {
+        if (Math.abs(gx) < 3.2 || Math.abs(gz) < 3.2) continue; // the great streets
+        if (Math.abs(gx) < 6 && Math.abs(gz) < 6) continue; // the square round the drum tower
+        if (r() > fill) continue;
+        const w = 4.6 + r() * 0.8, d = 4.6 + r() * 0.8, h = 2.6 + r() * 0.8 + (dev >= 7 && r() < 0.3 ? 3 : 0);
+        const rot = (r() < 0.5 ? 0 : Math.PI / 2) + (r() - 0.5) * 0.04;
+        box(gx, gz, w, d, h, rot, walls[Math.floor(r() * walls.length)]);
+        roof(gx, gz, w, d, 1.5 + w * 0.15, rot, h, roofs[Math.floor(r() * roofs.length)]);
+      }
+    const fortH = 3.4 + fort * 0.9, thick = 2.2 + fort * 0.5;
+    const brick = '#8d867a', top = '#a29a8a', tower = '#9a2f24', tile = '#5c6068';
+    for (const [x, z, w, d] of [[0, -S, 2 * S + thick, thick], [0, S, 2 * S + thick, thick], [-S, 0, thick, 2 * S], [S, 0, thick, 2 * S]] as const) {
+      box(x, z, w, d, fortH, 0, brick);
+      box(x, z, w * (w > d ? 1 : 0.55), d * (d > w ? 1 : 0.55), 0.35, 0, top, fortH);
+    }
+    for (const [x, z] of [[-S, -S], [S, -S], [-S, S], [S, S]]) {
+      box(x, z, thick + 2, thick + 2, fortH + 1.4, 0, brick);
+      roof(x, z, thick + 1.4, thick + 1.4, 1.6, 0, fortH + 1.4, tile);
+    }
+    for (const [x, z, rot] of [[0, -S, 0], [0, S, 0], [-S, 0, Math.PI / 2], [S, 0, Math.PI / 2]]) {
+      box(x, z, 6, thick + 1.6, fortH + 0.6, rot, brick);
+      box(x, z, 5, thick + 1, 2.4, rot, tower, fortH + 0.6);
+      roof(x, z, 5.4, thick + 1.4, 2, rot, fortH + 3, tile);
+    }
+    // suburbs strung out along the roads from the gates
+    const sub = Math.min(18, Math.round(houses * 0.35));
+    for (let i = 0; i < sub; i++) {
+      const side = i % 4, along = S + 4 + r() * (6 + size * 0.3), across = (r() - 0.5) * 9;
+      const [x, z] = side === 0 ? [across, -along] : side === 1 ? [across, along] : side === 2 ? [-along, across] : [along, across];
+      const w = 3.8 + r() * 1.4, d = 3.4 + r() * 1.2, h = 2.4 + r() * 0.8, rot = side < 2 ? 0 : Math.PI / 2;
+      box(x, z, w, d, h, rot, walls[Math.floor(r() * walls.length)]);
+      roof(x, z, w, d, 1.3 + w * 0.15, rot, h, roofs[Math.floor(r() * roofs.length)]);
+    }
+    radius = S + 6;
+  }
   // the core: taller blocks in cities
-  for (let i = 0; i < houses; i++) {
+  for (let i = 0; i < (walled ? 0 : houses); i++) {
     const a = r() * Math.PI * 2, dist = Math.pow(r(), 0.7) * radius;
     const x = Math.cos(a) * dist, z = Math.sin(a) * dist;
     const rot = Math.round(r() * 2) * (Math.PI / 2) + (r() - 0.5) * 0.12;
@@ -158,7 +198,13 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
     box(0, 0, 7, 5, 3, 0, '#8a3a2a', 8.5);
     roof(0, 0, 7, 5, 2.5, 0, 11.5, '#3a3c42');
   }
-  if (capital) {
+  if (capital && style === 'eastasia') {
+    // the seat of government: red-walled halls under yellow glazed tiles, one behind another on the axis
+    box(-12, 8, 16, 9, 5, 0, '#9a2f24');
+    roof(-12, 8, 16, 9, 3.6, 0, 5, '#d4a73a');
+    box(-12, 18, 12, 7, 4, 0, '#9a2f24');
+    roof(-12, 18, 12, 7, 3, 0, 4, '#d4a73a');
+  } else if (capital) {
     // the seat of government: a palace with a dome
     box(-16, 12, 22, 12, 11, 0, '#ece6d6');
     box(-16, 12, 6, 6, 16, 0, '#e4dcc8');
@@ -169,7 +215,7 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
   const halls = Math.min(10, ind);
   for (let k = 0; k < halls; k++) {
     const row = Math.floor(k / 5), colk = k % 5;
-    const fx = radius * 0.75 + colk * 12, fz = 10 + row * 12;
+    const fx = walled ? radius + 2 + colk * 12 : radius * 0.75 + colk * 12, fz = 10 + row * 12;
     box(fx, fz, 10, 8, 5.5, 0, k % 2 ? '#b5a18a' : '#a8937a');
     // saw-tooth roof
     for (let s = 0; s < 3; s++) {
@@ -183,8 +229,9 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
     box(fx + 3.5, fz - 5, 1.8, 1.8, 0.8, 0, '#3a3a3a', 20);
     chimneys.push(fx + 3.5, 20.5, fz - 5);
   }
-  // fortifications: a star fort's ramparts around the town, higher and thicker with each level
-  if (fort > 0) {
+  // fortifications: a star fort's ramparts around the town, higher and thicker with each level (a walled Chinese city
+  // raises its own walls instead)
+  if (fort > 0 && !walled) {
     const R = radius + 5 + fort * 2;
     const n = 6;
     const pts: [number, number][] = [];
@@ -205,7 +252,7 @@ function buildTown(id: number, popK: number, dev: number, ind: number, fort: num
       box(mx, mz, thick * 0.5, len + 1, 0.4, rot, fort >= 3 ? '#8a8a7c' : '#a6ad80', hgt);
     }
   }
-  return { pos, nrm, col, chimneys, radius: Math.max(radius, fort > 0 ? radius + 7 + fort * 2.4 : radius) };
+  return { pos, nrm, col, chimneys, radius: Math.max(radius, fort > 0 && !walled ? radius + 7 + fort * 2.4 : radius) };
 }
 
 /** A frontier post: a walled caravanserai or blockhouse with a well, a flag and a few huts. */
@@ -215,7 +262,7 @@ function buildPost(id: number, fort: number, style: TownStyle): TownGeo {
   const c = new THREE.Color();
   const quad = (a: number[], b: number[], d: number[], e: number[], hex: string) => {
     const n = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).cross(new THREE.Vector3(d[0] - a[0], d[1] - a[1], d[2] - a[2])).normalize();
-    c.set(hex).convertSRGBToLinear();
+    c.set(hex);
     for (const v of [a, b, d, a, d, e]) { pos.push(v[0], v[1], v[2]); nrm.push(n.x, n.y, n.z); col.push(c.r, c.g, c.b); }
   };
   const box = (x: number, z: number, w: number, d: number, h: number, hex: string) => {
@@ -249,7 +296,10 @@ export class TownLayer {
   group = new THREE.Group();
   private material: THREE.MeshStandardMaterial;
   private smokeMat: THREE.ShaderMaterial;
-  private uniforms = { uTownScale: { value: TOWN_SCALE } };
+  private uniforms = { uTownScale: { value: TOWN_SCALE }, uWorldW: { value: WORLD_W } };
+  /** The towns' lights at night, seen from every height (one soft glow each, sized by the town). */
+  private glow: THREE.Points | null = null;
+  private glowMat: THREE.ShaderMaterial | null = null;
   private chunks = new Map<number, Chunk>();
   /** World units per town metre (fixed). */
   scale = TOWN_SCALE;
@@ -263,12 +313,29 @@ export class TownLayer {
 
   constructor(private r: MapRenderer, private map: MapData) {
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    const tu = r.terrain.uniforms;
     this.material.onBeforeCompile = (s) => {
       s.uniforms.uTownScale = this.uniforms.uTownScale;
+      Object.assign(s.uniforms, { uHour: tu.uHour, uNightK: tu.uNightK, uFrame: tu.uFrame, uWorldW: this.uniforms.uWorldW });
       s.vertexShader = s.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec3 aCentre;\nuniform float uTownScale;')
-        .replace('#include <begin_vertex>', 'vec3 transformed = aCentre + position * uTownScale;')
+        .replace('#include <common>', '#include <common>\nattribute vec3 aCentre;\nuniform float uTownScale;\nvarying vec3 vLocal;\nvarying float vWall;\nvarying float vCx;')
+        .replace('#include <begin_vertex>', 'vec3 transformed = aCentre + position * uTownScale;\nvLocal = position;\nvWall = 1.0 - abs(normal.y);\nvCx = aCentre.x;')
         .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>');
+      // at night the windows light up, a warm glow over the streets
+      s.fragmentShader = s.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uHour, uNightK, uWorldW;\nuniform vec4 uFrame;\nvarying vec3 vLocal;\nvarying float vWall;\nvarying float vCx;')
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            float u = clamp((vCx + uWorldW * 0.5) / uWorldW, 0.0, 1.0);
+            float solar = uHour + (mix(uFrame.x, uFrame.y, u) - 120.0) / 15.0;
+            float night = (1.0 - smoothstep(-0.28, 0.18, cos((solar - 12.0) / 24.0 * 6.2831853))) * uNightK;
+            vec3 cellp = floor(vLocal * vec3(0.9, 1.1, 0.9));
+            float win = step(0.6, fract(sin(dot(cellp, vec3(12.9898, 78.233, 37.719))) * 43758.5453));
+            totalEmissiveRadiance += vec3(1.0, 0.66, 0.3) * night * (vWall * win * 1.5 + 0.06);
+          }`,
+        );
     };
     this.smokeMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -350,6 +417,51 @@ export class TownLayer {
     this.selected = id;
   }
 
+  /** The night glow of every town we know of (rebuilt with the towns). */
+  private buildGlow() {
+    if (!this.glowMat) {
+      const tu = this.r.terrain.uniforms;
+      this.glowMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: { uHour: tu.uHour, uNightK: tu.uNightK, uFrame: tu.uFrame, uWorldW: this.uniforms.uWorldW, uViewH: { value: 900 } },
+        vertexShader: /* glsl */ `
+          uniform float uHour, uNightK, uWorldW, uViewH;
+          uniform vec4 uFrame;
+          attribute float aSize;
+          varying float vA;
+          void main() {
+            float u = clamp((position.x + uWorldW * 0.5) / uWorldW, 0.0, 1.0);
+            float solar = uHour + (mix(uFrame.x, uFrame.y, u) - 120.0) / 15.0;
+            vA = (1.0 - smoothstep(-0.28, 0.18, cos((solar - 12.0) / 24.0 * 6.2831853))) * uNightK;
+            vec4 mv = modelViewMatrix * vec4(position + vec3(0.0, 0.01, 0.0), 1.0);
+            gl_Position = projectionMatrix * mv;
+            gl_PointSize = clamp(uViewH * aSize * 7.0 / -mv.z, 6.0, 90.0);
+            if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          }`,
+        fragmentShader: /* glsl */ `
+          varying float vA;
+          void main() {
+            float r = length(gl_PointCoord - 0.5) * 2.0;
+            float a = (1.0 - smoothstep(0.0, 1.0, r)) * vA;
+            gl_FragColor = vec4(vec3(1.0, 0.64, 0.28) * (a * 1.4 + pow(max(0.0, 1.0 - r), 6.0) * vA * 1.2), a);
+          }`,
+      });
+    }
+    const pos: number[] = [], size: number[] = [];
+    for (const s of this.sites.values()) { pos.push(s.x, s.y, s.z); size.push(s.r); }
+    if (this.glow) { this.group.remove(this.glow); this.glow.geometry.dispose(); this.glow = null; }
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
+    this.glow = new THREE.Points(g, this.glowMat);
+    this.glow.renderOrder = 8;
+    this.glow.frustumCulled = false;
+    this.group.add(this.glow);
+  }
+
   /** Rebuild the chunks whose towns changed (development, industry, forts, capitals, what we know of them). */
   update(v: View, force = false) {
     const capitals = new Set(Object.values(v.nations).filter((n) => n.alive).map((n) => n.capital));
@@ -366,6 +478,7 @@ export class TownLayer {
       if (!l) byChunk.set(k, (l = []));
       l.push(id);
     }
+    let rebuilt = false;
     for (const [k, ids] of byChunk) {
       const key = ids.map((id) => rows[id]).join(';');
       let ch = this.chunks.get(k);
@@ -376,7 +489,9 @@ export class TownLayer {
       }
       ch.key = key;
       this.buildChunk(ch, ids, v, capitals);
+      rebuilt = true;
     }
+    if (rebuilt || !this.glow) this.buildGlow();
   }
 
   private buildChunk(ch: Chunk, ids: number[], v: View, capitals: Set<number>) {
@@ -397,7 +512,7 @@ export class TownLayer {
       if (vis === 0 || (hab === 0 && row[5] <= 0)) continue;
       const ind = vis >= 3 ? row[4] : vis === 2 ? Math.max(0, row[4]) : 0;
       const fort = vis >= 2 ? Math.max(0, row[5]) : 0;
-      const lat = latOf(gp.seedY), lon = (gp.seedX / MAP_W) * 360 - 180;
+      const lat = latOf(gp.seedY), lon = lonOfPx(gp.seedX);
       const t = buildTown(id, row[2], row[3], Math.max(0, ind), fort, capitals.has(id), townStyle(lat, lon), hab);
       const [x, z] = pxToWorld(gp.seedX, gp.seedY);
       const y = groundY(gp.seedX, gp.seedY) - 0.002;
@@ -424,7 +539,7 @@ export class TownLayer {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setAttribute('aCentre', new THREE.Float32BufferAttribute(cen, 3));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(ch.x, 0, ch.z), CHUNK * 0.1 * 0.9);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(ch.x, 0, ch.z), CHUNK * WORLD_PER_PX * 0.9);
     ch.mesh = new THREE.Mesh(g, this.material);
     ch.mesh.renderOrder = 1;
     this.group.add(ch.mesh);
@@ -461,6 +576,7 @@ export class TownLayer {
     }
     this.smokeMat.uniforms.uTime.value = t;
     this.smokeMat.uniforms.uViewH.value = viewportH * 1.1;
+    if (this.glowMat) this.glowMat.uniforms.uViewH.value = viewportH;
     const site = this.selected ? this.sites.get(this.selected) : undefined;
     this.ring.visible = !!site && show;
     if (site) {

@@ -12,8 +12,11 @@ import { structureGeometry } from '../render/structures';
 import { Icon } from './icons';
 import { money, plural } from './fmt';
 
-const CATS: StructureDef['cat'][] = ['City', 'Industry', 'Military', 'Naval', 'Infrastructure'];
-const CAT_ICON: Record<string, string> = { City: 'build', Industry: 'factory', Military: 'fort', Naval: 'ship', Infrastructure: 'rail' };
+/** The tray's tabs: roads and railways (drawn on the map, any shape) first, then the buildings by category. */
+type TrayCat = StructureDef['cat'] | 'Roads';
+const CATS: TrayCat[] = ['Roads', 'City', 'Industry', 'Military', 'Naval', 'Infrastructure'];
+const CAT_ICON: Record<string, string> = { Roads: 'road', City: 'build', Industry: 'factory', Military: 'fort', Naval: 'ship', Infrastructure: 'rail' };
+const CAT_NAME: Record<string, string> = { Roads: 'Roads & Railways' };
 
 /** Pictures of the models for the tray, rendered once with a small renderer of their own. */
 const thumbs = new Map<string, string>();
@@ -93,7 +96,7 @@ export function BuildMode() {
   const v = s.v!;
   const b = s.ui.build!;
   const defs = s.cat?.structureDefs ?? [];
-  const [cat, setCat] = useState<StructureDef['cat']>('Industry');
+  const [cat, setCat] = useState<TrayCat>(s.ui.roads.build ? 'Roads' : 'Industry');
   const opts = s.ui.buildOptions?.prov === b.prov ? s.ui.buildOptions : null;
   useEffect(() => { if (!opts && b.prov > 0) void refreshBuildOptions(); }, [b.prov, !!opts]);
   const inProv = (v.structures ?? []).filter((x) => x.prov === b.prov && x.owner === v.player);
@@ -142,7 +145,7 @@ export function BuildMode() {
         <div class="bt-tabs">
           {CATS.map((c) => (
             <button class={`bt-tab ${cat === c ? 'on' : ''}`} onClick={() => setCat(c)}>
-              <Icon name={CAT_ICON[c]} size={15} /> {c}
+              <Icon name={CAT_ICON[c]} size={15} /> {CAT_NAME[c] ?? c}
             </button>
           ))}
           <span class="bt-money">Treasury {money(v.me!.treasury)}</span>
@@ -164,7 +167,7 @@ export function BuildMode() {
               </button>
             );
           })}
-          {cat === 'Infrastructure' && LINES.map((l) => {
+          {cat === 'Roads' && LINES.map((l) => {
             return (
               <button
                 class={`bt-card ${rt && rt.kind === l.kind && rt.level === l.level ? 'on' : ''}`}

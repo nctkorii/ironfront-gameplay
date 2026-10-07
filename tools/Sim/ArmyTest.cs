@@ -85,18 +85,19 @@ namespace IronFront.Tools
             var cat = Call("init", "{\"meta\":" + Json.Write(meta) + "}");
             _names = Json.Arr(cat["provinces"]).Select(p => p == null ? "" : (string)Json.Obj(p)["name"]).ToList();
             Call("template");
-            Call("newGame", "{\"tag\":\"GER\",\"historical\":true}");
+            Call("newGame", "{\"tag\":\"JAP\",\"historical\":true}");
             Call("armyLog", "{\"enable\":true}");
-            int berlin = Prov("Berlin"), munich = Prov("Munich"), leipzig = Prov("Leipzig"), dresden = Prov("Dresden"), hamburg = Prov("Hamburg"), cologne = Prov("Cologne");
-            Console.WriteLine($"provinces: Berlin {berlin}, Munich {munich}, Leipzig {leipzig}, Dresden {dresden}, Hamburg {hamburg}, Cologne {cologne}");
+            // (Japan in 1912: the capital, a long march to Kyushu, waypoints along the Tokaido, the overseas colony of Taiwan)
+            int berlin = Prov("Tokyo"), munich = Prov("Kagoshima"), leipzig = Prov("Nagoya"), dresden = Prov("Osaka"), hamburg = Prov("Sendai"), cologne = Prov("Hiroshima");
+            Console.WriteLine($"provinces: Tokyo {berlin}, Kagoshima {munich}, Nagoya {leipzig}, Osaka {dresden}, Sendai {hamburg}, Hiroshima {cologne}");
 
             // ---- create / select ----------------------------------------------------------------------------------------
             Console.WriteLine("— forces at the start");
             var all = State();
             Check("every division has exactly one record", all.Select(u => Json.Num(u["id"])).Distinct().Count() == all.Count, $"{all.Count} divisions");
             Check("divisions start idle (no stray orders)", all.All(u => u["order"] == null), string.Join(",", all.Where(u => u["order"] != null).Select(u => u["id"])));
-            var berlinCorps = CorpsIn("GER", berlin);
-            Check("a corps stands at Berlin", berlinCorps.Count > 0);
+            var berlinCorps = CorpsIn("JAP", berlin);
+            Check("a corps stands at Tokyo", berlinCorps.Count > 0);
             var a = UnitsOf(berlinCorps[0]);
             int a0 = a[0];
 
@@ -115,11 +116,12 @@ namespace IronFront.Tools
             // ---- several provinces, then stop --------------------------------------------------------------------------------
             Call("moveEx", "{\"units\":" + Ids(a) + ",\"target\":" + munich + "}");
             s = One(a0);
-            Check("long march to Munich planned", Json.Arr(s["path"]).Count >= 2, $"{Json.Arr(s["path"]).Count} provinces");
+            Check("long march to Kagoshima planned", Json.Arr(s["path"]).Count >= 2, $"{Json.Arr(s["path"]).Count} provinces");
             Days(3);
             var st = Call("orderStop", "{\"units\":" + Ids(a) + "}");
             s = One(a0);
-            Check("stop: halts at once", Json.Arr(s["path"]).Count == 0 && (string)s["state"] == "Idle", $"{s["state"]} at {_names[(int)Json.Num(s["prov"])]}");
+            // (halted: idle, or regaining its cohesion after the march — 1912's armies tire quickly)
+            Check("stop: halts at once", Json.Arr(s["path"]).Count == 0 && ((string)s["state"] == "Idle" || (string)s["state"] == "Reorganizing"), $"{s["state"]} at {_names[(int)Json.Num(s["prov"])]}");
             Check("stop: order cancelled", s["order"] == null || (string)Json.Obj(s["order"])["status"] == "Cancelled");
             int stopAt = (int)Json.Num(s["prov"]);
             Days(3);
@@ -131,7 +133,7 @@ namespace IronFront.Tools
             Call("orderAppend", "{\"units\":" + Ids(a) + ",\"target\":" + dresden + "}");
             s = One(a0);
             var route = Json.Arr(Json.Obj(s["order"])["route"]);
-            Check("two waypoints queued (Leipzig, Dresden)", route.Count == 2 && (int)Json.Num(Json.Arr(route[0])[0]) == leipzig && (int)Json.Num(Json.Arr(route[1])[0]) == dresden);
+            Check("two waypoints queued (Nagoya, Osaka)", route.Count == 2 && (int)Json.Num(Json.Arr(route[0])[0]) == leipzig && (int)Json.Num(Json.Arr(route[1])[0]) == dresden);
             bool viaLeipzig = false;
             took = Until(() => { var x = One(a0); if ((int)Json.Num(x["prov"]) == leipzig) viaLeipzig = true; return (int)Json.Num(x["prov"]) == dresden && (string)x["state"] == "Idle"; }, 60);
             Check("marches through both waypoints in order", took >= 0 && viaLeipzig, $"{took} days");
@@ -148,13 +150,13 @@ namespace IronFront.Tools
 
             // ---- stacking ------------------------------------------------------------------------------------------------------
             Console.WriteLine("— stacking");
-            var other = CorpsIn("GER", leipzig).Concat(CorpsIn("GER", hamburg)).FirstOrDefault(f => f != berlinCorps[0]);
+            var other = CorpsIn("JAP", leipzig).Concat(CorpsIn("JAP", hamburg)).FirstOrDefault(f => f != berlinCorps[0]);
             if (other == 0) other = State().Select(u => (int)Json.Num(u["formation"])).First(f => f != berlinCorps[0] && f > 0);
             var b = UnitsOf(other);
             Call("moveEx", "{\"units\":" + Ids(b) + ",\"target\":" + dresden + "}");
             Until(() => (int)Json.Num(One(b[0])["prov"]) == dresden && Json.Arr(One(b[0])["path"]).Count == 0, 60);
             var here = State().Where(u => (int)Json.Num(u["prov"]) == dresden).ToList();
-            Check("two corps share Dresden", here.Select(u => Json.Num(u["formation"])).Distinct().Count() >= 2, $"{here.Count} divisions");
+            Check("two corps share Osaka", here.Select(u => Json.Num(u["formation"])).Distinct().Count() >= 2, $"{here.Count} divisions");
             Check("no automatic merge", (int)Json.Num(One(b[0])["formation"]) == other && (int)Json.Num(One(a0)["formation"]) == berlinCorps[0]);
 
             // ---- commander -------------------------------------------------------------------------------------------------------
@@ -200,11 +202,11 @@ namespace IronFront.Tools
             Check("route and order survive the save", Json.Arr(after["path"]).Count == Json.Arr(before["path"]).Count && after["order"] != null && (string)Json.Obj(after["order"])["type"] == (string)Json.Obj(before["order"])["type"]);
             Check("commander survives the save", Json.Arr(Call("formation", "{\"id\":" + berlinCorps[0] + "}")["staff"]).Count > 0);
             took = Until(() => (int)Json.Num(One(a0)["prov"]) == cologne && Json.Arr(One(a0)["path"]).Count == 0, 60);
-            Check("carries on to Cologne after loading", took >= 0, $"{took} days");
+            Check("carries on to Hiroshima after loading", took >= 0, $"{took} days");
 
             // ---- by sea ------------------------------------------------------------------------------------------------------------
             Console.WriteLine("— overseas");
-            var colony = Enumerable.Range(1, _names.Count - 1).FirstOrDefault(i => _names[i] == "Togo" || _names[i] == "Kamerun" || _names[i] == "Cameroon" || _names[i] == "Dar es Salaam");
+            var colony = Enumerable.Range(1, _names.Count - 1).FirstOrDefault(i => _names[i] == "Taihoku");
             if (colony > 0)
             {
                 var sea = Call("routePreview", "{\"units\":" + Ids(b) + ",\"target\":" + colony + "}");
@@ -217,15 +219,15 @@ namespace IronFront.Tools
                 Check("reaches the colony by sea and lands", took >= 0, $"{took} days; states {string.Join(" → ", seen)}");
                 Check("was embarked at sea on the way (never walked over water)", seen.Contains("Embarked"));
             }
-            else Check("a German colony to sail to", false, "none found by name");
+            else Check("a Japanese colony to sail to", false, "none found by name");
 
             // ---- war: a persistent offensive, battles, zones of control ------------------------------------------------------
             Console.WriteLine("— war");
-            Call("diplo", "{\"target\":\"FRA\",\"action\":\"War\"}");
+            Call("diplo", "{\"target\":\"CHI\",\"action\":\"War\"}");
             var v = Call("view");
             if (v.TryGetValue("pending", out var pp) && pp != null) foreach (var x in Json.Arr(pp).Select(Json.Obj)) WebGame.Dispatch("resolve", "{\"id\":" + Json.Num(x["id"]) + ",\"option\":0}");
-            int paris = Prov("Paris");
-            // the strongest stack on the French border
+            int paris = Prov("Mukden");
+            // the strongest stack on the Manchurian border (Korea and the Kwantung lease)
             var ger = State();
             int launched = 0, attackers = 0;
             foreach (var grp in ger.GroupBy(u => (int)Json.Num(u["prov"])).OrderByDescending(x => x.Count()))
@@ -239,7 +241,7 @@ namespace IronFront.Tools
                 if (!(res.TryGetValue("error", out var ee) && ee is bool eb && eb)) { launched++; attackers = ids[0]; }
                 if (launched >= 3) break;
             }
-            Check("offensives towards Paris ordered", launched > 0);
+            Check("offensives towards Mukden ordered", launched > 0);
             int startProv = attackers > 0 ? (int)Json.Num(One(attackers)["prov"]) : 0;
             var states = new HashSet<string>();
             var provs = new HashSet<int>();
@@ -269,8 +271,8 @@ namespace IronFront.Tools
             Check("no state repairs were needed", repairs == 0, $"{repairs} repairs");
             foreach (var l in log.Where(l => l.Contains("repair")).Take(5)) Console.WriteLine("    " + l);
             var units = Json.Arr(Call("view")["units"]).Select(Json.Obj).ToList();
-            Check("every division of ours in the view has a representation", units.Count(u => (string)u["owner"] == "GER") == State().Count);
-            var foreign = units.FirstOrDefault(u => (string)u["owner"] != "GER");
+            Check("every division of ours in the view has a representation", units.Count(u => (string)u["owner"] == "JAP") == State().Count);
+            var foreign = units.FirstOrDefault(u => (string)u["owner"] != "JAP");
             Check("foreign divisions show estimates only (no cohesion, supply or orders)", foreign == null || (foreign["org"] == null && foreign["order"] == null), foreign == null ? "none visible" : $"str {foreign["str"]}");
 
             // ---- disband is a recall (refund, no free delete) ------------------------------------------------------------------

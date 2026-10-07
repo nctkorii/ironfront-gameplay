@@ -14,6 +14,11 @@ import { Bar, useCall } from './common';
 import { natoSvg } from './nato';
 import { portraitUrl } from './portrait';
 import { armImage } from './unitImage';
+import { zh } from '../i18n';
+
+/** The levels of command in Chinese (where "Army" alone would read as the land forces). */
+const LEVEL_ZH: Record<string, string> = { Corps: '军', Army: '集团军', 'Army Group': '集团军群' };
+const levelText = (x: string) => (zh ? LEVEL_ZH[x] ?? x : x);
 
 type Posture = 'Idle' | 'March' | 'ForcedMarch' | 'Entrench' | 'Encamp' | 'Recon' | 'Reserve' | 'Redeploy';
 
@@ -93,7 +98,7 @@ export function ArmyPanel() {
         <div class="pc-titles">
           <div class="pc-name">
             {f ? <span class="ap-name" onDblClick={() => { const n = prompt('New name for the formation', f.name); if (n) act('renameFormation', { id: f.id, name: n }); }} data-tip="Double-click to rename">{f.name}</span> : plural(sel.length, 'division')}
-            {f && <span class="ap-level">{f.levelName}</span>}
+            {f && <span class="ap-level">{levelText(f.levelName)}</span>}
           </div>
           <div class="pc-sub">
             {f?.parent && <button class="linkish" onClick={() => setFocus({ formation: f.parent!.id, division: 0 })}>{f.parent.name}</button>}
@@ -143,13 +148,13 @@ export function ArmyPanel() {
                 <Icon name="undo" size={15} />
               </button>
             )}
-            <button class="round" disabled={!sel.length} onClick={() => detach()} data-tip="Move the selected divisions out of this force\n(they form a new corps of their own where they stand)">
+            <button class="round" disabled={!sel.length} onClick={() => detach()} data-tip={"Move the selected divisions out of this force\n(they form a new corps of their own where they stand)"}>
               <Icon name="undo" size={17} />
             </button>
             <button class="round" disabled={!f || staff.length < 2} onClick={() => f && act('appointCommander', { id: f.id }, 'Command passes to the second general.')} data-tip="Appoint the second general to command (authority passes to them; the old commander stays on the staff)">
               <Icon name="medal" size={17} />
             </button>
-            <button class="round danger" disabled={!sel.length} onClick={() => recall()} data-tip="Recall: stand the selected divisions down.\nThe men return to the reserves and half the value of their equipment is recovered.\nOnly on our own soil, out of battle.">
+            <button class="round danger" disabled={!sel.length} onClick={() => recall()} data-tip={"Recall: stand the selected divisions down.\nThe men return to the reserves and half the value of their equipment is recovered.\nOnly on our own soil, out of battle."}>
               <Icon name="close" size={17} />
             </button>
           </div>
@@ -311,7 +316,7 @@ function ChildFormations({ f }: { f: FormationDetail }) {
       })}
     </div>
   );
-  function s(level: number) { return store.cat?.levels[level] ?? ''; }
+  function s(level: number) { return levelText(store.cat?.levels[level] ?? ''); }
 }
 
 async function detach() {

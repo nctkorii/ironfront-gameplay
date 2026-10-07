@@ -150,6 +150,7 @@ namespace IronFront.Core.Sim
             ["AUH"] = new Dictionary<Gov, string> { [Gov.Republic] = "Danubian Republic" },
             ["OTT"] = new Dictionary<Gov, string> { [Gov.Republic] = "Turkey" },
             ["JAP"] = new Dictionary<Gov, string> { [Gov.Fascist] = "Empire of Japan" },
+            ["KMT"] = new Dictionary<Gov, string> { [Gov.Communist] = "Chinese People's Republic" },
             ["HUN"] = new Dictionary<Gov, string> { [Gov.Communist] = "Hungarian Soviet Republic" },
             ["SPA"] = new Dictionary<Gov, string> { [Gov.Republic] = "Spanish Republic", [Gov.Fascist] = "Spanish State" },
         };
@@ -200,7 +201,7 @@ namespace IronFront.Core.Sim
             }
             Cache.TouchMods(g);
             g.Flags["mapDirty"] = 1;
-            if (!silent) GameLog.Add(g, $"{n.Name}: the {Names.GovNames[old]} gives way to a {Names.GovNames[gov]}.", LogKind.Event, 0, tag);
+            if (!silent) GameLog.Add(g, $"{n.Name}: the {Names.GovNames[old]} gives way to {Names.A(Names.GovNames[gov])} {Names.GovNames[gov]}.", LogKind.Event, 0, tag);
         }
 
         public static void Revolution(GameState g, string tag, Ideology ide)
@@ -227,7 +228,7 @@ namespace IronFront.Core.Sim
             n.Stability = 45;
             n.WarSupport = Math.Max(20, n.WarSupport - 15);
             n.Flags["revolution_cooldown"] = 36;
-            GameLog.Add(g, $"Revolution in {oldName}! A {Names.GovNames[gov]} seizes power.", LogKind.Event, 0, tag);
+            GameLog.Add(g, $"Revolution in {oldName}! {(Names.A(Names.GovNames[gov]) == "an" ? "An" : "A")} {Names.GovNames[gov]} seizes power.", LogKind.Event, 0, tag);
             if (tag == g.Player)
                 g.Pending.Add(new Pending
                 {

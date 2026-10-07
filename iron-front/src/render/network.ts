@@ -57,7 +57,11 @@ export function networkMaterial() {
         vAlong = aDir.w;
         vExtra = aExtra;
         vColor = aColor;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        // pulled a little towards the camera along the line of sight: the same place on screen, but never under the
+        // coarser patches of the terrain further off (the road stays on the ground at every level of detail)
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        mv.xyz *= 0.9935;
+        gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `
       precision highp float;
@@ -136,7 +140,8 @@ export function networkMaterial() {
           alpha *= 0.8;
         }
         // from afar only railways, highways, our own lines and live overlays keep showing
-        float keep = kind > 5.5 ? 1.0 : (own || kind > 1.5 && kind < 4.5 || uFocus > 0.5) ? 1.0 : smoothstep(0.1, 0.45, uNear);
+        // (dirt tracks only close up or in the logistics view: from afar they would net the whole map)
+        float keep = kind > 5.5 ? 1.0 : (kind > 1.5 && kind < 4.5 || uFocus > 0.5 || own && kind > 0.5) ? 1.0 : smoothstep(0.1, 0.45, uNear);
         alpha *= body * keep * mix(own ? 0.75 : 0.55, 1.0, uNear) * (uFocus > 0.5 ? 1.0 : 0.92);
         if (alpha < 0.01) discard;
         fragColor = vec4(c, alpha);

@@ -124,6 +124,8 @@ namespace IronFront.Core.Sim
             "RUS" or "UKR" or "SER" or "BUL" or "POL" or "CZE" => "sl",
             "JAP" => "jp",
             "SPA" or "POR" or "MEX" or "ARG" or "BRA" or "CHL" => "es",
+            "CHI" or "KMT" or "CCP" or "ANH" or "ZHI" or "FNG" or "SHX" or "GXI" or "YUN" or "SZC" or "GMJ" or "MAC" or "XNJ" or "MAN" or "RNG" => "zh",
+            "KOR" or "NKO" or "SKO" => "ko",
             _ => tag,
         };
 

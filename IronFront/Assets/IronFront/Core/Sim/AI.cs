@@ -291,9 +291,8 @@ namespace IronFront.Core.Sim
             if (n.Major && Q.Owned(g, n.Tag).Any(p => p.Coastal))
             {
                 int bbQueued = n.Production.Count(p => p.Kind == "bb");
-                int maxOther = g.Nations.Values.Where(o => o.Alive && o.Tag != n.Tag).Select(o => o.Navy[(int)ShipType.BB]).DefaultIfEmpty(0).Max();
                 double bbTarget = (def?.Battleships ?? 0) * (1 + (g.Date.Y - 1900) * 0.02);
-                if (n.Tag == "GBR") bbTarget = Math.Max(bbTarget, maxOther * 1.6);
+                // (Britain's two-power standard was kept in home waters; its Asian squadrons did not race the Japanese)
                 if (n.Tag == "GER" && g.GetFlag("naval_race") > 0) bbTarget = Math.Max(bbTarget, g.Nations["GBR"].Navy[(int)ShipType.BB] * 0.6);
                 double bbCost = Economy.BuildCost(g, n.Tag, "bb");
                 bool flush = n.Treasury > bbCost * 3 && a.Net > 0;
@@ -450,6 +449,8 @@ namespace IronFront.Core.Sim
                 int months = now - war.Started;
                 if (months < 10) continue;
                 double score = Diplomacy.WarScore(g, war);
+                // a scripted war the attackers are winning ends in its own settlement (or the powers' mediation)
+                if (war.Goal != null && war.Goal.EventOnWin != null && !war.Goal.Fired && score > 0 && (war.Goal.MediateAfter == 0 || months < war.Goal.MediateAfter + 6)) continue;
                 string aLead = Diplomacy.SideLeader(g, war, 'A'), dLead = Diplomacy.SideLeader(g, war, 'D');
                 string loserLead = score > 0 ? dLead : aLead, winnerLead = score > 0 ? aLead : dLead;
                 double loserWe = g.Nations.TryGetValue(loserLead, out var ln) ? ln.WarExhaustion : 0;
@@ -562,6 +563,8 @@ namespace IronFront.Core.Sim
                     bool hostileUnits = Q.HostileUnitsIn(g, tag, nb).Count > 0;
                     if (!Q.AtWar(g, tag, q.Controller) && !hostileUnits) continue;
                     if (sitzkrieg && !Q.Friendly(g, tag, q.Owner) && q.Owner != tag) continue;
+                    // holding the line against one enemy only (Japan in China between Wuhan and Ichi-Go): no offensives into its land
+                    if (n.GetFlag("hold:" + q.Owner) > g.Now) continue;
                     if (!targets.TryGetValue(nb, out var l)) targets[nb] = l = new List<int>();
                     l.Add(kv.Key);
                 }

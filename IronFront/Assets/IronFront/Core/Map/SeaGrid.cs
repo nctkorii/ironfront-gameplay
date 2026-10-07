@@ -17,11 +17,11 @@ namespace IronFront.Core.Map
         public List<int> Cells = new List<int>();
         public bool Canal => Year > 0;
         /// <summary>Its holder can close it to enemy shipping (canals, the Turkish straits, the Danish sounds).</summary>
-        public bool Closable => Canal || Name == "Dardanelles" || Name == "Bosporus" || Name == "Øresund" || Name == "Great Belt";
+        public bool Closable => Canal || Name == "Dardanelles" || Name == "Bosporus" || Name == "Øresund" || Name == "Great Belt" || Name == "Kanmon Strait" || Name == "Qiongzhou Strait";
     }
 
     /// <summary>
-    /// A coarse grid of the world's seas (one cell = 8 map pixels, 40–80 km) for sea lanes: fleets and convoys steam
+    /// A coarse grid of the map's seas (one cell = 8 map pixels, about 20–25 km) for sea lanes: fleets and convoys steam
     /// across it. Canals open on their historical dates; narrow straits are forced open (the map's coastline closes them
     /// at this resolution) and, like the canals, are shut to the enemies of whoever holds their shores.
     /// </summary>
@@ -47,7 +47,7 @@ namespace IronFront.Core.Map
         public int CellAt(double px, double py)
         {
             int x = (int)Math.Floor(px / Step), y = (int)Math.Floor(py / Step);
-            x = ((x % W) + W) % W;
+            x = Projection.Wraps ? ((x % W) + W) % W : Math.Max(0, Math.Min(W - 1, x));
             y = Math.Max(0, Math.Min(H - 1, y));
             return y * W + x;
         }
@@ -56,30 +56,22 @@ namespace IronFront.Core.Map
 
         static readonly (string name, int year, int month, double[] pts)[] Defs =
         {
-            ("Suez Canal", 1869, 11, new[] { 31.70, 32.34, 31.30, 32.32, 30.95, 32.31, 30.60, 32.28, 30.30, 32.40, 29.93, 32.55, 29.40, 32.75, 28.70, 33.15, 28.00, 33.70, 27.50, 34.10 }),
-            ("Kiel Canal", 1895, 6, new[] { 53.89, 9.14, 54.10, 9.40, 54.30, 9.66, 54.37, 10.14 }),
-            ("Panama Canal", 1914, 8, new[] { 9.40, -79.92, 9.20, -79.85, 9.05, -79.66, 8.90, -79.52 }),
-            ("Strait of Gibraltar", 0, 0, new[] { 36.00, -6.60, 35.95, -5.60, 36.10, -4.60 }),
-            ("Dardanelles", 0, 0, new[] { 39.95, 25.90, 40.10, 26.25, 40.25, 26.50, 40.45, 26.75, 40.65, 27.30, 40.75, 27.80, 40.85, 28.35, 40.95, 28.80 }),
-            ("Bosporus", 0, 0, new[] { 40.85, 28.70, 41.02, 28.98, 41.20, 29.10, 41.35, 29.25 }),
-            ("Øresund", 0, 0, new[] { 55.30, 12.80, 55.70, 12.70, 56.05, 12.60, 56.30, 12.40 }),
-            ("Great Belt", 0, 0, new[] { 55.00, 11.00, 55.40, 10.95, 55.75, 10.95, 56.10, 11.10 }),
-            ("Strait of Dover", 0, 0, new[] { 50.70, 1.10, 51.00, 1.50, 51.30, 1.90 }),
-            ("Strait of Messina", 0, 0, new[] { 38.05, 15.55, 38.25, 15.63, 38.40, 15.70 }),
-            ("Bab-el-Mandeb", 0, 0, new[] { 13.00, 43.00, 12.60, 43.35, 12.30, 43.70 }),
-            ("Strait of Hormuz", 0, 0, new[] { 26.30, 56.00, 26.55, 56.40, 26.30, 56.90 }),
-            ("Kerch Strait", 0, 0, new[] { 45.05, 36.50, 45.30, 36.55, 45.45, 36.65 }),
-            ("Strait of Bonifacio", 0, 0, new[] { 41.35, 8.90, 41.33, 9.25, 41.30, 9.60 }),
+            // the narrows of East Asia's seas, as (lat, lon) points along each channel
             ("Tsugaru Strait", 0, 0, new[] { 41.50, 139.90, 41.45, 140.50, 41.50, 141.20 }),
             ("Kanmon Strait", 0, 0, new[] { 34.00, 130.60, 33.95, 130.95, 33.90, 131.30 }),
+            ("Uraga Channel", 0, 0, new[] { 35.45, 139.80, 35.25, 139.75, 35.05, 139.78 }),
+            ("Lower Yangtze", 0, 0, new[] { 31.95, 120.25, 31.80, 120.90, 31.55, 121.40, 31.35, 121.90 }),
+            ("Bungo Channel", 0, 0, new[] { 33.60, 131.95, 33.30, 132.00, 33.00, 132.10 }),
+            ("La Pérouse Strait", 0, 0, new[] { 45.55, 141.55, 45.70, 141.95, 45.80, 142.35 }),
+            ("Strait of Tartary", 0, 0, new[] { 52.45, 141.50, 52.15, 141.60, 51.85, 141.70 }),
+            ("Qiongzhou Strait", 0, 0, new[] { 20.25, 109.85, 20.20, 110.25, 20.15, 110.65 }),
+            ("San Bernardino Strait", 0, 0, new[] { 12.70, 124.00, 12.55, 124.25, 12.45, 124.50 }),
+            ("Surigao Strait", 0, 0, new[] { 10.60, 125.40, 10.30, 125.40, 10.00, 125.35 }),
             ("Singapore Strait", 0, 0, new[] { 1.30, 103.40, 1.20, 103.85, 1.30, 104.30 }),
             ("Sunda Strait", 0, 0, new[] { -5.70, 105.60, -6.00, 105.80, -6.30, 105.60 }),
+            ("Lombok Strait", 0, 0, new[] { -8.20, 115.75, -8.50, 115.75, -8.80, 115.80 }),
+            ("Palk Strait", 0, 0, new[] { 10.00, 79.50, 9.70, 79.40, 9.30, 79.30 }),
             ("Torres Strait", 0, 0, new[] { -10.30, 141.80, -10.50, 142.30, -10.60, 142.90 }),
-            ("Strait of Magellan", 0, 0, new[] { -52.40, -68.40, -53.40, -70.60, -53.00, -73.60 }),
-            ("Drake Passage", 0, 0, new[] { -56.80, -70.00, -56.90, -67.00, -56.80, -64.00 }),
-            ("Cook Strait", 0, 0, new[] { -41.00, 174.20, -41.25, 174.60, -41.50, 174.90 }),
-            ("Strait of Belle Isle", 0, 0, new[] { 51.30, -57.20, 51.55, -56.60, 51.80, -55.90 }),
-            ("Strait of Otranto", 0, 0, new[] { 40.60, 18.80, 40.30, 19.00, 40.00, 19.20 }),
         };
 
         // ---- building (map tools) ------------------------------------------------------------------------------
@@ -116,6 +108,9 @@ namespace IronFront.Core.Map
             for (int i = 0; i < Defs.Length; i++)
             {
                 var (name, year, month, pts) = Defs[i];
+                bool inside = true;
+                for (int k = 0; k + 1 < pts.Length; k += 2) inside &= Projection.Inside(pts[k + 1], pts[k]);
+                if (!inside) continue;
                 var p = new Passage { Name = name, Year = year, Month = month };
                 var cells = new HashSet<int>();
                 for (int k = 0; k + 3 < pts.Length; k += 2)
@@ -136,12 +131,13 @@ namespace IronFront.Core.Map
                     int x = g.X(c), y = g.Y(c);
                     foreach (var (dx, dy) in new[] { (1, 0), (0, 1) })
                     {
-                        int nx = (x + dx) % g.W, ny = Math.Min(g.H - 1, y + dy);
+                        int nx = Projection.Wraps ? (x + dx) % g.W : Math.Min(g.W - 1, x + dx), ny = Math.Min(g.H - 1, y + dy);
                         int nc = ny * g.W + nx;
                         if (cells.Contains(nc)) continue;
                         // keep the channel 4-connected
-                        int diag = (Math.Min(g.H - 1, y + 1)) * g.W + (x + 1) % g.W;
-                        if (cells.Contains(diag) && !cells.Contains(y * g.W + (x + 1) % g.W) && !cells.Contains(Math.Min(g.H - 1, y + 1) * g.W + x)) cells.Add(nc);
+                        int xr = Projection.Wraps ? (x + 1) % g.W : Math.Min(g.W - 1, x + 1);
+                        int diag = (Math.Min(g.H - 1, y + 1)) * g.W + xr;
+                        if (cells.Contains(diag) && !cells.Contains(y * g.W + xr) && !cells.Contains(Math.Min(g.H - 1, y + 1) * g.W + x)) cells.Add(nc);
                     }
                 }
                 p.Cells = cells.Where(c => g.Water[c] == 0 || true).OrderBy(c => c).ToList();
@@ -158,7 +154,7 @@ namespace IronFront.Core.Map
                 }
                 p.Prov = best;
                 g.Passages.Add(p);
-                foreach (int c in p.Cells) if (g.Water[c] == 0 || !p.Canal) g.Pass[c] = (ushort)(i + 1);
+                foreach (int c in p.Cells) if (g.Water[c] == 0 || !p.Canal) g.Pass[c] = (ushort)g.Passages.Count;
                 // straits are always water (their control is what matters); canal cells stay land until opened
                 if (!p.Canal) foreach (int c in p.Cells) g.Water[c] = 1;
             }
@@ -174,7 +170,7 @@ namespace IronFront.Core.Map
                     if (map.Land[i] == 0) continue;
                     int pid = map.Ids[i];
                     if (pid <= 0 || !map.Provinces[pid].Coastal) continue;
-                    int xl = (x + MW - 1) % MW, xr = (x + 1) % MW;
+                    int xl = Projection.Wraps ? (x + MW - 1) % MW : Math.Max(0, x - 1), xr = Projection.Wraps ? (x + 1) % MW : Math.Min(MW - 1, x + 1);
                     if (map.Land[y * MW + xl] != 0 && map.Land[y * MW + xr] != 0 && map.Land[i - MW] != 0 && map.Land[i + MW] != 0) continue;
                     var gp = map.Provinces[pid];
                     double d = Math.Pow(Projection.WrapDx(gp.SeedX, x), 2) + Math.Pow(y - gp.SeedY, 2);
@@ -206,7 +202,9 @@ namespace IronFront.Core.Map
                         if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
                         int y = gy + dy;
                         if (y < 0 || y >= H) continue;
-                        int c = y * W + ((gx + dx) % W + W) % W;
+                        int cxw = Projection.Col(gx + dx, W);
+                        if (cxw < 0) continue;
+                        int c = y * W + cxw;
                         if (Water[c] == 0 && !(canals && Pass[c] != 0)) continue;
                         double d = Math.Pow(Projection.WrapDx(px, Cx(c)), 2) + Math.Pow(Cy(c) - py, 2);
                         if (d < bd) { bd = d; best = c; }

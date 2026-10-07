@@ -137,8 +137,8 @@ namespace IronFront.Core.Sim
                     for (int dx = -1; dx <= 1; dx++)
                     {
                         if (dx == 0 && dy == 0) continue;
-                        int nx = cx + dx;
-                        if (nx < 0) nx += W; else if (nx >= W) nx -= W;
+                        int nx = Projection.Col(cx + dx, W);
+                        if (nx < 0) continue;
                         int ni = ny * W + nx;
                         if (ni != t && !Passable(ni, mask)) continue;
                         // no cutting diagonally between two land cells
@@ -189,7 +189,7 @@ namespace IronFront.Core.Sim
             {
                 int c = cells[keep[k]];
                 float x = Grid.Cx(c), y = Grid.Cy(c);
-                if (k > 0)
+                if (k > 0 && Projection.Wraps)
                 {
                     float mw = Grid.W * Grid.Step;
                     while (x - prevX > mw / 2) x -= mw;
@@ -207,13 +207,13 @@ namespace IronFront.Core.Sim
             int W = Grid.W;
             int x0 = a % W, y0 = a / W, x1 = b % W, y1 = b / W;
             int dxw = x1 - x0;
-            if (dxw > W / 2) dxw -= W; else if (dxw < -W / 2) dxw += W;
+            if (Projection.Wraps) { if (dxw > W / 2) dxw -= W; else if (dxw < -W / 2) dxw += W; }
             int n = Math.Max(Math.Abs(dxw), Math.Abs(y1 - y0)) * 2;
             for (int s = 1; s < n; s++)
             {
                 double f = s / (double)n;
                 int x = (int)Math.Round(x0 + dxw * f), y = (int)Math.Round(y0 + (y1 - y0) * f);
-                x = ((x % W) + W) % W;
+                x = Projection.Wraps ? ((x % W) + W) % W : Math.Max(0, Math.Min(W - 1, x));
                 if (!Passable(y * W + x, mask)) return false;
             }
             return true;
@@ -258,7 +258,7 @@ namespace IronFront.Core.Sim
         public static float Wrap(float x)
         {
             float w = Projection.W;
-            return ((x % w) + w) % w;
+            return Projection.Wraps ? ((x % w) + w) % w : x;
         }
 
         /// <summary>A course with the harbour points at either end (from a province's coast, to a province or a sea point).</summary>
@@ -269,6 +269,7 @@ namespace IronFront.Core.Sim
             float mw = Projection.W;
             float Near(float x, float refX)
             {
+                if (!Projection.Wraps) return x;
                 while (x - refX > mw / 2) x -= mw;
                 while (refX - x > mw / 2) x += mw;
                 return x;

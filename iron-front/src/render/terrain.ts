@@ -1,9 +1,18 @@
 // The land and sea of the world as one lit 3D surface: real elevation, painted land colours, the realms' colours
 // laid over them (flat from afar, a band along the borders close up, as in Hearts of Iron), the sea with its
 // shelves and sun glints, fog of war, occupation stripes, and the highlights for marching and attacking.
-// The mesh is built three times side by side so the map wraps east–west.
+// On a world map the mesh is built three times side by side so it wraps east–west; a regional map is built once and
+// fades into a dark margin at its edges.
 import * as THREE from 'three';
-import { MAP_H, MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, type MapData } from '../map/world';
+import { FRAME, MAP_H, MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, WRAPS, copies, type MapData } from '../map/world';
+
+/** The map frame for the shaders: west and east longitude, the top edge's Miller y, the map's height in Miller units. */
+export function frameUniform() {
+  const deg = Math.PI / 180;
+  const millerY = (lat: number) => 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * lat * deg));
+  const pxPerRad = MAP_W / ((FRAME[1] - FRAME[0]) * deg);
+  return new THREE.Vector4(FRAME[0], FRAME[1], millerY(FRAME[2]), MAP_H / pxPerRad);
+}
 import { initGround, STEP, V_SCALE } from './ground';
 
 export const PROV_TEX_W = 2048;
@@ -65,11 +74,37 @@ uniform float uFar;
 uniform float uPol;
 uniform float uPxWorld;
 uniform int uMode;
+uniform float uWraps;
+uniform vec4 uFrame;     // west and east longitude; Miller y of the top edge; the map's height in Miller radians
+uniform float uWinter;   // 0 high summer … 1 midwinter (the northern hemisphere's)
+uniform vec2 uWind;      // how far the clouds have drifted (world units)
+uniform float uCloudShadow;
+uniform float uHour;     // local solar time at 120°E
+uniform float uNightK;   // how dark the night side is drawn (0 = always day)
 varying vec2 vMapUv;
 varying vec3 vWorldP;
 float gWater;
 vec3 gWaterN;
 vec3 gLandN;
+float gNight;
+
+float latAt(float v) {
+  float my = uFrame.z - v * uFrame.w;
+  return (atan(exp(my / 1.25)) - 0.78539816) / 0.4 * 57.2957795;
+}
+/** Night on the map at this longitude: 0 by day, 1 in the dead of night (a soft dusk and dawn between). */
+float nightAt(float lonDeg) {
+  float solar = uHour + (lonDeg - 120.0) / 15.0;
+  float sunAlt = cos((solar - 12.0) / 24.0 * 6.2831853);
+  return (1.0 - smoothstep(-0.28, 0.18, sunAlt)) * uNightK;
+}
+/** The drifting cloud field (shared by the clouds overhead and their shadows on the ground): 0 clear … 1 overcast. */
+float cloudField(vec2 p) {
+  vec4 n = texture(uNoise, p * 0.028 + uWind * 0.028);
+  vec4 m = texture(uNoise, p * 0.13 + uWind * 0.1 + 0.37);
+  float f = dot(n, vec4(0.5, 0.3, 0.14, 0.06)) * 0.72 + dot(m, vec4(0.0, 0.45, 0.35, 0.2)) * 0.28;
+  return smoothstep(0.56, 0.8, f);
+}
 
 uint ihash(uvec2 q) {
   uint h = q.x * 1597334677u ^ q.y * 3812015801u;
@@ -132,27 +167,56 @@ const COLOUR = /* glsl */ `
   float surf = smoothstep(0.55, 1.0, sin(depth * 1.4 - uTime * 1.2)) * (1.0 - smoothstep(0.0, 6.0, depth));
   water += vec3(0.02, 0.035, 0.04) * surf * near;
 
-  // ---- land: the painted colours, with forest canopy, fields, meadows and desert dunes close up
+  // ---- land: the painted colours with the relief carved into them, bare rock on the steep slopes, snow above the snow
+  // line (and over the northern plains in winter), forest canopy, fields and dunes. Each detail shows once it spans a
+  // few pixels on screen, so the land is detailed at every zoom rather than only close up.
   vec3 paint = texture(uPaint, uvm).rgb;
-  paint *= 0.9 + 0.18 * fbm(wp * 3.1 + 17.0) * (0.4 + 0.6 * near);
-  paint *= 0.94 + 0.1 * vnoise(wp * 23.0) * near;
+  vec4 nA = texture(uNormals, uvm);
+  vec3 lnrm = nA.xyz * 2.0 - 1.0;
+  float cavity = nA.a;
+  float steep = 1.0 - smoothstep(0.5, 0.9, lnrm.y);
+  float elev = max(0.0, vWorldP.y - 0.004) / ${V_SCALE};
+  float lat = latAt(uvm.y);
+  float pxw = max(uPxWorld, 1e-5);
+  #define DF(f) smoothstep(2.5, 9.0, 1.0 / ((f) * pxw))
+  paint *= 0.9 + 0.18 * fbm(wp * 3.1 + 17.0) * (0.4 + 0.6 * DF(3.1));
+  paint *= 0.94 + 0.1 * vnoise(wp * 23.0) * DF(23.0);
+  float forest;
   {
     // woodland (the painted dark greens): a mottled canopy of crowns and clearings
     float green = paint.g - max(paint.r, paint.b);
-    float forest = smoothstep(0.015, 0.06, green) * (1.0 - smoothstep(0.14, 0.3, paint.g));
+    forest = smoothstep(0.015, 0.06, green) * (1.0 - smoothstep(0.14, 0.3, paint.g));
     float crowns = fbm(wp * 42.0) * 0.6 + vnoise(wp * 140.0) * 0.4;
-    paint *= mix(1.0, 0.72 + 0.42 * crowns, forest * near);
-    paint = mix(paint, paint * vec3(0.86, 1.0, 0.84), forest * 0.35);
+    paint *= mix(1.0, 0.68 + 0.46 * crowns, forest * max(DF(42.0), 0.35));
+    paint = mix(paint, paint * vec3(0.84, 1.0, 0.86), forest * 0.4);
     // sand seas: long dune ripples
     float sand = smoothstep(0.06, 0.16, paint.r - paint.b) * smoothstep(0.2, 0.4, paint.r) * (1.0 - forest);
     float dune = sin(wp.x * 38.0 + wp.y * 12.0 + fbm(wp * 4.0) * 9.0) * 0.5 + 0.5;
-    paint *= mix(1.0, 0.9 + 0.16 * dune, sand * near);
-    // open farmland: a faint patchwork of fields
-    float farm = smoothstep(0.02, 0.05, green) * smoothstep(0.12, 0.2, paint.g) * (1.0 - forest);
+    paint *= mix(1.0, 0.88 + 0.18 * dune, sand * DF(38.0));
+    // open farmland: a patchwork of fields, a little paler and yellower in late summer
+    float farm = smoothstep(0.02, 0.05, green) * smoothstep(0.12, 0.2, paint.g) * (1.0 - forest) * (1.0 - steep);
     vec2 fc = floor(wp * 9.0 + vec2(fbm(wp * 2.0), fbm(wp * 2.0 + 7.0)) * 3.0);
     float field = hash21(fc);
-    paint *= mix(1.0, 0.9 + 0.2 * field, farm * near * 0.8);
+    paint *= mix(1.0, 0.86 + 0.26 * field, farm * DF(9.0) * 0.85);
+    paint = mix(paint, paint * vec3(1.06, 1.0, 0.82), farm * field * 0.3);
   }
+  {
+    // bare rock on the steep slopes and the high ranges: grey-brown strata, scree below
+    float rockAmt = clamp(steep * 1.35 + smoothstep(3400.0, 5600.0, elev) * 0.45 - forest * 0.5, 0.0, 1.0);
+    float strata = 1.0 - abs(2.0 * fbm(vec2(wp.x * 5.0, wp.y * 5.0) + elev * 0.0035) - 1.0);
+    vec3 rock = mix(vec3(0.30, 0.285, 0.26), vec3(0.50, 0.47, 0.42), strata) * (0.88 + 0.24 * vnoise(wp * 70.0) * DF(70.0));
+    paint = mix(paint, rock, rockAmt * 0.8);
+    // snow above the snow line (lower in the north and in winter), and over the northern plains in winter
+    float snowN = fbm(wp * 2.3 + 41.0);
+    float snowLine = 5700.0 - max(0.0, lat - 25.0) * 115.0 - uWinter * 1100.0;
+    float snow = smoothstep(snowLine - 200.0, snowLine + 400.0, elev + (snowN - 0.5) * 1000.0) * (1.0 - steep * 0.5);
+    float plainsLat = 57.0 - uWinter * 16.0;
+    snow = max(snow, smoothstep(plainsLat - 2.0, plainsLat + 3.0, lat + (snowN - 0.5) * 6.0) * step(0.05, uWinter) * (1.0 - forest * 0.4));
+    vec3 snowCol = mix(vec3(0.70, 0.76, 0.84), vec3(0.92, 0.94, 0.97), clamp(lnrm.y * 0.8 + 0.2 - steep * 0.4, 0.0, 1.0));
+    paint = mix(paint, snowCol, clamp(snow, 0.0, 1.0));
+  }
+  // the relief carved into the colours: hollows and valleys darker, crests lighter
+  paint *= mix(0.72, 1.2, cavity);
   vec4 A = provA(id);
   int flags = int(A.a * 255.0 + 0.5);
   float pol = uMode == 1 ? 0.1 : uPol;
@@ -235,14 +299,24 @@ const COLOUR = /* glsl */ `
   col = mix(col, vec3(0.55, 0.49, 0.36), (1.0 - smoothstep(0.0, 0.8, sd)) * land * near * 0.6);
 
   vec3 c = mix(water, col, land);
-  // the ends of the world: a polar mist rather than an edge
-  float polar = 1.0 - smoothstep(0.0, 0.045, uvm.y) * (1.0 - smoothstep(0.955, 1.0, uvm.y));
-  c = mix(c, uvm.y < 0.5 ? vec3(0.78, 0.84, 0.88) : vec3(0.2, 0.27, 0.32), polar * 0.85);
+  if (uWraps > 0.5) {
+    // the ends of the world: a polar mist rather than an edge
+    float polar = 1.0 - smoothstep(0.0, 0.045, uvm.y) * (1.0 - smoothstep(0.955, 1.0, uvm.y));
+    c = mix(c, uvm.y < 0.5 ? vec3(0.78, 0.84, 0.88) : vec3(0.2, 0.27, 0.32), polar * 0.85);
+  } else {
+    // a regional map: the land and sea darken into the margin beyond the frame
+    vec2 e = min(uvm, 1.0 - uvm) * uMapSize / max(uMapSize.x, uMapSize.y);
+    float edge = 1.0 - smoothstep(0.0, 0.035, min(e.x, e.y));
+    c = mix(c, vec3(0.012, 0.02, 0.03), edge * 0.92);
+  }
   float outline = 1.0 - smoothstep(0.0, aa * 1.6 + 0.08, abs(sd));
   c = mix(c, vec3(0.03, 0.03, 0.028), outline * mix(0.3, 0.6, uFar));
+  // the shadows of the clouds drifting over land and sea
+  c *= 1.0 - cloudField(wp - vec2(0.9, -0.6)) * uCloudShadow;
   diffuseColor.rgb = c;
   gWater = 1.0 - land;
-  gLandN = texture(uNormals, uvm).xyz * 2.0 - 1.0;
+  gLandN = lnrm;
+  gNight = nightAt(mix(uFrame.x, uFrame.y, uvm.x));
 }
 `;
 
@@ -339,6 +413,13 @@ export class Terrain {
       uPol: { value: 0.8 },
       uPxWorld: { value: 0.1 },
       uMode: { value: 0 },
+      uWraps: { value: WRAPS ? 1 : 0 },
+      uFrame: { value: frameUniform() },
+      uWinter: { value: 0 },
+      uWind: { value: new THREE.Vector2() },
+      uCloudShadow: { value: 0 },
+      uHour: { value: 10 },
+      uNightK: { value: 0 },
     };
     this.material = new THREE.MeshStandardMaterial({ roughness: 0.93, metalness: 0.0 });
     this.material.onBeforeCompile = (sh) => {
@@ -351,6 +432,18 @@ export class Terrain {
         .replace('#include <color_fragment>', '#include <color_fragment>\n' + COLOUR)
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.07, gWater);')
         .replace(
+          '#include <opaque_fragment>',
+          `#include <opaque_fragment>
+          // the palette of a war map: muted, the shadows cool and the light a little warm
+          {
+            float lum = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+            gl_FragColor.rgb = mix(vec3(lum), gl_FragColor.rgb, 0.8);
+            gl_FragColor.rgb *= mix(vec3(0.86, 0.93, 1.04), vec3(1.03, 1.0, 0.95), smoothstep(0.02, 0.35, lum));
+          }
+          // night: the land sinks into a deep blue dark (moonlight on the water)
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * vec3(0.11, 0.15, 0.26) + vec3(0.003, 0.006, 0.013), gNight);`,
+        )
+        .replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
           {
@@ -362,14 +455,39 @@ export class Terrain {
     this.buildMesh();
   }
 
-  /** World-space normals of the land from the full heightmap (the mesh itself is coarser). */
+  /**
+   * World-space normals of the land from the full heightmap (the mesh itself is coarser), and in alpha the land's
+   * cavity: how far each point stands above or below the ground around it (valleys and hollows low, crests high), so
+   * the shader can carve the relief into the colours as a relief map does.
+   */
   private normalMap() {
     const m = this.map, HW = m.heightW, HH = m.heightH;
     const out = new Uint8Array(HW * HH * 4);
     const cell = (m.width / HW) * WORLD_PER_PX;
     // shading is exaggerated beyond the mesh's relief so ranges read clearly from high above, as on a relief map
     const boost = 2.4;
-    const h = (x: number, y: number) => Math.max(0, m.heights[Math.max(0, Math.min(HH - 1, y)) * HW + ((x + HW) % HW)]) * V_SCALE * boost;
+    const col = (x: number) => (WRAPS ? (x + HW) % HW : Math.max(0, Math.min(HW - 1, x)));
+    const h = (x: number, y: number) => Math.max(0, m.heights[Math.max(0, Math.min(HH - 1, y)) * HW + col(x)]) * V_SCALE * boost;
+    // the mean height round each point (two passes of a box blur, about 25 km across)
+    const R = 6;
+    const raw = new Float32Array(HW * HH), tmp = new Float32Array(HW * HH), mean = new Float32Array(HW * HH);
+    for (let i = 0; i < raw.length; i++) raw[i] = Math.max(0, m.heights[i]);
+    for (let y = 0; y < HH; y++) {
+      let acc = 0;
+      for (let x = -R; x <= R; x++) acc += raw[y * HW + col(x)];
+      for (let x = 0; x < HW; x++) {
+        tmp[y * HW + x] = acc / (2 * R + 1);
+        acc += raw[y * HW + col(x + R + 1)] - raw[y * HW + col(x - R)];
+      }
+    }
+    for (let x = 0; x < HW; x++) {
+      let acc = 0;
+      for (let y = -R; y <= R; y++) acc += tmp[Math.max(0, Math.min(HH - 1, y)) * HW + x];
+      for (let y = 0; y < HH; y++) {
+        mean[y * HW + x] = acc / (2 * R + 1);
+        acc += tmp[Math.min(HH - 1, y + R + 1) * HW + x] - tmp[Math.max(0, y - R) * HW + x];
+      }
+    }
     for (let y = 0; y < HH; y++)
       for (let x = 0; x < HW; x++) {
         const dx = (h(x + 1, y) - h(x - 1, y)) / (2 * cell);
@@ -381,7 +499,8 @@ export class Terrain {
         out[o] = Math.round((nx * 0.5 + 0.5) * 255);
         out[o + 1] = Math.round((ny * 0.5 + 0.5) * 255);
         out[o + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-        out[o + 3] = 255;
+        const cav = (raw[y * HW + x] - mean[y * HW + x]) / 1400;
+        out[o + 3] = Math.round(Math.max(0, Math.min(1, 0.5 + cav)) * 255);
       }
     return out;
   }
@@ -467,8 +586,8 @@ export class Terrain {
           lods.push(geo);
         }
         const meshes: THREE.Mesh[] = [];
-        // three copies: west, centre, east, so the world wraps
-        for (const off of [-WORLD_W, 0, WORLD_W]) {
+        // on a world map three copies (west, centre, east), so the world wraps
+        for (const off of copies()) {
           const mesh = new THREE.Mesh(lods[0], this.material);
           mesh.position.x = off;
           mesh.receiveShadow = true;
@@ -486,8 +605,7 @@ export class Terrain {
     const pxPerUnitAt1 = viewportH / (2 * Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov / 2)));
     const quad = STEP * WORLD_PER_PX;
     for (const ch of this.chunks) {
-      for (let k = 0; k < 3; k++) {
-        const m = ch.meshes[k];
+      for (const m of ch.meshes) {
         const dx = ch.cx + m.position.x - cp.x, dz = ch.cz - cp.z;
         const dist = Math.max(0.1, Math.hypot(dx, dz, cp.y) - 18);
         const px = (quad * pxPerUnitAt1) / dist;

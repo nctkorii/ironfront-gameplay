@@ -10,6 +10,7 @@ import { fmtDate, fmtDay, men, money, plural, signed } from '../fmt';
 import { Bar, Empty, KV, PanelShell, Section, Stat, Tabs, useCall } from '../common';
 import { NET_COLORS } from '../../render/network';
 import type { Quality } from '../../render/MapRenderer';
+import { LangSwitch } from '../Menu';
 
 // ---- research --------------------------------------------------------------------------------------
 
@@ -429,6 +430,18 @@ export function SettingsPanel() {
           The resolution also lowers itself automatically if frames run slow.
         </div>
         <KV k="Frames per second" v={String(r?.fps ?? 0)} />
+      </Section>
+      <Section title="Day and night">
+        <div class="seg">
+          {[true, false].map((on) => (
+            <button class={`segb ${(r?.dayNight ?? true) === on ? 'on' : ''}`} onClick={() => { r?.setDayNight(on); setTick((t) => t + 1); }}>{on ? 'On' : 'Off'}</button>
+          ))}
+        </div>
+        <div class="small muted">The night sweeps across the map with the hours of each day, the towns lit in the dark. It fades out at the fastest speeds.</div>
+      </Section>
+      <Section title="Language">
+        <LangSwitch />
+        <div class="small muted">Changing the language reloads the page: save the game first.</div>
       </Section>
     </PanelShell>
   );

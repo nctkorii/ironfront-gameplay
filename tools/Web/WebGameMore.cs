@@ -307,6 +307,17 @@ namespace IronFront.Web
                     Orders.Kick(g, units);
                     return Ok(new D { ["msg"] = support ? $"Supporting the {target.Name}: we stay close and join its battles." : $"Following the {target.Name}.", ["view"] = Lite(false) });
                 }
+                case "orderHunt":
+                {
+                    // attack an enemy division: go after it wherever it goes, until it is destroyed
+                    var units = MyUnits(a).Where(u => u.Transit == null).ToList();
+                    if (units.Count == 0) return Fail("No divisions of ours selected");
+                    int tid = I(a, "target");
+                    string err = Orders.Hunt(g, units, tid);
+                    if (err != null) return Fail(err);
+                    var t = g.Units[tid];
+                    return Ok(new D { ["msg"] = $"Attacking {t.Name} at {g.Provinces[t.Prov].Name}: our troops go after it wherever it goes.", ["view"] = Lite(false) });
+                }
                 case "moveGroup": return Ok(MoveGroup(a));
                 case "leaveCity":
                 {

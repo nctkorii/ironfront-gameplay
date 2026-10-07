@@ -168,6 +168,119 @@ export function drawFlag(ctx: CanvasRenderingContext2D, spec: string, w: number,
       rect(0, (2 * h) / 3, w, h / 3, '#1f3f95');
       rect(0, 0, w * 0.3, h, '#138a3a');
       break;
+    case 'roc': {
+      // Blue Sky, White Sun and a Wholly Red Earth
+      rect(0, 0, w, h, '#d8283a');
+      rect(0, 0, w * 0.5, h * 0.5, '#1f3f95');
+      const cx = w * 0.25, cy = h * 0.25, r = h * 0.19;
+      ctx.fillStyle = '#f4f4f4';
+      ctx.beginPath();
+      for (let i = 0; i < 24; i++) {
+        const a = (Math.PI / 12) * i - Math.PI / 2;
+        const rr = i % 2 ? r * 0.62 : r;
+        ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#1f3f95';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f4f4f4';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'star':
+      // a field with a large star in the hoist corner (the Communist banner)
+      rect(0, 0, w, h, c[0]);
+      star(w * 0.2, h * 0.3, h * 0.2, c[1]);
+      break;
+    case 'cstar':
+      rect(0, 0, w, h, c[0]);
+      star(w / 2, h / 2, h * 0.32, c[1]);
+      break;
+    case 'nko':
+      rect(0, 0, w, h, '#024fa2');
+      rect(0, h * 0.17, w, h * 0.66, '#f4f4f4');
+      rect(0, h * 0.21, w, h * 0.58, '#ed1c27');
+      ctx.fillStyle = '#f4f4f4';
+      ctx.beginPath();
+      ctx.arc(w * 0.34, h / 2, h * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      star(w * 0.34, h / 2, h * 0.19, '#ed1c27');
+      break;
+    case 'manchukuo':
+      // yellow, with the four colours in the canton
+      rect(0, 0, w, h, '#f3c522');
+      rect(0, 0, w / 3, h / 8, '#d8283a');
+      rect(0, h / 8, w / 3, h / 8, '#1f3f95');
+      rect(0, h / 4, w / 3, h / 8, '#f4f4f4');
+      rect(0, (h * 3) / 8, w / 3, h / 8, '#161616');
+      break;
+    case 'korea': {
+      rect(0, 0, w, h, '#f4f4f4');
+      const cx = w / 2, cy = h / 2, r = h * 0.24;
+      ctx.fillStyle = '#c60c30';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, Math.PI * 0.85, Math.PI * 1.85);
+      ctx.fill();
+      ctx.fillStyle = '#003478';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, Math.PI * 1.85, Math.PI * 2.85);
+      ctx.fill();
+      // the four trigrams
+      ctx.fillStyle = '#161616';
+      for (const [tx, ty, rot] of [[0.18, 0.2, 0.6], [0.82, 0.8, 0.6], [0.82, 0.2, -0.6], [0.18, 0.8, -0.6]]) {
+        ctx.save();
+        ctx.translate(w * tx, h * ty);
+        ctx.rotate(rot);
+        for (let k = -1; k <= 1; k++) ctx.fillRect(-h * 0.08, k * h * 0.05 - h * 0.015, h * 0.16, h * 0.03);
+        ctx.restore();
+      }
+      break;
+    }
+    case 'tibet': {
+      // rays of red and blue from a white snow mountain, the sun rising over it
+      rect(0, 0, w, h, '#1f3f95');
+      const ox = w / 2, oy = h * 0.62;
+      for (let i = 0; i < 12; i++) {
+        if (i % 2) continue;
+        const a0 = (Math.PI * 2 * i) / 12, a1 = (Math.PI * 2 * (i + 1)) / 12;
+        ctx.fillStyle = '#d8283a';
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ox + Math.cos(a0) * w, oy + Math.sin(a0) * w);
+        ctx.lineTo(ox + Math.cos(a1) * w, oy + Math.sin(a1) * w);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f3c522';
+      ctx.beginPath();
+      ctx.arc(ox, oy, h * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f4f4f4';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.12, h);
+      ctx.lineTo(w / 2, h * 0.55);
+      ctx.lineTo(w * 0.88, h);
+      ctx.fill();
+      break;
+    }
+    case 'phi':
+      rect(0, 0, w, h / 2, '#0038a8');
+      rect(0, h / 2, w, h / 2, '#ce1126');
+      ctx.fillStyle = '#f4f4f4';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(w * 0.43, h / 2);
+      ctx.lineTo(0, h);
+      ctx.fill();
+      ctx.fillStyle = '#fcd116';
+      ctx.beginPath();
+      ctx.arc(w * 0.15, h / 2, h * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      break;
     default:
       rect(0, 0, w, h, '#888');
   }

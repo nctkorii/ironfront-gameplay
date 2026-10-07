@@ -251,16 +251,18 @@ namespace IronFront.Core.Sim
                 var m = ModsCalc.Get(g, u.Owner);
                 Province p = u.Transit == null ? g.Provinces[u.Prov] : null;
                 var wx = p != null ? (Wx)p.Wx : Wx.Clear;
-                // organisation
+                // organisation (as in HOI4: none comes back in battle, attacking or defending; a few days' rest restores it)
                 double org = u.Org;
-                bool moving = u.Path.Count > 0 && u.Battle == 0;
-                if (u.Battle != 0) { }
-                else if (u.Transit != null) org += u.Transit.Wait > 0 ? 1 : -0.3;
-                else if (moving) org += u.Rail ? 0.5 : -0.6;
-                else if (u.Stance == Stance.Encamp) org += 5 * s;
-                else if (u.Stance == Stance.Entrench) org += 1.8 * s;
-                else org += 2.8 * s;
-                if (s < 0.3) org -= 2 * (0.3 - s) / 0.3;
+                bool fighting = u.Battle != 0 || u.Defending != 0;
+                bool moving = u.Path.Count > 0 && !fighting;
+                if (fighting) { }
+                else if (u.Transit != null) org += u.Transit.Wait > 0 ? 6 : 0;
+                else if (moving) org += u.Rail ? 6 : u.Back ? 0 : -1;
+                else if (u.RetreatDays > 0) org += 12 * s;
+                else if (u.Stance == Stance.Encamp) org += 35 * s;
+                else if (u.Stance == Stance.Entrench) org += 20 * s;
+                else org += 25 * s;
+                if (s < 0.3) org -= 4 * (0.3 - s) / 0.3;
                 if (org > u.Org) org = u.Org + (org - u.Org) * (1 + m.Org + orgBonus);
                 u.Org = Math.Max(0, Math.Min(100, org));
                 if (p == null) continue;
@@ -272,10 +274,11 @@ namespace IronFront.Core.Sim
                     if (!limits.TryGetValue(u.Prov, out int lim)) limits[u.Prov] = lim = Military.StackLimit(g, p);
                     if (here > lim) u.Str -= Math.Min(0.5, 0.13 * ((double)here / lim - 1) * 10 / 3);
                 }
-                // replacements from the depots: faster in camp, only where the supply lines reach
-                if (u.Str < 100 && u.Battle == 0 && s > 0.45 && (Q.Friendly(g, u.Owner, p.Controller)))
+                // replacements from the depots (men and equipment): faster in camp, slower to divisions in the line, only where
+                // the supply lines reach
+                if (u.Str < 100 && s > 0.45 && Q.Friendly(g, u.Owner, p.Controller) && u.RetreatDays <= 0)
                 {
-                    double rate = (u.Stance == Stance.Encamp ? 1.6 : 0.7) * s * (Structures.HasCamp(g, p) ? 1.6 : 1);
+                    double rate = (fighting ? 1.2 : u.Stance == Stance.Encamp ? 6 : 3.5) * s * (Structures.HasCamp(g, p) ? 1.5 : 1);
                     double need = Math.Min(100 - u.Str, rate);
                     var d = UnitData.Land[u.Type];
                     double men = need / 100 * d.Men;

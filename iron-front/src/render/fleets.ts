@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import type { FleetView, View } from '../types';
 import type { MapRenderer } from './MapRenderer';
-import { MAP_W, nearestCopy, pxToWorld } from '../map/world';
+import { MAP_W, WORLD_PER_PX, kmPerPxEquator, latOfPx, lonOfPx, nearestCopy, pxToWorld } from '../map/world';
 import { shipGeometry } from './craft';
 import { flagURL } from '../ui/flags';
 
@@ -30,7 +30,7 @@ interface Course { pts: number[]; cum: number[]; }
 const DEG = Math.PI / 180;
 function segKm(x0: number, y0: number, x1: number, y1: number) {
   const la0 = latOfPx(y0) * DEG, la1 = latOfPx(y1) * DEG;
-  const dLon = ((x1 - x0) / MAP_W) * 2 * Math.PI;
+  const dLon = (lonOfPx(x1) - lonOfPx(x0)) * DEG;
   const a = Math.sin((la1 - la0) / 2) ** 2 + Math.cos(la0) * Math.cos(la1) * Math.sin(dLon / 2) ** 2;
   return 12742 * Math.asin(Math.min(1, Math.sqrt(a)));
 }
@@ -294,10 +294,10 @@ export class FleetLayer {
         if (!ring) { ring = new THREE.Mesh(this.ringGeo, this.ringMat); ring.renderOrder = 5; this.group.add(ring); this.rings.push(ring); }
         const [cx, cz] = pxToWorld(f.tx, f.ty);
         ring.position.set(nearestCopy(cx, camX), 0.004, cz);
-        // km to world units at that latitude (Miller: ~9.78 km a pixel at the equator, less towards the poles)
+        // km to world units at that latitude (Miller: a pixel spans less ground towards the poles)
         const lat = latOfPx(f.ty);
-        const kmPerPx = 9.784 * Math.cos((lat * Math.PI) / 180);
-        const rw = (f.radius / Math.max(1, kmPerPx)) * 0.1;
+        const kmPerPx = kmPerPxEquator() * Math.cos((lat * Math.PI) / 180);
+        const rw = (f.radius / Math.max(0.1, kmPerPx)) * WORLD_PER_PX;
         ring.scale.set(rw, 1, rw);
         (ring.material as THREE.MeshBasicMaterial).opacity = this.selected === f.id ? 0.7 : 0.25;
         ring.visible = true;
@@ -334,9 +334,3 @@ export function shipList(f: FleetView) {
   return f.ships.map((n, i) => (n ? `${n} ${names[i]}${n === 1 ? '' : 's'}` : '')).filter(Boolean).join(', ') || 'no ships';
 }
 
-/** Latitude of a map row (Miller projection, 80°N to 58°S). */
-export function latOfPx(py: number) {
-  const yTop = 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * (80 * Math.PI) / 180));
-  const my = yTop - py / (MAP_W / (2 * Math.PI));
-  return ((Math.atan(Math.exp(my / 1.25)) - Math.PI / 4) / 0.4) * (180 / Math.PI);
-}

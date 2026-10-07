@@ -7,154 +7,313 @@ using static IronFront.Core.Sim.Fx;
 namespace IronFront.Core.Data
 {
     /// <summary>
-    /// Historical events 1900–1945. Each has a historical default the AI follows (with historical AI on);
-    /// the player can steer history elsewhere. Money is in 1900 dollars (scaled by inflation when applied).
+    /// The historical timeline of China and East Asia, 1900–1950: the Boxers and the New Policies, the 1911 revolution
+    /// and Yuan Shikai, the warlord cliques, the Northern Expedition and the Nanjing decade, the Communists, the war with
+    /// Japan and the civil war. Each event has a historical default the AI follows (with historical AI on); the player can
+    /// steer history elsewhere. Money is in 1900 dollars (scaled by inflation when applied).
+    /// When China splits apart, a player leading China is carried over to the revolutionaries, who become the Nationalists.
     /// </summary>
     public static class EventsHistorical
     {
         static EventOption O(string label, string tip, double ai, Action<GameState, string> fx) => new EventOption { Label = label, Tooltip = tip, Ai = ai, Effect = fx };
 
-        static War GreatWar(GameState g) => WarById(g, g.GetFlag("great_war"));
-        static War Ww2(GameState g) => WarById(g, g.GetFlag("ww2"));
+        static War SinoJapaneseWar(GameState g) => WarById(g, g.GetFlag("sino_japanese_war"));
+        static War CivilWar(GameState g) => WarById(g, g.GetFlag("civil_war"));
+
+        // ---- regions, risings and the player's party -------------------------------------------------------------------
+
+        /// <summary>The provinces of the given regions (Qing provinces, or countries and colonies beyond China).</summary>
+        static List<int> In(GameState g, params string[] regions)
+        {
+            var set = new HashSet<string>(regions);
+            var defs = ProvinceData.All;
+            var list = new List<int>();
+            for (int i = 1; i < g.Provinces.Length && i <= defs.Count; i++) if (set.Contains(defs[i - 1].Region)) list.Add(i);
+            return list;
+        }
+
+        static List<int> Named(GameState g, params string[] names) => names.Select(n => P(g, n)).ToList();
+
+        static List<int> OwnedBy(GameState g, IEnumerable<int> provs, params string[] owners) => provs.Where(id => owners.Contains(g.Provinces[id].Owner)).ToList();
+
+        static int Count(GameState g, string tag) => g.Provinces.Count(p => p != null && p.Id > 0 && p.Owner == tag);
+
+        /// <summary>The troops standing in these provinces go over to another flag (those in battle or at sea stay put).</summary>
+        static void Defect(GameState g, IEnumerable<int> provs, string from, string to)
+        {
+            var set = new HashSet<int>(provs);
+            foreach (var u in g.Units.Values.Where(u => u.Owner == from && set.Contains(u.Prov) && u.Battle == 0 && u.Transit == null).ToList())
+            {
+                u.Owner = to;
+                u.Formation = 0;
+                u.General = null;
+                u.Path.Clear();
+                u.EdgeKm = 0;
+                u.Order = null;
+                u.Join = 0;
+                u.After = null;
+                u.GoalProv = 0;
+                u.SpotProv = 0;
+                u.InCity = false;
+                Formations.AssignNew(g, u);
+            }
+            Cache.TouchUnits(g);
+        }
+
+        /// <summary>
+        /// A rising: a party, clique or breakaway state takes these provinces (from one owner, or any) and the troops in them.
+        /// The provinces stay China's in the eyes of every Chinese government (their national cores are kept).
+        /// </summary>
+        static bool Rises(GameState g, string tag, IEnumerable<int> provs, string from = null)
+        {
+            var list = provs.Where(id => g.Provinces[id].Owner != tag && (from == null || g.Provinces[id].Owner == from)).ToList();
+            if (list.Count == 0) return false;
+            var owners = list.ToDictionary(id => id, id => g.Provinces[id].Owner);
+            var cores = list.ToDictionary(id => id, id => g.Provinces[id].Cores.ToList());
+            if (!Exists(g, tag)) Diplomacy.ReleaseNation(g, tag, null, list);
+            else foreach (int id in list) Diplomacy.TransferProvince(g, id, tag);
+            foreach (int id in list)
+            {
+                var p = g.Provinces[id];
+                foreach (var c in cores[id]) if (!p.Cores.Contains(c) && (c == "CHI" || c == "KMT")) p.Cores.Add(c);
+                if (!p.Cores.Contains(tag)) p.Cores.Add(tag);
+            }
+            foreach (var grp in list.GroupBy(id => owners[id])) Defect(g, grp, grp.Key, tag);
+            Cache.TouchDiplo(g);
+            return true;
+        }
+
+        /// <summary>The player leading <paramref name="from"/> carries on as <paramref name="to"/> (the revolutionaries).</summary>
+        static void PlayerGoesOver(GameState g, string from, string to)
+        {
+            if (g.Player != from || !Exists(g, to)) return;
+            g.Player = to;
+            GameLog.Add(g, $"You now lead {Names.Nation(g, to)}.", LogKind.Event, g.Nations[to].Capital, to);
+            Cache.TouchDiplo(g);
+        }
+
+        static void Capital(GameState g, string tag, string prov)
+        {
+            var n = N(g, tag);
+            if (n == null) return;
+            int id = P(g, prov);
+            if (g.Provinces[id].Owner == tag) n.Capital = id;
+        }
+
+        static void Subject(GameState g, string tag, string overlord, SubjectKind kind)
+        {
+            if (Exists(g, tag) && Exists(g, overlord) && !Q.AtWar(g, tag, overlord)) Negotiation.MakeSubject(g, tag, overlord, kind);
+        }
+
+        static void Free(GameState g, string tag) { if (Exists(g, tag) && g.Nations[tag].Overlord != null) Negotiation.FreeSubject(g, tag); }
+
+        /// <summary>An occupation that outlasts the war (lifted on the given month).</summary>
+        static void Occupy(GameState g, IEnumerable<int> provs, string by, int y, int m)
+        {
+            foreach (int id in provs)
+            {
+                Military.SetControl(g, id, by);
+                g.Flags["occupation:" + id] = new GameDate(y, m).Index;
+            }
+        }
+
+        static void EndOccupation(GameState g, IEnumerable<int> provs)
+        {
+            foreach (int id in provs)
+            {
+                g.Flags.Remove("occupation:" + id);
+                var p = g.Provinces[id];
+                if (p.Controller != p.Owner) { p.Controller = p.Owner; g.Flags["mapDirty"] = 1; }
+            }
+        }
+
+        static void Weaken(GameState g, string tag, IEnumerable<int> provs, double factor)
+        {
+            var set = new HashSet<int>(provs);
+            foreach (var u in g.Units.Values.Where(u => u.Owner == tag && set.Contains(u.Prov))) u.Str = Math.Max(10, u.Str * factor);
+            Cache.TouchUnits(g);
+        }
+
+        /// <summary>The Red Army fights on in the hills however many towns it loses, and party discipline holds.</summary>
+        static void CommunistResolve(GameState g)
+        {
+            var ccp = N(g, "CCP");
+            if (ccp == null) return;
+            ccp.Flags["resolve"] = 30;
+            ccp.WarSupport = Math.Max(ccp.WarSupport, 70);
+            ccp.Flags["revolution_cooldown"] = 1000;
+        }
+
+        /// <summary>A power whose last colony in Asia is gone brings its army and fleet home (they leave the map).</summary>
+        static void GoHome(GameState g, string tag)
+        {
+            var n = N(g, tag);
+            if (n == null) return;
+            DisbandTo(g, tag, 1);
+            foreach (var t in new[] { ShipType.BB, ShipType.CR, ShipType.SUB, ShipType.CV }) Naval.RemoveShips(g, tag, t, Math.Max(0, n.Navy[(int)t] - 1));
+            n.Production.Clear();
+            Cache.TouchUnits(g);
+        }
+
+        /// <summary>A finished supply depot (a base area's granaries and arsenals): the province becomes a source of supply.</summary>
+        static void BaseArea(GameState g, string tag, string prov)
+        {
+            int id = P(g, prov);
+            var p = g.Provinces[id];
+            if (p.Owner != tag || g.Structures.Any(x => x.Prov == id && x.Kind == "depot" && x.Owner == tag)) return;
+            g.Structures.Add(new Structure { Id = g.NextStructureId++, Kind = "depot", Owner = tag, Prov = id, X = p.X + 1.2f, Y = p.Y + 0.8f, Rot = 0, Months = 0, Total = 5 });
+            g.Flags["mapDirty"] = 1;
+        }
+
+        static readonly string[] Manchuria = { "Fengtian", "Jilin", "Heilongjiang" };
+        static readonly string[] ChinaProper =
+        {
+            "Zhili", "Shandong", "Shanxi", "Henan", "Jiangsu", "Anhui", "Jiangxi", "Zhejiang", "Fujian", "Hubei", "Hunan", "Shaanxi",
+            "Gansu", "Sichuan", "Guangdong", "Guangxi", "Yunnan", "Guizhou",
+        };
 
         public static List<EventDef> Build()
         {
             var L = new List<EventDef>();
 
-            // ---------------------------------------------------------------- 1900–1905
+            // ================================================================ 1900–1901: the Boxers and the Eight Nations
             L.Add(new EventDef
             {
-                Id = "boer_reinforcements", Title = "Black Week", Pic = "war", Who = new[] { "GBR" }, FromY = 1900,
-                Trigger = (g, t) => WarNamed(g, "Second Boer War") != null,
-                Desc = "Three stinging defeats in a single week have shocked the Empire. Lord Roberts and Kitchener are ready to sail for the Cape with a great army — if Parliament votes the money.",
+                Id = "boxer_uprising", Title = "The Boxer Uprising", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1900, FromM = 6, UntilY = 1901, News = true,
+                Trigger = (g, t) => Owns(g, "CHI", "Peking") && g.GetFlag("boxers") == 0,
+                Desc = "The \"Righteous and Harmonious Fists\" have spread from Shandong into Zhili, burning churches and tearing up the railway. Now they besiege the foreign legations in Peking. The court is divided: Prince Duan and the Empress Dowager's conservatives would use them to drive out the foreigners; the viceroys warn that the Eight Nations will march on the capital.",
                 Options =
                 {
-                    O("Send Roberts with the army", "−$45 million; five infantry divisions and an artillery brigade land at Cape Town", 10, (g, t) => { Money(g, "GBR", -45e6); Units(g, "GBR", "Cape Town", UnitType.Inf, 5); Units(g, "GBR", "Cape Town", UnitType.Art, 1); }),
-                    O("Make do with the garrison", "+5 stability, no reinforcements", 0, (g, t) => Stability(g, "GBR", 5)),
+                    O("Declare war on the foreign powers", "War with Japan, Russia, Britain, Germany, France and the United States. They must take Peking to win.", 10, (g, t) =>
+                    {
+                        Flag(g, "boxers");
+                        var war = DeclareWar(g, "JAP", "CHI", new WarOptions { Name = "Boxer Rebellion", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Peking") }, EventOnWin = "boxer_protocol", EventTag = "CHI", MediateAfter = 14 } });
+                        if (war == null) return;
+                        foreach (var x in new[] { "RUS", "GBR", "GER", "FRA", "USA" }) Join(g, war, x, 'A');
+                        Units(g, "JAP", "Port Arthur", UnitType.Inf, 3);
+                        Units(g, "RUS", "Port Arthur", UnitType.Inf, 2);
+                        Units(g, "GBR", "Weihaiwei", UnitType.Inf, 2);
+                        Units(g, "USA", "Weihaiwei", UnitType.Inf, 1);
+                        Units(g, "GER", "Tsingtao", UnitType.Inf, 1);
+                        Units(g, "FRA", "Tsingtao", UnitType.Inf, 1);
+                        WarSupport(g, "CHI", 20);
+                        Pop(g, "CHI", Ideology.Nat, 8);
+                    }),
+                    O("Crush the Boxers", "−10 stability; the powers are grateful, the Boxers' sympathisers are not", 1, (g, t) =>
+                    {
+                        Flag(g, "boxers");
+                        Stability(g, "CHI", -10);
+                        foreach (var x in new[] { "JAP", "RUS", "GBR", "GER", "FRA", "USA" }) Rel(g, "CHI", x, 15);
+                    }),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "boxer_rebellion", Title = "The Boxer Uprising", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1900, FromM = 6, News = true,
-                Trigger = (g, t) => Owns(g, "CHI", "Peking"),
-                Desc = "The \"Righteous and Harmonious Fists\" besiege the foreign legations in Peking. The Empress Dowager must decide: embrace the Boxers and declare war on the foreign powers, or crush them to appease the Eight Nations.",
+                Id = "southeast_mutual_protection", Title = "Southeast Mutual Protection", Pic = "diplomacy", Who = new[] { "CHI" }, FromY = 1900, FromM = 7, UntilY = 1901,
+                Trigger = (g, t) => WarNamed(g, "Boxer Rebellion") != null,
+                Desc = "Li Hongzhang in Canton, Zhang Zhidong in Wuchang and Liu Kunyi in Nanking have agreed with the foreign consuls to ignore the declaration of war: the Yangtze valley and the south will keep the peace if the powers keep their troops out.",
                 Options =
                 {
-                    O("Support the Boxers — drive out the foreigners!", "War with Japan, Russia, Britain, Germany, France and the USA. They must take Peking to win.", 10, (g, t) =>
+                    O("Let the viceroys keep the south at peace", "The war stays in the north: +5 stability, −15 war support for a year and a half", 10, (g, t) =>
                     {
-                        var war = DeclareWar(g, "JAP", "CHI", new WarOptions { Name = "Boxer Rebellion", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Peking") }, EventOnWin = "boxer_protocol", EventTag = "CHI" } });
-                        foreach (var x in new[] { "RUS", "GBR", "GER", "FRA", "USA" }) Join(g, war, x, 'A');
-                        Units(g, "JAP", "Port Arthur", UnitType.Inf, 3);
-                        Units(g, "RUS", "Port Arthur", UnitType.Inf, 1);
-                        Units(g, "GBR", "Weihaiwei", UnitType.Inf, 2);
-                        Units(g, "GER", "Tsingtao", UnitType.Inf, 1);
-                        Units(g, "USA", "Weihaiwei", UnitType.Inf, 1);
-                        Access(g, "JAP", "RUS");
-                        Access(g, "USA", "GBR");
-                        WarSupport(g, "CHI", 25);
-                        Pop(g, "CHI", Ideology.Nat, 8);
+                        AddModifier(g, "CHI", "mutual_protection", "Southeast Mutual Protection", 18, new Mods { Stability = 5, WarSupport = -15 });
+                        Rel(g, "CHI", "GBR", 10);
                     }),
-                    O("Suppress the Boxers", "−15 stability, better relations with the powers", 2, (g, t) => { Stability(g, "CHI", -15); foreach (var x in new[] { "GBR", "JAP", "RUS", "USA" }) Rel(g, "CHI", x, 15); }),
+                    O("Order every province to fight", "+10 war support, −10 stability", 1, (g, t) => { WarSupport(g, "CHI", 10); Stability(g, "CHI", -10); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "russia_occupies_manchuria", Title = "Russia Invades Manchuria", Pic = "war", Who = new[] { "RUS" }, FromY = 1900, FromM = 7, UntilY = 1901, News = true,
+                Trigger = (g, t) => { var w = WarNamed(g, "Boxer Rebellion"); return w != null && InWar(w, "RUS"); },
+                Desc = "Boxers have attacked the Chinese Eastern Railway and Chinese guns have shelled Blagoveshchensk across the Amur. The Priamur command proposes to take all Manchuria — and keep it.",
+                Options =
+                {
+                    O("Occupy Manchuria", "Russian columns advance along the railway from the Amur, the Ussuri and Port Arthur", 10, (g, t) =>
+                    {
+                        Units(g, "RUS", "Blagoveshchensk", UnitType.Inf, 2);
+                        Units(g, "RUS", "Khabarovsk", UnitType.Inf, 1);
+                        Units(g, "RUS", "Vladivostok", UnitType.Inf, 1);
+                        Units(g, "RUS", "Blagoveshchensk", UnitType.Cav, 1);
+                        Flag(g, "russia_in_manchuria");
+                        Rel(g, "RUS", "JAP", -15);
+                    }),
+                    O("Guard the railway only", null, 1, (g, t) => Units(g, "RUS", "Port Arthur", UnitType.Inf, 1)),
                 },
             });
             L.Add(new EventDef
             {
                 Id = "boxer_protocol", Manual = true, Title = "The Boxer Protocol", Pic = "peace", Who = new[] { "CHI" },
-                Desc = "Allied columns have marched into Peking and the court has fled to Xi'an. The powers dictate an indemnity of 450 million taels — so vast it will cripple the treasury for a generation.",
+                Desc = "The legations are relieved and the court has fled to Xi'an. The powers impose their terms: an indemnity of 450 million taels over thirty-nine years, the Taku forts razed, foreign garrisons from Peking to the sea, and the execution of the princes who led the Boxers.",
+                Options = { O("Sign the protocol", "Indemnity payments for 39 years; −10 stability", 10, (g, t) => BoxerProtocol(g)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "new_policies", Title = "The New Policies", Pic = "politics", Who = new[] { "CHI" }, FromY = 1901, FromM = 1, UntilY = 1903,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "From exile in Xi'an the Empress Dowager calls for proposals to reform the state: modern schools, a new army, ministries on the Western model, chambers of commerce, railways. Many of the measures she crushed in 1898 now return as policy.",
                 Options =
                 {
-                    O("Sign the Protocol", "War ends. China pays 3% of its revenue to each of six powers for ten years.", 10, (g, t) =>
+                    O("Begin the New Policies", "+15% research and +50 political power for ten years of reform, −3 stability", 10, (g, t) =>
                     {
-                        EndWar(g, WarNamed(g, "Boxer Rebellion"));
-                        foreach (var x in new[] { "GBR", "RUS", "JAP", "GER", "FRA", "USA" }) AddReparations(g, "CHI", x, 0.03, 120);
-                        Stability(g, "CHI", -10);
-                        Pop(g, "CHI", Ideology.Nat, 10);
+                        AddModifier(g, "CHI", "new_policies", "The New Policies", 120, new Mods { Research = 0.15, Stability = -3 });
+                        Pp(g, "CHI", 50);
                         Pop(g, "CHI", Ideology.Lib, 5);
                     }),
+                    O("Hold to the old ways", "+5 stability, −10% research for five years", 1, (g, t) => { Stability(g, "CHI", 5); AddModifier(g, "CHI", "old_ways", "The Old Ways", 60, new Mods { Research = -0.1 }); }),
                 },
             });
+
+            // ================================================================ 1902–1905: Manchuria and the Russo-Japanese War
             L.Add(new EventDef
             {
                 Id = "anglo_japanese_alliance", Title = "The Anglo-Japanese Alliance", Pic = "diplomacy", Who = new[] { "GBR" }, FromY = 1902, News = true,
-                Trigger = (g, t) => Exists(g, "JAP") && g.Nations["GBR"].Faction == null && Relations.Get(g, "GBR", "JAP") > 0,
-                Desc = "Splendid isolation grows lonely as Russia pushes towards India and China. Tokyo proposes a formal alliance: each will fight if the other faces two enemies at once.",
+                Trigger = (g, t) => Exists(g, "JAP") && g.Nations["JAP"].Faction == null,
+                Desc = "Britain ends its splendid isolation: an alliance with Japan to hold Russia in check in Manchuria and Korea, each to fight if the other faces two enemies.",
                 Options =
                 {
-                    O("Sign the alliance", "Form an alliance with Japan", 10, (g, t) => { CreateFaction(g, "GBR", "Anglo-Japanese Alliance", new[] { "JAP" }, "#c8374a"); Rel(g, "GBR", "JAP", 30); }),
-                    O("Remain in splendid isolation", null, 1, (g, t) => Stability(g, "GBR", 3)),
+                    O("Sign the alliance", null, 10, (g, t) => CreateFaction(g, "GBR", "Anglo-Japanese Alliance", new[] { "GBR", "JAP" }, "#c8374a")),
+                    O("Keep our hands free", null, 1, (g, t) => Rel(g, "GBR", "JAP", -10)),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "treaty_of_vereeniging", Title = "Treaty of Vereeniging", Pic = "peace", Who = new[] { "GBR" }, FromY = 1902, FromM = 5,
-                Trigger = (g, t) => WarNamed(g, "Second Boer War") != null && Controls(g, "GBR", "Pretoria") && Controls(g, "GBR", "Bloemfontein"),
-                Desc = "With their capitals lost and their farms burned, the last Boer commandos agree to lay down their arms in exchange for self-government in the future — and £3 million to rebuild.",
-                Options = { O("Annex the Boer republics", "−$15 million reconstruction grant", 10, (g, t) => { BoerAnnex(g); Money(g, "GBR", -15e6); }) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "panama_independence", Title = "Panama Secedes", Pic = "diplomacy", Who = new[] { "USA" }, FromY = 1903, FromM = 11, News = true,
-                Trigger = (g, t) => Owns(g, "COL", "Panama"),
-                Desc = "Colombia has rejected the canal treaty. In Panama City, rebels ready to declare independence ask whether American gunboats will keep Colombian troops away.",
+                Id = "manchuria_evacuation", Title = "The Evacuation of Manchuria", Pic = "diplomacy", Who = new[] { "RUS" }, FromY = 1903, FromM = 4, UntilY = 1904,
+                Trigger = (g, t) => g.GetFlag("russia_in_manchuria") > 0 && In(g, Manchuria).Any(id => g.Provinces[id].Controller == "RUS"),
+                Desc = "By the convention of 1902 Russia promised to leave Manchuria in three stages. The second is due. Bezobrazov's circle says the Tsar's troops should stay — and the timber concessions on the Yalu need guarding.",
                 Options =
                 {
-                    O("Recognise Panama — the canal will be dug", "Panama becomes independent. The canal (costing about $375 million over ten years) opens in 1914.", 10, (g, t) =>
-                    {
-                        Release(g, "PAN", "COL");
-                        Rel(g, "USA", "PAN", 60);
-                        Rel(g, "USA", "COL", -40);
-                        Flag(g, "panama_canal");
-                        Guarantee(g, "USA", "PAN");
-                        Money(g, "USA", -40e6);
-                    }),
-                    O("Respect Colombian sovereignty", null, 1, (g, t) => Rel(g, "USA", "COL", 20)),
+                    O("Stay in Manchuria", "Japan and Britain take it as a provocation", 10, (g, t) => { Rel(g, "RUS", "JAP", -20); Rel(g, "RUS", "GBR", -10); WarSupport(g, "JAP", 10); }),
+                    O("Withdraw as promised", "Manchuria returns to Chinese control", 1, (g, t) => { EndOccupation(g, In(g, Manchuria)); g.Flags.Remove("russia_in_manchuria"); Rel(g, "RUS", "JAP", 15); Rel(g, "RUS", "CHI", 20); }),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "panama_canal", Title = "The Panama Canal Opens", Pic = "economy", Who = new[] { "USA" }, FromY = 1914, FromM = 8,
-                Trigger = (g, t) => g.GetFlag("panama_canal") > 0,
-                Desc = "After a decade of toil and disease, the canal joins the Atlantic and the Pacific. American commerce — and the American fleet — can now pass between the oceans in days.",
-                Options = { O("A triumph of engineering", "+2% GDP permanently", 10, (g, t) => AddModifier(g, "USA", "panama_canal", "Panama Canal", -1, new Mods { Gdp = 0.02 })) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "may_coup", Title = "The May Coup", Pic = "revolution", Who = new[] { "SER" }, FromY = 1903, FromM = 6, News = true,
-                Desc = "Army officers storm the palace in Belgrade and murder King Alexander. The new Karađorđević king looks to St. Petersburg rather than Vienna for protection.",
+                Id = "younghusband", Title = "The Younghusband Expedition", Pic = "war", Who = new[] { "GBR" }, FromY = 1903, FromM = 12, UntilY = 1905, News = true,
+                Trigger = (g, t) => Owns(g, "CHI", "Lhasa"),
+                Desc = "Lord Curzon fears Russian agents at the Dalai Lama's court. Colonel Younghusband proposes to march to Lhasa and force a treaty — over the heads of the Qing amban.",
                 Options =
                 {
-                    O("Turn to Russia", "Russia guarantees Serbia. Relations with Austria-Hungary collapse.", 10, (g, t) => { Guarantee(g, "RUS", "SER"); Rel(g, "SER", "RUS", 40); Rel(g, "SER", "AUH", -50); Pop(g, "SER", Ideology.Nat, 10); }),
-                    O("Keep good terms with Vienna", null, 1, (g, t) => { Rel(g, "SER", "AUH", 10); Stability(g, "SER", -10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "entente_cordiale", Title = "The Entente Cordiale", Pic = "diplomacy", Who = new[] { "GBR" }, FromY = 1904, FromM = 4, News = true,
-                Trigger = (g, t) => Exists(g, "FRA") && !Q.AtWar(g, "GBR", "FRA"),
-                Desc = "Centuries of rivalry end in a series of agreements: Egypt for Britain, Morocco for France. Not an alliance — but no longer enemies.",
-                Options =
-                {
-                    O("Sign the Entente Cordiale", null, 10, (g, t) => { Rel(g, "GBR", "FRA", 45); Rel(g, "GBR", "GER", -10); Flag(g, "entente_cordiale"); }),
-                    O("Keep France at arm's length", null, 1, (g, t) => Rel(g, "GBR", "GER", 10)),
+                    O("March to Lhasa", "−$1 million; a trade treaty with Tibet; China protests", 10, (g, t) => { Money(g, "GBR", -1e6); Rel(g, "GBR", "CHI", -10); Stability(g, "CHI", -3); Flag(g, "lhasa_convention"); }),
+                    O("Leave Tibet alone", null, 1, null),
                 },
             });
             L.Add(new EventDef
             {
                 Id = "russo_japanese_war", Title = "War over Manchuria", Pic = "war", Who = new[] { "JAP" }, FromY = 1904, FromM = 2, UntilY = 1906, News = true,
                 Trigger = (g, t) => Owns(g, "RUS", "Port Arthur") && !Q.IsAtWar(g, "JAP") && Exists(g, "KOR"),
-                Desc = "Russia refuses to withdraw from Manchuria and eyes Korea. The Navy proposes a surprise torpedo attack on the Russian squadron at Port Arthur, before the Trans-Siberian Railway can bring reinforcements.",
+                Desc = "Russia will not leave Manchuria and eyes Korea. The Navy proposes a surprise torpedo attack on the Russian squadron at Port Arthur, before the Trans-Siberian Railway can bring reinforcements. China will stay neutral while two empires fight on its soil.",
                 Options =
                 {
-                    O("Attack Port Arthur!", "War with Russia. Korea and China grant passage. Take Port Arthur to win.", 10, (g, t) =>
+                    O("Attack Port Arthur!", "War with Russia, fought in Korea and Manchuria. Take Port Arthur to win.", 10, (g, t) =>
                     {
                         DeclareWar(g, "JAP", "RUS", new WarOptions { Name = "Russo-Japanese War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Port Arthur") }, EventOnWin = "treaty_of_portsmouth", EventTag = "RUS", MediateAfter = 18 } });
                         Access(g, "JAP", "KOR"); Access(g, "JAP", "CHI"); Access(g, "RUS", "CHI");
-                        Units(g, "JAP", "Busan", UnitType.Inf, 3);
+                        Units(g, "JAP", "Fusan", UnitType.Inf, 3);
                         Units(g, "JAP", "Seoul", UnitType.Inf, 2);
                         Units(g, "JAP", "Seoul", UnitType.Art, 1);
                         Units(g, "RUS", "Port Arthur", UnitType.Inf, 1);
                         Units(g, "RUS", "Mukden", UnitType.Inf, 3);
-                        g.Provinces[P(g, "Mukden")].Controller = "RUS";
                         WarSupport(g, "JAP", 20);
                     }),
                     O("Negotiate a settlement", "−10 stability", 1, (g, t) => { Stability(g, "JAP", -10); Rel(g, "JAP", "RUS", 20); }),
@@ -162,124 +321,1617 @@ namespace IronFront.Core.Data
             });
             L.Add(new EventDef
             {
+                Id = "trans_siberian", Title = "Reinforcements on the Trans-Siberian", Pic = "war", Who = new[] { "RUS" }, Scope = EventScope.Repeat, Cooldown = 3,
+                FromY = 1904, FromM = 5, UntilY = 1905, UntilM = 9,
+                Trigger = (g, t) => { var w = WarNamed(g, "Russo-Japanese War"); return w != null && InWar(w, "RUS"); },
+                Desc = "Another Siberian army corps has crossed Lake Baikal and reached Harbin by the single-track railway.",
+                Options = { O("Send them to the front", "Two divisions arrive in Manchuria", 10, (g, t) => Units(g, "RUS", Controls(g, "RUS", "Harbin") || Owns(g, "CHI", "Harbin") ? "Harbin" : "Khabarovsk", UnitType.Inf, 2)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "tsushima", Title = "The Battle of Tsushima", Pic = "navy", Who = new[] { "JAP" }, FromY = 1905, FromM = 5, UntilY = 1905, News = true,
+                Trigger = (g, t) => WarNamed(g, "Russo-Japanese War") != null,
+                Desc = "After sailing halfway round the world, Russia's Baltic Fleet has met Admiral Tōgō in the Tsushima Strait.",
+                Options = { O("“The fate of the Empire depends on this battle”", "The Russian battle fleet is destroyed", 10, (g, t) => { Naval.RemoveShips(g, "RUS", ShipType.BB, 4); Stability(g, "RUS", -10); WarSupport(g, "JAP", 10); }) },
+            });
+            L.Add(new EventDef
+            {
                 Id = "treaty_of_portsmouth", Manual = true, Title = "Treaty of Portsmouth", Pic = "peace", Who = new[] { "RUS" },
-                Desc = "Port Arthur has fallen and the Baltic Fleet lies at the bottom of the Tsushima Strait. President Roosevelt offers to mediate. Japan demands Port Arthur, Sakhalin and a free hand in Korea.",
+                Desc = "President Roosevelt offers to mediate. Japan demands Port Arthur and the southern Manchurian railway, the south of Sakhalin and a free hand in Korea. Manchuria itself returns to China — on paper.",
                 Options =
                 {
-                    O("Accept American mediation", "Japan gains Port Arthur and Sakhalin and dominates Korea.", 10, (g, t) =>
+                    O("Accept American mediation", "Japan gains Port Arthur and southern Sakhalin; Korea becomes a Japanese protectorate", 10, (g, t) =>
                     {
                         EndWar(g, WarNamed(g, "Russo-Japanese War"));
-                        Transfer(g, new[] { "Port Arthur", "Sakhalin" }, "JAP");
-                        var mk = g.Provinces[P(g, "Mukden")];
-                        mk.Controller = mk.Owner;
+                        Transfer(g, new[] { "Port Arthur", "Korsakov" }, "JAP");
+                        EndOccupation(g, In(g, Manchuria));
+                        g.Flags.Remove("russia_in_manchuria");
                         RevokeAccess(g, "JAP", "CHI"); RevokeAccess(g, "RUS", "CHI");
-                        Claim(g, "JAP", new[] { "Seoul", "Busan", "Pyongyang", "Hamhung", "Jeolla" });
+                        Subject(g, "KOR", "JAP", SubjectKind.Protectorate);
                         Flag(g, "korea_protectorate");
+                        // the South Manchuria Railway zone: Japan's foothold for 1931
+                        Claim(g, "JAP", new[] { "Mukden", "Liaoyang", "Changchun", "Antung", "Newchwang" });
                         Stability(g, "RUS", -15); WarSupport(g, "RUS", -15); Pop(g, "RUS", Ideology.Soc, 8);
-                        Flag(g, "russia_humiliated");
                         Stability(g, "JAP", 10);
+                        Pop(g, "CHI", Ideology.Nat, 5);
                     }),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "revolution_1905", Title = "Bloody Sunday", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1905, UntilY = 1907,
-                Trigger = (g, t) => g.Nations["RUS"].Gov == Gov.AbsoluteMonarchy && (g.GetFlag("russia_humiliated") > 0 || g.Nations["RUS"].Stability < 45),
-                Desc = "Troops fire on a peaceful procession of workers bearing icons of the Tsar. Strikes spread from St. Petersburg to every corner of the empire; sailors mutiny on the Potemkin.",
+                Id = "revolution_1905", Title = "Bloody Sunday", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1905, FromM = 1, UntilY = 1906, News = true,
+                Trigger = (g, t) => g.Nations["RUS"].Gov == Gov.AbsoluteMonarchy && (Q.IsAtWar(g, "RUS") || g.Nations["RUS"].Stability < 45),
+                Desc = "Troops fire on a procession of workers petitioning the Tsar. Strikes spread across the empire, the Trans-Siberian stalls and the soldiers coming home from Manchuria mutiny.",
                 Options =
                 {
-                    O("Issue the October Manifesto", "Create the Duma: +8 stability for 5 years, liberals strengthen", 10, (g, t) => { AddModifier(g, "RUS", "duma", "The State Duma", 60, new Mods { Stability = 8 }); Pop(g, "RUS", Ideology.Lib, 10); Stability(g, "RUS", 5); }),
-                    O("Crush the revolution", "−10 stability, socialists grow", 2, (g, t) => { Stability(g, "RUS", -10); Pop(g, "RUS", Ideology.Soc, 10); WarSupport(g, "RUS", 5); }),
+                    O("Grant the October Manifesto", "Russia becomes a constitutional monarchy with a Duma", 10, (g, t) => { SetGov(g, "RUS", Gov.ConstitutionalMonarchy); Stability(g, "RUS", 5); }),
+                    O("Repress the revolution", "−10 stability, socialists grow", 1, (g, t) => { Stability(g, "RUS", -10); Pop(g, "RUS", Ideology.Soc, 8); }),
                 },
             });
+
+            // ================================================================ 1905–1911: reform, revolutionaries, the last emperor
             L.Add(new EventDef
             {
-                Id = "norway_independence", Title = "Dissolution of the Union", Pic = "crown", Who = new[] { "SWE" }, FromY = 1905, FromM = 6, News = true,
-                Trigger = (g, t) => Owns(g, "SWE", "Christiania"),
-                Desc = "The Storting has declared the union with Sweden dissolved. Norwegians vote overwhelmingly for independence. Stockholm must decide whether to accept — or fight.",
-                Options =
-                {
-                    O("Let Norway go in peace", null, 10, (g, t) => { Release(g, "NOR", "SWE"); Rel(g, "SWE", "NOR", 60); }),
-                    O("Preserve the union by force", "War with Norway", 0, (g, t) => { Release(g, "NOR", "SWE"); DeclareWar(g, "SWE", "NOR", new WarOptions { Isolated = true }); }),
-                },
+                Id = "tongmenghui", Title = "The Revolutionary Alliance", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1905, FromM = 8, UntilY = 1911, News = true,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "In Tokyo, Sun Yat-sen's Revive China Society, Huang Xing's Hunanese and the Zhejiang Restoration Society unite as the Tongmenghui: \"Expel the Manchus, restore China, establish a republic, equalise land rights.\" Thousands of Chinese students in Japan take the oath.",
+                Options = { O("The court takes note", "Nationalists and liberals grow; risings will follow", 10, (g, t) => { Flag(g, "tongmenghui"); Pop(g, "CHI", Ideology.Nat, 5); Pop(g, "CHI", Ideology.Lib, 3); Stability(g, "CHI", -2); }) },
             });
             L.Add(new EventDef
             {
-                Id = "tangier_crisis", Title = "The Tangier Crisis", Pic = "diplomacy", Who = new[] { "GER" }, FromY = 1905, FromM = 3,
-                Trigger = (g, t) => Exists(g, "MOR") && g.GetFlag("entente_cordiale") > 0,
-                Desc = "The Kaiser can land at Tangier and proclaim support for Moroccan independence — testing the new Anglo-French friendship. Or Berlin can let Paris have its way in North Africa.",
+                Id = "examinations_abolished", Title = "The End of the Examinations", Pic = "science", Who = new[] { "CHI" }, FromY = 1905, FromM = 9, UntilY = 1907,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "For thirteen centuries the civil service examinations on the Confucian classics have chosen the empire's officials. Yuan Shikai and Zhang Zhidong urge the throne to abolish them for modern schools.",
                 Options =
                 {
-                    O("The Kaiser lands at Tangier", "Relations with France and Britain worsen; they draw closer together", 10, (g, t) => { Rel(g, "GER", "FRA", -15); Rel(g, "GER", "GBR", -10); Rel(g, "GBR", "FRA", 15); Rel(g, "GER", "MOR", 30); }),
-                    O("Let France have Morocco", null, 2, (g, t) => { Rel(g, "GER", "FRA", 10); Stability(g, "GER", -3); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "dreadnought", Title = "HMS Dreadnought", Pic = "navy", Who = new[] { "GBR" }, FromY = 1906, FromM = 2, News = true,
-                Desc = "Admiral Fisher's new battleship carries ten 12-inch guns and steam turbines, and cost £1.8 million. At a stroke she makes every battleship afloat — including Britain's own — obsolete.",
-                Options = { O("Launch her!", "Gain All-Big-Gun Battleships. The naval race begins.", 10, (g, t) => { Tech(g, "GBR", "dreadnought"); Flag(g, "naval_race"); }) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "naval_race", Title = "The Naval Race", Pic = "navy", Who = new[] { "GER" }, FromY = 1906, FromM = 6,
-                Trigger = (g, t) => g.GetFlag("naval_race") > 0,
-                Desc = "Tirpitz argues that only a fleet of dreadnoughts can make Britain respect Germany. Every ship we build, the Admiralty will answer with two.",
-                Options =
-                {
-                    O("Build the High Seas Fleet", "Gain All-Big-Gun Battleships; relations with Britain worsen", 10, (g, t) => { Tech(g, "GER", "dreadnought"); Rel(g, "GER", "GBR", -25); WarSupport(g, "GER", 5); }),
-                    O("Concede the seas to Britain", "Relations with Britain improve", 1, (g, t) => Rel(g, "GER", "GBR", 25)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "triple_entente", Title = "The Anglo-Russian Convention", Pic = "diplomacy", Who = new[] { "GBR" }, FromY = 1907, FromM = 8, News = true,
-                Trigger = (g, t) => g.GetFlag("entente_cordiale") > 0 && Exists(g, "RUS") && g.Nations["FRA"].Faction != null && g.Nations["FRA"].Faction == g.Nations["RUS"].Faction && !Q.AtWar(g, "GBR", "RUS"),
-                Desc = "Persia, Afghanistan and Tibet are divided into spheres of influence and the Great Game is called off. Britain, France and Russia now stand together — the Triple Entente.",
-                Options =
-                {
-                    O("Join the Triple Entente", "Britain (and its allies) join France and Russia", 10, (g, t) =>
+                    O("Abolish the examinations", "+10% research for good; −5 stability as the old gentry loses its path to office", 10, (g, t) =>
                     {
-                        // Britain joins France and Russia; the Anglo-Japanese treaty survives as a separate guarantee
-                        bool japan = g.Nations["GBR"].Faction != null && g.Nations["JAP"].Faction == g.Nations["GBR"].Faction;
-                        JoinFactionOf(g, "GBR", "FRA");
-                        if (japan) { Guarantee(g, "GBR", "JAP"); Guarantee(g, "JAP", "GBR"); }
-                        var fac = g.Factions.FirstOrDefault(x => x.Id == g.Nations["FRA"].Faction);
-                        if (fac != null) fac.Name = "Triple Entente";
-                        Rel(g, "GBR", "RUS", 40);
-                        Rel(g, "JAP", "RUS", 30);
+                        AddModifier(g, "CHI", "modern_schools", "Modern Schools", 600, new Mods { Research = 0.1 });
+                        Stability(g, "CHI", -5); Pop(g, "CHI", Ideology.Lib, 5); Pop(g, "CHI", Ideology.Con, -5);
                     }),
-                    O("Splendid isolation it is", null, 1, (g, t) => Rel(g, "GBR", "GER", 15)),
+                    O("Keep the examinations", "+3 stability, −5% research for ten years", 1, (g, t) => { Stability(g, "CHI", 3); AddModifier(g, "CHI", "examinations", "The Examinations", 120, new Mods { Research = -0.05 }); }),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "young_turks", Title = "The Young Turk Revolution", Pic = "revolution", Who = new[] { "OTT" }, FromY = 1908, FromM = 7, News = true,
-                // a revolution needs discontent: an unstable empire or a strong nationalist movement in the army
-                Trigger = (g, t) => g.Nations["OTT"].Gov == Gov.AbsoluteMonarchy && (g.Nations["OTT"].Stability < 55 || g.Nations["OTT"].Pop[(int)Ideology.Nat] >= 15 || g.Nations["OTT"].WarExhaustion > 20),
-                Desc = "Officers of the Committee of Union and Progress march on Constantinople and force the Sultan to restore the constitution of 1876. Crowds of Turks, Greeks, Armenians and Arabs celebrate together — for now.",
+                Id = "new_army", Title = "The New Army", Pic = "war", Who = new[] { "CHI" }, FromY = 1906, FromM = 1, UntilY = 1908,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "Yuan Shikai's six Beiyang divisions drill on the German model. The Commission for Army Reorganisation proposes thirty-six divisions of the New Army, one or two in every province, officered by graduates of the military academies — many of them trained in Japan, where revolution is in the air.",
                 Options =
                 {
-                    O("Restore the constitution", "Constitutional monarchy; nationalists strengthen", 10, (g, t) => { SetGov(g, "OTT", Gov.ConstitutionalMonarchy); Pop(g, "OTT", Ideology.Nat, 10); Stability(g, "OTT", 5); }),
-                    O("Crush the Committee", "−15 stability", 1, (g, t) => Stability(g, "OTT", -15)),
+                    O("Raise thirty-six divisions", "−$15 million; six divisions now and wider conscription; their officers read revolutionary pamphlets", 10, (g, t) =>
+                    {
+                        Money(g, "CHI", -15e6);
+                        g.Nations["CHI"].Laws[LawCategory.Conscription] = "extensive";
+                        Units(g, "CHI", "Paoting", UnitType.Inf, 2); Units(g, "CHI", "Tientsin", UnitType.Inf, 1);
+                        Units(g, "CHI", "Wuchang", UnitType.Inf, 1); Units(g, "CHI", "Nanking", UnitType.Inf, 1); Units(g, "CHI", "Canton", UnitType.Inf, 1);
+                        AddModifier(g, "CHI", "new_army", "The New Army", 120, new Mods { Atk = 0.05, Def = 0.05 });
+                        Cache.TouchMods(g);
+                    }),
+                    O("Keep the old armies", "+2 stability", 1, (g, t) => Stability(g, "CHI", 2)),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "bosnian_crisis", Title = "The Bosnian Crisis", Pic = "diplomacy", Who = new[] { "AUH" }, FromY = 1908, FromM = 10, News = true,
-                Trigger = (g, t) => Owns(g, "AUH", "Sarajevo"),
-                Desc = "Occupied since 1878, Bosnia-Herzegovina is still nominally Ottoman. Foreign Minister Aehrenthal proposes formal annexation — Serbia will be furious, and Russia humiliated.",
+                Id = "constitution_preparation", Title = "Preparing for a Constitution", Pic = "politics", Who = new[] { "CHI" }, FromY = 1906, FromM = 9, UntilY = 1908,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "The commissioners sent to study the constitutions of Japan and the West have returned. Japan's victory over Russia, they say, was a victory of a constitution over autocracy. The throne may announce that it is preparing a constitution.",
                 Options =
                 {
-                    O("Annex Bosnia-Herzegovina", "Serbia and Russia are enraged", 10, (g, t) => { Rel(g, "AUH", "SER", -30); Rel(g, "AUH", "RUS", -25); WarSupport(g, "SER", 15); Flag(g, "bosnian_crisis"); AddCores(g, "AUH", new[] { "Sarajevo", "Banja Luka" }); }),
-                    O("Leave matters as they are", null, 1, (g, t) => Rel(g, "AUH", "SER", 10)),
+                    O("Announce preparations for a constitution", "Liberals grow; +3 stability", 10, (g, t) => { Flag(g, "constitution_prep"); Pop(g, "CHI", Ideology.Lib, 8); Stability(g, "CHI", 3); }),
+                    O("The Son of Heaven rules alone", "−5 stability, nationalists grow", 1, (g, t) => { Stability(g, "CHI", -5); Pop(g, "CHI", Ideology.Nat, 5); }),
                 },
+            });
+            L.Add(new EventDef
+            {
+                Id = "revolutionary_rising", Title = "A Revolutionary Rising", Pic = "revolution", Who = new[] { "CHI" }, Scope = EventScope.Repeat, Cooldown = 9, Chance = 0.35,
+                FromY = 1906, FromM = 12, UntilY = 1911, UntilM = 9,
+                Trigger = (g, t) => g.GetFlag("tongmenghui") > 0 && g.Nations["CHI"].Gov != Gov.Republic,
+                Desc = "Tongmenghui revolutionaries, secret-society men and mutinous soldiers have risen in the south — at Pingxiang, at Huanggang, at Zhennanguan on the Tonkin border. Each rising is crushed within days, and each makes martyrs.",
+                Options =
+                {
+                    O("Crush it", "−2 stability; the revolutionaries gain sympathisers", 10, (g, t) => { Stability(g, "CHI", -2); Pop(g, "CHI", Ideology.Nat, 2); Flag(g, "risings", g.GetFlag("risings") + 1); }),
+                    O("Promise reform", "−20 political power; liberals grow", 1, (g, t) => { Pp(g, "CHI", -20); Pop(g, "CHI", Ideology.Lib, 3); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "three_eastern_provinces", Title = "The Three Eastern Provinces", Pic = "politics", Who = new[] { "CHI" }, FromY = 1907, FromM = 4, UntilY = 1909,
+                Trigger = (g, t) => Owns(g, "CHI", "Mukden"),
+                Desc = "Manchuria, the dynasty's homeland, has been closed to Chinese settlement for two centuries. With Russia and Japan dividing it into spheres, the court makes it three provinces under a viceroy and opens it to millions of settlers from Shandong and Zhili.",
+                Options =
+                {
+                    O("Create the three provinces", "Development rises in Mukden, Kirin, Tsitsihar and Harbin", 10, (g, t) =>
+                    {
+                        foreach (var nm in new[] { "Mukden", "Kirin", "Tsitsihar", "Harbin" }) { var p = g.Provinces[P(g, nm)]; p.Dev = Math.Min(10, p.Dev + 1); }
+                        Stability(g, "CHI", 2);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "constitution_outline", Title = "The Outline of the Imperial Constitution", Pic = "politics", Who = new[] { "CHI" }, FromY = 1908, FromM = 8, UntilY = 1909,
+                Trigger = (g, t) => g.GetFlag("constitution_prep") > 0 && g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "Modelled on the Meiji constitution, the Outline promises a parliament after nine years of preparation — and keeps every power in the emperor's hands.",
+                Options = { O("Proclaim the Outline", "Liberals grow; +2 stability", 10, (g, t) => { Pop(g, "CHI", Ideology.Lib, 4); Stability(g, "CHI", 2); Flag(g, "constitution_outline"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "deaths_at_court", Title = "Two Deaths in the Forbidden City", Pic = "crown", Who = new[] { "CHI" }, FromY = 1908, FromM = 11, UntilY = 1909, News = true,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "The Guangxu Emperor, a prisoner since 1898, has died — and the Empress Dowager Cixi the next day. The new emperor, Puyi, is two years old. His father, Prince Chun, becomes regent.",
+                Options = { O("Enthrone the Xuantong Emperor", "−8 stability", 10, (g, t) => { Stability(g, "CHI", -8); Flag(g, "puyi"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "yuan_dismissed", Title = "Yuan Shikai Dismissed", Pic = "politics", Who = new[] { "CHI" }, FromY = 1909, FromM = 1, UntilY = 1910,
+                Trigger = (g, t) => g.GetFlag("puyi") > 0,
+                Desc = "The regent hates Yuan Shikai, who betrayed the Guangxu Emperor's reformers in 1898. He can send the general home \"to cure his foot ailment\" — though the Beiyang Army's officers remain Yuan's men.",
+                Options =
+                {
+                    O("Send Yuan home", "−3 stability; the Beiyang generals wait", 10, (g, t) => { Stability(g, "CHI", -3); Flag(g, "yuan_dismissed"); }),
+                    O("Keep Yuan in office", "+2 stability, the Manchu princes resent it", 1, (g, t) => Stability(g, "CHI", 2)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "provincial_assemblies", Title = "The Provincial Assemblies", Pic = "politics", Who = new[] { "CHI" }, FromY = 1909, FromM = 10, UntilY = 1910,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "Elected by a narrow franchise of gentry and merchants, the provincial assemblies meet for the first time — and at once petition for a parliament without delay.",
+                Options = { O("Convene the assemblies", "Liberals grow; −3 stability", 10, (g, t) => { Pop(g, "CHI", Ideology.Lib, 5); Stability(g, "CHI", -3); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "lhasa_1910", Title = "Zhao Erfeng Enters Lhasa", Pic = "war", Who = new[] { "CHI" }, FromY = 1910, FromM = 2, UntilY = 1911,
+                Trigger = (g, t) => Owns(g, "CHI", "Lhasa"),
+                Desc = "Zhao Erfeng, \"the Butcher of Kham\", has broken the monasteries of eastern Tibet and sends his Sichuan troops into Lhasa. The 13th Dalai Lama flees to British India.",
+                Options =
+                {
+                    O("Occupy Lhasa", "A division in Lhasa; Britain protests", 10, (g, t) => { Units(g, "CHI", "Lhasa", UnitType.Inf, 1); Rel(g, "CHI", "GBR", -5); Flag(g, "dalai_lama_exile"); }),
+                    O("Leave Tibet to the Dalai Lama", null, 1, (g, t) => Flag(g, "tibet_autonomy")),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "national_assembly", Title = "The National Assembly", Pic = "politics", Who = new[] { "CHI" }, FromY = 1910, FromM = 10, UntilY = 1911,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "Half its members appointed by the throne, half chosen by the provincial assemblies, the Zizhengyuan meets in Peking — and joins the call for a cabinet responsible to a parliament.",
+                Options = { O("Open the assembly", "Liberals grow; −2 stability", 10, (g, t) => { Pop(g, "CHI", Ideology.Lib, 5); Stability(g, "CHI", -2); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "royal_cabinet", Title = "The Princes' Cabinet", Pic = "politics", Who = new[] { "CHI" }, FromY = 1911, FromM = 5, UntilY = 1911,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy,
+                Desc = "The promised cabinet is announced: nine of its thirteen ministers are Manchus, five of them imperial princes, with Prince Qing at its head. The constitutionalists, the dynasty's last friends among the Han gentry, feel betrayed.",
+                Options =
+                {
+                    O("Appoint Prince Qing's cabinet", "−6 stability; nationalists grow", 10, (g, t) => { Stability(g, "CHI", -6); Pop(g, "CHI", Ideology.Nat, 8); Flag(g, "royal_cabinet"); }),
+                    O("A cabinet of all talents", "+3 stability; liberals grow", 1, (g, t) => { Stability(g, "CHI", 3); Pop(g, "CHI", Ideology.Lib, 5); Flag(g, "talents_cabinet"); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "railway_protection", Title = "The Railway Protection Movement", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1911, FromM = 6, UntilY = 1911,
+                Trigger = (g, t) => g.GetFlag("royal_cabinet") > 0,
+                Desc = "To raise a foreign loan, Sheng Xuanhuai would nationalise the Hankow–Canton and Sichuan–Hankow railways — wiping out the gentry and merchant shareholders of Sichuan. Chengdu is in uproar; the viceroy's troops fire on the crowd.",
+                Options =
+                {
+                    O("Nationalise the trunk lines", "+$30 million from the foreign banks; −8 stability; Sichuan rises", 10, (g, t) =>
+                    {
+                        Money(g, "CHI", 30e6); g.Nations["CHI"].Debt += 30e6 * Economy.Cpi(g);
+                        Stability(g, "CHI", -8); Devastate(g, "Chengtu", 0.05, 2000); Flag(g, "railway_protection");
+                    }),
+                    O("Leave the railways to the provinces", "+3 stability", 1, (g, t) => Stability(g, "CHI", 3)),
+                },
+            });
+
+            // ================================================================ 1911–1916: the revolution and Yuan Shikai
+            L.Add(new EventDef
+            {
+                Id = "wuchang_uprising", Title = "The Wuchang Uprising", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1911, FromM = 10, UntilY = 1914, News = true,
+                Trigger = (g, t) => g.Nations["CHI"].Gov != Gov.Republic && !Exists(g, "KMT") && (g.GetFlag("railway_protection") > 0 || g.GetFlag("royal_cabinet") > 0 || g.GetFlag("risings") >= 3 || g.Nations["CHI"].Stability < 35),
+                Desc = "A bomb went off by accident in a revolutionary hideout in Hankow; the police found the membership lists. To save their own necks, the soldiers of the New Army's Eighth Division have mutinied and taken Wuchang. Colonel Li Yuanhong, found hiding under a bed, has been made their commander. The Hubei Military Government proclaims the Republic — and the provinces are listening.",
+                Options =
+                {
+                    O("Recall Yuan Shikai", "Civil war with the revolutionaries; Yuan returns to command the Beiyang Army", 10, (g, t) => { Xinhai(g); Flag(g, "yuan_recalled"); }),
+                    O("Send the Manchu generals", "Civil war with the revolutionaries; −5 stability", 1, (g, t) => { Xinhai(g); Stability(g, "CHI", -5); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "provinces_secede", Title = "The Provinces Declare Independence", Pic = "revolution", Who = new[] { "KMT" }, FromY = 1911, FromM = 11, UntilY = 1912, News = true,
+                Trigger = (g, t) => g.GetFlag("xinhai") > 0 && g.Now - g.GetFlag("xinhai") >= 1 && WarNamed(g, "Xinhai Revolution") != null,
+                Desc = "Changsha, Xi'an, Taiyuan, Kunming, Shanghai, Hangchow, Canton, Foochow, Guilin, Chengdu: one province after another declares for the Republic, its New Army officers and assembly men taking power together. In six weeks fifteen provinces have left the empire.",
+                Options =
+                {
+                    O("Long live the Republic!", "Fifteen provinces and their garrisons join the revolution", 10, (g, t) =>
+                    {
+                        Rises(g, "KMT", In(g, "Hunan", "Shaanxi", "Jiangxi", "Shanxi", "Yunnan", "Guizhou", "Zhejiang", "Guangxi", "Anhui", "Fujian", "Guangdong", "Sichuan"), "CHI");
+                        Rises(g, "KMT", Named(g, "Shanghai", "Soochow", "Changchow", "Chinkiang", "Taitsang", "Nantung", "Kiaochow"), "CHI");
+                        WarSupport(g, "KMT", 15);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "mongolia_independence", Title = "Outer Mongolia Breaks Away", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1911, FromM = 12, UntilY = 1913, News = true,
+                Trigger = (g, t) => g.GetFlag("xinhai") > 0 && Owns(g, "CHI", "Urga"),
+                Desc = "With Russian encouragement, the Khalkha princes have expelled the Qing amban and enthroned the Jebtsundamba Khutughtu as Bogd Khan of an independent Mongolia.",
+                Options = { O("We cannot prevent it", "Outer Mongolia becomes independent", 10, (g, t) => { Release(g, "MON", "CHI"); Units(g, "MON", "Urga", UnitType.Cav, 1); Rel(g, "MON", "RUS", 40); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "nanking_falls_1911", Title = "Nanking Falls to the Republic", Pic = "war", Who = new[] { "KMT" }, FromY = 1911, FromM = 12, UntilY = 1912,
+                Trigger = (g, t) => WarNamed(g, "Xinhai Revolution") != null && Owns(g, "CHI", "Nanking") && g.Now - g.GetFlag("xinhai") >= 1,
+                Desc = "The Jiangsu–Zhejiang army has stormed Purple Mountain; Zhang Xun's pigtailed troops abandon Nanking, the old Ming capital.",
+                Options = { O("Make Nanking the capital of the Republic", null, 10, (g, t) => { Rises(g, "KMT", Named(g, "Nanking"), "CHI"); Capital(g, "KMT", "Nanking"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "provisional_government", Title = "The Provisional Government", Pic = "politics", Who = new[] { "KMT" }, FromY = 1912, FromM = 1, UntilY = 1912, News = true,
+                Trigger = (g, t) => WarNamed(g, "Xinhai Revolution") != null,
+                Desc = "Delegates of seventeen provinces have elected Sun Yat-sen, just back from America, provisional president. On the first day of 1912 he takes the oath at Nanking. The Republic of China exists — though Peking does not recognise it.",
+                Options = { O("Proclaim the Republic of China", "+15 war support", 10, (g, t) => { Rename(g, "KMT", "Provisional Government of China"); Capital(g, "KMT", "Nanking"); WarSupport(g, "KMT", 15); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "abdication", Title = "The Edict of Abdication", Pic = "crown", Who = new[] { "CHI" }, FromY = 1912, FromM = 2, UntilY = 1914, News = true,
+                Trigger = (g, t) => WarNamed(g, "Xinhai Revolution") != null && Exists(g, "KMT") && Count(g, "KMT") >= 40,
+                Desc = "Yuan Shikai has made his bargain with Nanking: the presidency of the Republic for himself, if he delivers the abdication. The Empress Dowager Longyu weeps as she seals the edict. Puyi will keep his title, his palace and a pension of four million taels a year. Sun Yat-sen will resign in Yuan's favour; the southern provinces will keep their own armies.",
+                Options =
+                {
+                    O("Abdicate", "The Qing becomes the Republic of China under Yuan Shikai; the south keeps its autonomy in an uneasy union", 10, (g, t) => Abdication(g)),
+                    O("Fight on for the dynasty", "+10 war support, −15 stability", 1, (g, t) => { WarSupport(g, "CHI", 10); Stability(g, "CHI", -15); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "tibet_independence", Title = "Tibet Expels the Chinese", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1912, FromM = 6, UntilY = 1914, News = true,
+                Trigger = (g, t) => g.GetFlag("abdication") > 0 && Owns(g, "CHI", "Lhasa"),
+                Desc = "The Qing garrison of Lhasa has mutinied and been besieged by Tibetan militia. The 13th Dalai Lama returns from India and declares that the relationship of priest and patron with the emperors has ended with the dynasty.",
+                Options = { O("Tibet goes its own way", "Tibet becomes independent", 10, (g, t) => { Release(g, "TIB", "CHI"); Units(g, "TIB", "Lhasa", UnitType.Inf, 1); Rel(g, "TIB", "GBR", 30); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "song_jiaoren", Title = "Song Jiaoren Assassinated", Pic = "revolution", Who = new[] { "KMT" }, FromY = 1913, FromM = 3, UntilY = 1913, News = true,
+                Trigger = (g, t) => g.Nations["KMT"].Overlord == "CHI",
+                Desc = "The Kuomintang has won the first parliamentary elections and Song Jiaoren, its architect, was to be prime minister. At Shanghai station a gunman has shot him. The trail leads to the premier's office — and to Yuan Shikai.",
+                Options = { O("The Kuomintang will not forget", "+15 war support; relations with Peking sour", 10, (g, t) => { WarSupport(g, "KMT", 15); Rel(g, "KMT", "CHI", -20); Stability(g, "CHI", -3); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "reorganisation_loan", Title = "The Reorganisation Loan", Pic = "economy", Who = new[] { "CHI" }, FromY = 1913, FromM = 4, UntilY = 1914,
+                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.Republic,
+                Desc = "A consortium of British, French, German, Russian and Japanese banks offers £25 million, secured on the salt tax and supervised by foreign inspectors. Parliament has not approved it.",
+                Options =
+                {
+                    O("Sign the loan", "+$120 million (and the debt); the powers back Yuan; the Kuomintang is outraged", 10, (g, t) =>
+                    {
+                        Money(g, "CHI", 120e6); g.Nations["CHI"].Debt += 120e6 * Economy.Cpi(g);
+                        foreach (var x in new[] { "GBR", "FRA", "RUS", "JAP", "GER" }) Rel(g, "CHI", x, 5);
+                        WarSupport(g, "KMT", 5);
+                    }),
+                    O("Refuse foreign control of the salt tax", "+5 stability", 1, (g, t) => Stability(g, "CHI", 5)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "second_revolution", Title = "The Second Revolution", Pic = "war", Who = new[] { "KMT" }, FromY = 1913, FromM = 7, UntilY = 1915, News = true,
+                Trigger = (g, t) => g.Nations["KMT"].Overlord == "CHI" && g.GetFlag("abdication") > 0,
+                Desc = "Yuan Shikai has dismissed the Kuomintang governors of Jiangxi, Guangdong and Anhui. Li Liejun has raised the standard of revolt at Hukou; Huang Xing holds Nanking. Sun Yat-sen calls for a punitive expedition against the president.",
+                Options =
+                {
+                    O("Rise against Yuan Shikai", "War with the Beiyang government", 10, (g, t) =>
+                    {
+                        Free(g, "KMT");
+                        DeclareWar(g, "KMT", "CHI", new WarOptions { Name = "Second Revolution", Isolated = true });
+                        WarSupport(g, "KMT", 10);
+                    }),
+                    O("Accept Yuan's presidency", "−10 stability; the union holds", 1, (g, t) => Stability(g, "KMT", -10)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "second_revolution_crushed", Title = "The Second Revolution Crushed", Pic = "peace", Who = new[] { "CHI" }, FromY = 1913, FromM = 9, UntilY = 1915,
+                Trigger = (g, t) =>
+                {
+                    var w = WarNamed(g, "Second Revolution");
+                    return w != null && g.Player != "KMT" && g.Now - w.Started >= 2 && Diplomacy.WarScore(g, w) <= 10;
+                },
+                Desc = "The Beiyang divisions have taken Hukou, Nanking and Canton. Sun Yat-sen and Huang Xing have fled to Japan. Only in the far south do the Kuomintang's men hold out.",
+                Options =
+                {
+                    O("Restore the Republic's authority", "The Kuomintang keeps only Guangdong", 10, (g, t) =>
+                    {
+                        var w = WarNamed(g, "Second Revolution");
+                        var terms = new PeaceTerms();
+                        var keep = new HashSet<int>(In(g, "Guangdong"));
+                        foreach (var p in g.Provinces) if (p != null && p.Id > 0 && p.Owner == "KMT" && !keep.Contains(p.Id)) terms.Cede.Add((p.Id, "CHI"));
+                        Diplomacy.EndWar(g, w, terms);
+                        Stability(g, "KMT", -15);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "yuan_dictatorship", Title = "Parliament Dissolved", Pic = "politics", Who = new[] { "CHI" }, FromY = 1914, FromM = 1, UntilY = 1915,
+                Trigger = (g, t) => g.GetFlag("abdication") > 0 && g.Nations["CHI"].Gov == Gov.Republic,
+                Desc = "Elected president for five years, Yuan Shikai has outlawed the Kuomintang, expelled its members of parliament and dissolved what is left. A Constitutional Compact makes him president for life in all but name.",
+                Options = { O("Rule by decree", "Liberals collapse; +5 stability, +30 political power", 10, (g, t) => { Pop(g, "CHI", Ideology.Lib, -10); Stability(g, "CHI", 5); Pp(g, "CHI", 30); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "siege_of_tsingtao", Title = "War with Germany", Pic = "war", Who = new[] { "JAP" }, FromY = 1914, FromM = 8, UntilY = 1916, News = true,
+                Trigger = (g, t) => Owns(g, "GER", "Tsingtao") && !Q.AtWar(g, "JAP", "GER"),
+                Desc = "War has broken out in Europe. Britain asks for help against the German cruisers in the Pacific; the army sees a chance to take Tsingtao, Germany's Shandong railway and its islands in the South Seas — without asking China, whose territory the troops must cross.",
+                Options =
+                {
+                    O("Declare war on Germany", "Japanese troops land in Shandong; take Tsingtao to win", 10, (g, t) =>
+                    {
+                        var war = DeclareWar(g, "JAP", "GER", new WarOptions { Name = "Siege of Tsingtao", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Tsingtao") }, EventOnWin = "tsingtao_falls", EventTag = "GER", MediateAfter = 6 } });
+                        Join(g, war, "GBR", 'A');
+                        Access(g, "JAP", "CHI");
+                        Units(g, "JAP", "Laichow", UnitType.Inf, 2);
+                        Units(g, "JAP", "Laichow", UnitType.Art, 1);
+                        Units(g, "GBR", "Weihaiwei", UnitType.Inf, 1);
+                        Rel(g, "JAP", "CHI", -10);
+                    }),
+                    O("Stay out of Europe's war", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "tsingtao_falls", Manual = true, Title = "Tsingtao Falls", Pic = "peace", Who = new[] { "GER" },
+                Desc = "After a siege of two months the German garrison has blown up its guns and surrendered. Germany's empire in the Far East is gone: Japan takes Kiautschou and the islands north of the equator, the Australians New Guinea.",
+                Options =
+                {
+                    O("Surrender", null, 10, (g, t) =>
+                    {
+                        EndWar(g, WarNamed(g, "Siege of Tsingtao"));
+                        CedeIfOwned(g, new[] { "Tsingtao", "Koror", "Saipan" }, "GER", "JAP");
+                        CedeIfOwned(g, new[] { "Madang", "Lae" }, "GER", "GBR");
+                        RevokeAccess(g, "JAP", "CHI");
+                        Claim(g, "JAP", new[] { "Tsinan", "Tsingchow", "Chefoo", "Kiaochow" });
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "twenty_one_demands", Title = "The Twenty-One Demands", Pic = "diplomacy", Who = new[] { "CHI" }, FromY = 1915, FromM = 5, UntilY = 1916, News = true,
+                Trigger = (g, t) => Exists(g, "JAP") && g.GetFlag("abdication") > 0,
+                Desc = "Japan's minister has handed Yuan Shikai twenty-one demands in five groups: Germany's rights in Shandong, a ninety-nine-year lease of Port Arthur and the South Manchuria Railway, the Hanyeping iron works, no coastal concessions to other powers — and Japanese advisers in China's government and police. Now comes an ultimatum.",
+                Options =
+                {
+                    O("Accept the ultimatum", "The first four groups: Japan's sphere in Shandong and Manchuria; −10 stability; 9 May becomes National Humiliation Day", 10, (g, t) =>
+                    {
+                        Claim(g, "JAP", new[] { "Mukden", "Liaoyang", "Changchun", "Antung", "Newchwang", "Kirin", "Tsinan", "Tsingchow" });
+                        Stability(g, "CHI", -10); Pop(g, "CHI", Ideology.Nat, 10);
+                        WarSupport(g, "KMT", 10);
+                        Flag(g, "national_humiliation");
+                    }),
+                    O("Refuse and prepare to fight", "+20 war support; relations with Japan collapse", 1, (g, t) => { WarSupport(g, "CHI", 20); Rel(g, "CHI", "JAP", -40); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "hongxian_emperor", Title = "The Hongxian Emperor", Pic = "crown", Who = new[] { "CHI" }, FromY = 1915, FromM = 12, UntilY = 1917, News = true,
+                Trigger = (g, t) => g.GetFlag("abdication") > 0 && g.Nations["CHI"].Gov == Gov.Republic && g.GetFlag("hongxian") == 0,
+                Desc = "A packed \"Representative Assembly\" has voted unanimously that Yuan Shikai should become emperor. His American adviser Goodnow writes that China is unready for a republic. Yuan's own generals are silent.",
+                Options =
+                {
+                    O("Accept the throne", "Yuan becomes emperor of a new dynasty; −15 stability; Yunnan will rise", 10, (g, t) =>
+                    {
+                        SetGov(g, "CHI", Gov.AbsoluteMonarchy);
+                        Rename(g, "CHI", "Empire of China");
+                        Stability(g, "CHI", -15);
+                        Flag(g, "hongxian");
+                    }),
+                    O("Refuse the throne", "+5 stability", 1, (g, t) => { Stability(g, "CHI", 5); Flag(g, "hongxian", -1); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "national_protection_war", Title = "The National Protection War", Pic = "war", Who = new[] { "CHI" }, FromY = 1915, FromM = 12, UntilY = 1917, News = true,
+                Trigger = (g, t) => g.GetFlag("hongxian") > 0 && WarNamed(g, "National Protection War") == null && !Exists(g, "YUN"),
+                Desc = "Cai E has escaped from Peking disguised as a sick man and reached Kunming. With Tang Jiyao he declares Yunnan independent and marches the National Protection Army into Sichuan.",
+                Options =
+                {
+                    O("Crush the rebels", "War with Yunnan and Guizhou", 10, (g, t) =>
+                    {
+                        if (!Rises(g, "YUN", In(g, "Yunnan", "Guizhou"), "CHI")) return;
+                        Units(g, "YUN", "Kunming", UnitType.Inf, 3);
+                        var war = DeclareWar(g, "YUN", "CHI", new WarOptions { Name = "National Protection War", Isolated = true });
+                        // Yuan's own generals — Duan Qirui, Feng Guozhang — hold their armies back: the emperor's offensives stall
+                        // (a computer-led Peking only)
+                        g.Nations["CHI"].Flags["sitzkrieg"] = g.Now + 7;
+                        if (war != null && Exists(g, "KMT") && g.Player != "KMT" && !Q.AtWar(g, "KMT", "CHI")) Join(g, war, "KMT", 'A');
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "guangxi_rises", Title = "Guangxi Declares Independence", Pic = "war", Who = new[] { "CHI" }, FromY = 1916, FromM = 3, UntilY = 1917, News = true,
+                Trigger = (g, t) => WarNamed(g, "National Protection War") != null && !Exists(g, "GXI"),
+                Desc = "Lu Rongting, the old bandit who rules Guangxi, has joined the National Protection Army. Guangdong, Zhejiang, Shaanxi, Sichuan and Hunan waver.",
+                Options =
+                {
+                    O("The south rises", "Guangxi joins the war against the emperor", 10, (g, t) =>
+                    {
+                        if (!Rises(g, "GXI", In(g, "Guangxi"), "CHI")) return;
+                        Join(g, WarNamed(g, "National Protection War"), "GXI", 'A');
+                        Stability(g, "CHI", -5);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "yuan_dies", Title = "The Death of Yuan Shikai", Pic = "politics", Who = new[] { "CHI" }, FromY = 1916, FromM = 6, UntilY = 1918, News = true,
+                Trigger = (g, t) => g.GetFlag("hongxian") > 0 && g.GetFlag("warlord_era") == 0,
+                Desc = "Abandoned by his generals, Yuan Shikai renounced the throne in March. Now he is dead of uraemia at fifty-six. Li Yuanhong becomes president, Duan Qirui premier — but the men who command the armies in the provinces answer to no one. The age of the warlords has begun.",
+                Options =
+                {
+                    O("Restore the Republic", "The provinces' military governors go their own way: the warlord era", 10, (g, t) => WarlordEra(g)),
+                },
+            });
+
+            // ================================================================ 1917–1928: warlords, May Fourth and the Northern Expedition
+            L.Add(new EventDef
+            {
+                Id = "manchu_restoration", Title = "The Manchu Restoration", Pic = "crown", Who = new[] { "CHI" }, FromY = 1917, FromM = 7, UntilY = 1918,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0 && g.Nations["CHI"].Gov == Gov.Republic,
+                Desc = "Invited to mediate between president and premier, General Zhang Xun has marched into Peking with his pigtailed army and restored Puyi to the throne. Duan Qirui's troops will end it in twelve days.",
+                Options = { O("Twelve days of the Xuantong Emperor", "−5 stability", 10, (g, t) => Stability(g, "CHI", -5)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "china_enters_great_war", Title = "China Declares War on Germany", Pic = "diplomacy", Who = new[] { "CHI" }, FromY = 1917, FromM = 8, UntilY = 1918,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0,
+                Desc = "Duan Qirui would join the Allies: a seat at the peace conference, the end of the German and Austrian concessions, and Japanese loans to build his War Participation Army. 140,000 labourers already dig trenches in France.",
+                Options =
+                {
+                    O("Declare war on the Central Powers", "Better relations with the Allies; Japanese loans", 10, (g, t) => { foreach (var x in new[] { "GBR", "FRA", "USA" }) Rel(g, "CHI", x, 10); Money(g, "CHI", 20e6); Flag(g, "china_in_great_war"); }),
+                    O("Stay neutral", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "canton_government", Title = "The Constitutional Protection Movement", Pic = "politics", Who = new[] { "KMT" }, FromY = 1917, FromM = 9, UntilY = 1919, News = true,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0 && g.GetFlag("canton_government") == 0,
+                Desc = "Sun Yat-sen has sailed for Canton with the navy and the members of the dissolved parliament. A Military Government will defend the Provisional Constitution against the Beiyang warlords.",
+                Options =
+                {
+                    O("Form the Military Government at Canton", null, 10, (g, t) =>
+                    {
+                        Flag(g, "canton_government");
+                        Free(g, "KMT");
+                        Rename(g, "KMT", "Military Government at Canton");
+                        Capital(g, "KMT", "Canton");
+                        Rel(g, "KMT", "YUN", 30); Rel(g, "KMT", "GXI", 30);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "kmt_reborn", Title = "Sun Yat-sen Returns to Canton", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1917, FromM = 9, UntilY = 1922,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0 && !Exists(g, "KMT") && In(g, "Guangdong").Any(id => g.Provinces[id].Owner == "CHI" || g.Provinces[id].Owner == "GXI"),
+                Desc = "The navy and the southern members of parliament have gone over to Sun Yat-sen at Canton. Guangdong's garrison declares for the Constitutional Protection Movement.",
+                Options =
+                {
+                    O("The south breaks away again", "The Kuomintang holds Guangdong", 10, (g, t) =>
+                    {
+                        Rises(g, "KMT", In(g, "Guangdong"));
+                        Units(g, "KMT", "Canton", UnitType.Inf, 2);
+                        Rename(g, "KMT", "Military Government at Canton");
+                        Capital(g, "KMT", "Canton");
+                        Flag(g, "canton_government");
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "february_revolution", Title = "The February Revolution", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1917, FromM = 3, UntilY = 1918, News = true,
+                Trigger = (g, t) => g.Nations["RUS"].Gov != Gov.Republic && g.Nations["RUS"].Gov != Gov.Communist,
+                Desc = "Bread riots in Petrograd have become a revolution; the garrison has joined the crowds and the Tsar has abdicated. A Provisional Government rules in Petrograd — and the Soviets beside it.",
+                Options = { O("The Tsar abdicates", "Russia becomes a republic", 10, (g, t) => { SetGov(g, "RUS", Gov.Republic); Stability(g, "RUS", -15); Flag(g, "rus_february", g.Now); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "october_revolution", Title = "The October Revolution", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1917, FromM = 11, UntilY = 1919, News = true,
+                Trigger = (g, t) => g.Nations["RUS"].Gov == Gov.Republic,
+                Desc = "The Bolsheviks have stormed the Winter Palace. Lenin promises peace, land and bread — and renounces the Tsar's unequal treaties with China. In Siberia and the Far East the civil war has only begun.",
+                Options =
+                {
+                    O("All power to the Soviets!", "Russia becomes the Soviet Union", 10, (g, t) =>
+                    {
+                        SetGov(g, "RUS", Gov.Communist);
+                        Stability(g, "RUS", -10);
+                        var rus = g.Nations["RUS"];
+                        rus.Debt = 0;
+                        rus.Defaulted = true;
+                        Flag(g, "soviet_union");
+                        Pop(g, "CHI", Ideology.Soc, 3);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "siberian_intervention", Title = "The Siberian Intervention", Pic = "war", Who = new[] { "JAP" }, FromY = 1918, FromM = 8, UntilY = 1919, News = true,
+                Trigger = (g, t) => g.GetFlag("soviet_union") > 0 && Owns(g, "RUS", "Vladivostok"),
+                Desc = "The Allies ask for troops to rescue the Czechoslovak Legion and guard the war stores at Vladivostok. The General Staff would send not the 7,000 men agreed with America but 70,000 — and stay.",
+                Options =
+                {
+                    O("Occupy the Russian Far East", "−$40 million; Japanese garrisons from Vladivostok to Chita until 1922, northern Sakhalin until 1925", 10, (g, t) =>
+                    {
+                        Money(g, "JAP", -40e6);
+                        Occupy(g, Named(g, "Vladivostok", "Iman", "Khabarovsk", "Nikolayevsk", "Blagoveshchensk", "Chita"), "JAP", 1922, 10);
+                        Occupy(g, Named(g, "Alexandrovsk"), "JAP", 1925, 5);
+                        Rel(g, "JAP", "RUS", -40);
+                    }),
+                    O("Send only the agreed contingent", null, 1, (g, t) => Rel(g, "JAP", "USA", 10)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "may_fourth", Title = "The May Fourth Movement", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1919, FromM = 5, UntilY = 1920, News = true,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0,
+                Desc = "At Paris the Allies have given Germany's rights in Shandong to Japan. Three thousand students march from Tiananmen and burn the house of the pro-Japanese minister Cao Rulin. Strikes and a boycott of Japanese goods spread to every city; the delegation in Paris refuses to sign the treaty. A New Culture — science and democracy, the vernacular, Marxism — takes hold of a generation.",
+                Options =
+                {
+                    O("Refuse to sign the Treaty of Versailles", "Nationalism surges; socialists grow; −5 stability", 10, (g, t) =>
+                    {
+                        Pop(g, "CHI", Ideology.Nat, 10); Pop(g, "CHI", Ideology.Soc, 3); Stability(g, "CHI", -5); Rel(g, "CHI", "JAP", -20);
+                        if (Exists(g, "KMT")) { WarSupport(g, "KMT", 10); Pop(g, "KMT", Ideology.Nat, 5); Pop(g, "KMT", Ideology.Soc, 3); }
+                        Flag(g, "may_fourth");
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "mongolia_reoccupied", Title = "Xu Shuzheng in Urga", Pic = "war", Who = new[] { "CHI" }, FromY = 1919, FromM = 10, UntilY = 1920,
+                Trigger = (g, t) => Exists(g, "MON") && g.Nations["MON"].Overlord == null && g.GetFlag("soviet_union") > 0,
+                Desc = "With Russia in chaos, \"Little Xu\" proposes to march the Northwestern Frontier Army to Urga and end Mongolia's autonomy.",
+                Options =
+                {
+                    O("Reoccupy Outer Mongolia", "Mongolia is annexed", 10, (g, t) => { Annex(g, "MON", "CHI"); Rel(g, "CHI", "RUS", -20); }),
+                    O("Leave Mongolia alone", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "zhili_anhui_war", Title = "The Zhili–Anhui War", Pic = "war", Who = new[] { "CHI" }, FromY = 1920, FromM = 7, UntilY = 1921, News = true,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0 && !Exists(g, "ANH") && g.GetFlag("anhui_war") == 0,
+                Desc = "Cao Kun and Wu Peifu of the Zhili clique, with Zhang Zuolin's blessing, demand that Duan Qirui dismiss Xu Shuzheng. Duan's Anhui clique — the War Participation Army, Shandong, Zhejiang, Fujian — answers with war.",
+                Options =
+                {
+                    O("Wu Peifu marches", "The Anhui clique breaks away; take Hofei and Tsinan to end it", 10, (g, t) =>
+                    {
+                        Flag(g, "anhui_war");
+                        if (!Rises(g, "ANH", In(g, "Anhui", "Shandong", "Zhejiang", "Fujian"), "CHI")) return;
+                        Units(g, "ANH", "Hofei", UnitType.Inf, 2);
+                        var war = DeclareWar(g, "CHI", "ANH", new WarOptions { Name = "Zhili–Anhui War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Hofei"), P(g, "Tsinan") }, Threshold = 0.5, EventOnWin = "anhui_defeated", EventTag = "ANH", MediateAfter = 3 } });
+                        if (war != null && Exists(g, "FNG")) Join(g, war, "FNG", 'A');
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "anhui_defeated", Manual = true, Title = "The Anhui Clique Defeated", Pic = "peace", Who = new[] { "ANH" },
+                Desc = "In five days the Zhili army has routed the War Participation Army. Duan Qirui resigns and retires to the Japanese concession in Tientsin.",
+                Options = { O("Duan Qirui resigns", "The Anhui provinces return to Peking", 10, (g, t) => { EndWar(g, WarNamed(g, "Zhili–Anhui War")); Annex(g, "ANH", "CHI"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "ungern", Title = "The Mad Baron", Pic = "war", Who = new[] { "CHI" }, FromY = 1921, FromM = 2, UntilY = 1922, News = true,
+                Trigger = (g, t) => Owns(g, "CHI", "Urga") && g.GetFlag("soviet_union") > 0,
+                Desc = "Baron Ungern-Sternberg's White cavalry has stormed Urga and massacred the Chinese garrison. The Bogd Khan is restored — and the Red Army and Sükhbaatar's partisans are coming.",
+                Options = { O("Mongolia is lost", "Outer Mongolia breaks away again, under Soviet protection", 10, (g, t) => { Release(g, "MON", "CHI"); Units(g, "MON", "Urga", UnitType.Cav, 1); Subject(g, "MON", "RUS", SubjectKind.Client); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "tannu_tuva", Title = "The Tuvan People's Republic", Pic = "politics", Who = new[] { "RUS" }, FromY = 1921, FromM = 8, UntilY = 1923,
+                Trigger = (g, t) => g.GetFlag("soviet_union") > 0 && !Owns(g, "RUS", "Uriankhai") && !Exists(g, "TUV"),
+                Desc = "In the Uriankhai country beyond the Sayan, a congress of Tuvan khoshuns proclaims a people's republic under Soviet protection.",
+                Options = { O("Recognise Tannu Tuva", null, 10, (g, t) => { if (Rises(g, "TUV", Named(g, "Uriankhai"))) Subject(g, "TUV", "RUS", SubjectKind.Client); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "ccp_founded", Title = "The Chinese Communist Party", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1921, FromM = 7, UntilY = 1922, News = true,
+                Trigger = (g, t) => g.GetFlag("may_fourth") > 0,
+                Desc = "Thirteen delegates, among them a young Hunanese librarian named Mao Zedong, met in a girls' school in the French Concession of Shanghai — and finished their congress on a tourist boat on South Lake when the police came. Chen Duxiu is general secretary of the Chinese Communist Party. It has fifty members.",
+                Options = { O("Fifty members", "Socialists grow", 10, (g, t) => { Flag(g, "ccp_founded"); Pop(g, "CHI", Ideology.Soc, 3); if (Exists(g, "KMT")) Pop(g, "KMT", Ideology.Soc, 5); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "washington_conference", Title = "The Washington Conference", Pic = "diplomacy", Who = new[] { "JAP" }, FromY = 1922, FromM = 2, UntilY = 1923, News = true,
+                Trigger = (g, t) => Owns(g, "JAP", "Tsingtao"),
+                Desc = "The Nine-Power Treaty pledges respect for China's sovereignty and the Open Door. Under American and British pressure Japan is asked to return Kiautschou and the Shandong railway.",
+                Options =
+                {
+                    O("Return Shandong to China", "Better relations with America and Britain; the Anglo-Japanese Alliance lapses", 10, (g, t) =>
+                    {
+                        EndAngloJapaneseAlliance(g);
+                        string to = Exists(g, "CHI") ? "CHI" : "KMT";
+                        Transfer(g, new[] { "Tsingtao" }, to);
+                        Rel(g, "JAP", "USA", 10); Rel(g, "JAP", "GBR", 10); Rel(g, "JAP", to, 15);
+                    }),
+                    O("Keep Tsingtao", "Relations with America and Britain fall; the Anglo-Japanese Alliance lapses", 1, (g, t) => { EndAngloJapaneseAlliance(g); Rel(g, "JAP", "USA", -20); Rel(g, "JAP", "GBR", -15); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "first_zhili_fengtian_war", Title = "The First Zhili–Fengtian War", Pic = "war", Who = new[] { "FNG" }, FromY = 1922, FromM = 4, UntilY = 1923, News = true,
+                Trigger = (g, t) => g.Nations["FNG"].Overlord == "CHI",
+                Desc = "Zhang Zuolin, the Old Marshal of Manchuria, has fallen out with Wu Peifu over the cabinet in Peking. His armies march through the Shanhaikwan pass.",
+                Options =
+                {
+                    O("March on Peking", "War with the Zhili-led government", 10, (g, t) =>
+                    {
+                        Free(g, "FNG");
+                        DeclareWar(g, "FNG", "CHI", new WarOptions { Name = "First Zhili–Fengtian War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Peking") }, EventOnWin = "fengtian_in_peking", EventTag = "CHI", MediateAfter = 2 } });
+                    }),
+                    O("Stay in Manchuria", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "fengtian_in_peking", Manual = true, Title = "Armistice at Shanhaikwan", Pic = "peace", Who = new[] { "CHI" },
+                Desc = "The fighting along the railway is over. Zhang Zuolin withdraws behind the Great Wall and declares the Three Eastern Provinces autonomous.",
+                Options = { O("Make peace", "Manchuria goes its own way", 10, (g, t) => { EndWar(g, WarNamed(g, "First Zhili–Fengtian War")); Rel(g, "CHI", "FNG", 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "united_front", Title = "The First United Front", Pic = "diplomacy", Who = new[] { "KMT" }, FromY = 1923, FromM = 1, UntilY = 1925, News = true,
+                Trigger = (g, t) => g.GetFlag("ccp_founded") > 0 && g.GetFlag("united_front") == 0,
+                Desc = "The Western powers will not help Sun Yat-sen; Moscow will. Adolph Joffe offers money, arms and advisers — Mikhail Borodin to reorganise the party on Leninist lines, Galen to build an army — and the Communists will join the Kuomintang as individuals.",
+                Options =
+                {
+                    O("Ally with the Soviets and the Communists", "Soviet aid: money, advisers and arms; socialists grow", 10, (g, t) =>
+                    {
+                        Flag(g, "united_front");
+                        AddModifier(g, "KMT", "soviet_aid", "Soviet Advisers", 48, new Mods { Atk = 0.05, Org = 0.1, Industry = 0.1 });
+                        Money(g, "KMT", 5e6);
+                        if (Exists(g, "RUS")) Rel(g, "KMT", "RUS", 40);
+                        Pop(g, "KMT", Ideology.Soc, 10);
+                    }),
+                    O("Go it alone", "+5 stability", 1, (g, t) => { Flag(g, "united_front", -1); Stability(g, "KMT", 5); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "whampoa", Title = "The Whampoa Military Academy", Pic = "war", Who = new[] { "KMT" }, FromY = 1924, FromM = 6, UntilY = 1926,
+                Trigger = (g, t) => g.GetFlag("united_front") > 0 && Owns(g, "KMT", "Canton"),
+                Desc = "On Changzhou island below Canton, Chiang Kai-shek is commandant and Zhou Enlai heads the political department of an academy that will officer a party army — loyal to the revolution, not to a general.",
+                Options = { O("Train the Party Army", "Two divisions of cadets; a better-led army", 10, (g, t) => { Units(g, "KMT", "Canton", UnitType.Inf, 2); AddModifier(g, "KMT", "whampoa", "Whampoa Officers", 240, new Mods { Atk = 0.05, Org = 0.05 }); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "beijing_coup", Title = "The Peking Coup", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1924, FromM = 10, UntilY = 1926, News = true,
+                Trigger = (g, t) => g.GetFlag("warlord_era") > 0 && Exists(g, "FNG") && !Exists(g, "ZHI") && g.GetFlag("peking_coup") == 0,
+                Desc = "In the second war with Fengtian, Wu Peifu's army is fighting at Shanhaikwan when the Christian General Feng Yuxiang turns back, seizes Peking and imprisons President Cao Kun. Puyi is expelled from the Forbidden City. Duan Qirui returns as Chief Executive, at the mercy of Zhang Zuolin and Feng's Guominjun; Wu Peifu and Sun Chuanfang hold the Yangtze.",
+                Options =
+                {
+                    O("Feng Yuxiang takes Peking", "The Zhili clique holds the centre; the Guominjun the northwest; Fengtian dominates Peking", 10, (g, t) =>
+                    {
+                        Flag(g, "peking_coup");
+                        // the Beiyang order collapses: the provincial cliques no longer answer to Peking
+                        foreach (var x in new[] { "FNG", "SHX", "XNJ", "MAC" }) Free(g, x);
+                        Rises(g, "ZHI", In(g, "Henan", "Hubei", "Hunan", "Jiangsu", "Jiangxi", "Anhui", "Zhejiang", "Fujian"), "CHI");
+                        Rises(g, "GMJ", In(g, "Inner Mongolia").Concat(Named(g, "Kalgan")), "CHI");
+                        Units(g, "GMJ", "Kalgan", UnitType.Inf, 3);
+                        // Zhang Zuolin dominates Peking through an alliance with its government
+                        if (Exists(g, "FNG") && g.Nations["FNG"].Faction == null && g.Nations["CHI"].Faction == null) CreateFaction(g, "FNG", "National Pacification Army", new[] { "FNG", "CHI" }, "#4b7f52");
+                        Stability(g, "CHI", -10);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "sun_yatsen_dies", Title = "Sun Yat-sen Dies", Pic = "politics", Who = new[] { "KMT" }, FromY = 1925, FromM = 3, UntilY = 1926, News = true,
+                Trigger = (g, t) => Exists(g, "KMT"),
+                Desc = "The Father of the Nation has died of cancer in Peking, where he had gone to talk peace with the northern generals. \"The revolution is not yet completed,\" his testament reads. Wang Jingwei, Hu Hanmin and Liao Zhongkai will lead; Chiang Kai-shek commands the army.",
+                Options = { O("“The revolution is not yet completed”", "−10 stability", 10, (g, t) => { Stability(g, "KMT", -10); WarSupport(g, "KMT", 5); Flag(g, "sun_dead"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "may_thirtieth", Title = "The May Thirtieth Movement", Pic = "revolution", Who = new[] { "KMT" }, FromY = 1925, FromM = 6, UntilY = 1926, News = true,
+                Trigger = (g, t) => Exists(g, "KMT"),
+                Desc = "British-led police in the Shanghai International Settlement have fired on demonstrators. A general strike follows, and in Canton and Hong Kong a strike and boycott that will last sixteen months.",
+                Options = { O("Boycott Britain", "Nationalism surges; relations with Britain collapse", 10, (g, t) => { Pop(g, "KMT", Ideology.Nat, 8); Rel(g, "KMT", "GBR", -30); WarSupport(g, "KMT", 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "national_government", Title = "The National Government", Pic = "politics", Who = new[] { "KMT" }, FromY = 1925, FromM = 7, UntilY = 1927,
+                Trigger = (g, t) => Exists(g, "KMT") && g.GetFlag("national_government") == 0,
+                Desc = "The Kuomintang reorganises its Canton regime as the National Government of the Republic of China, and its armies as the National Revolutionary Army.",
+                Options = { O("Proclaim the National Government", "+30 political power", 10, (g, t) => { Flag(g, "national_government"); Rename(g, "KMT", "Nationalist Government"); Capital(g, "KMT", "Canton"); Pp(g, "KMT", 30); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "northern_expedition", Title = "The Northern Expedition", Pic = "war", Who = new[] { "KMT" }, FromY = 1926, FromM = 7, UntilY = 1928, News = true,
+                Trigger = (g, t) => Exists(g, "ZHI") && !Q.AtWar(g, "KMT", "ZHI") && g.GetFlag("national_government") > 0,
+                Desc = "Chiang Kai-shek takes the oath as commander-in-chief of the National Revolutionary Army. Eight armies — Whampoa cadets, Guangxi troops under Li Zongren, Hunanese under Tang Shengzhi — will march north to destroy the warlords and unite China. First Wu Peifu on the Yangtze, then Sun Chuanfang in the east.",
+                Options =
+                {
+                    O("March north!", "War with the Zhili clique: take Wuchang, Nanking and Shanghai", 10, (g, t) =>
+                    {
+                        var war = DeclareWar(g, "KMT", "ZHI", new WarOptions { Name = "Northern Expedition", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Wuchang"), P(g, "Nanking"), P(g, "Shanghai") }, Threshold = 0.67, EventOnWin = "zhili_collapse", EventTag = "ZHI", MediateAfter = 0 } });
+                        if (war == null) return;
+                        if (Exists(g, "GXI") && !Q.AtWar(g, "GXI", "KMT")) Join(g, war, "GXI", 'A');
+                        Units(g, "KMT", "Canton", UnitType.Inf, 4);
+                        Units(g, "KMT", "Canton", UnitType.Art, 1);
+                        WarSupport(g, "KMT", 20);
+                    }),
+                    O("Not yet", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "zhili_collapse", Manual = true, Title = "The Yangtze Is Ours", Pic = "peace", Who = new[] { "ZHI" },
+                Desc = "Wuchang has fallen after a siege of forty days; Sun Chuanfang's armies have broken at Nanchang and Longtan. The Zhili clique is finished south of the Yellow River.",
+                Options = { O("The warlords flee north", "The Nationalists take the Yangtze provinces", 10, (g, t) => { EndWar(g, WarNamed(g, "Northern Expedition")); Annex(g, "ZHI", "KMT"); Capital(g, "KMT", "Nanking"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "shanghai_purge", Title = "The Shanghai Massacre", Pic = "revolution", Who = new[] { "KMT" }, FromY = 1927, FromM = 4, UntilY = 1928, News = true,
+                Trigger = (g, t) => g.GetFlag("united_front") > 0 && g.GetFlag("purge") == 0 && (Owns(g, "KMT", "Shanghai") || g.Date.Y >= 1928),
+                Desc = "The Communist-led unions rose to open Shanghai to the National Revolutionary Army. Now Chiang Kai-shek, with the Green Gang and the bankers behind him, turns on them: thousands are shot in the streets. In Wuhan the left Kuomintang protests — for a few months.",
+                Options =
+                {
+                    O("Purge the Communists", "The United Front ends in blood; the Soviets cut off aid", 10, (g, t) =>
+                    {
+                        Flag(g, "purge");
+                        g.Nations["KMT"].Modifiers.RemoveAll(m => m.Id == "soviet_aid");
+                        Cache.TouchMods(g);
+                        if (Exists(g, "RUS")) Rel(g, "KMT", "RUS", -40);
+                        Pop(g, "KMT", Ideology.Soc, -10);
+                        Money(g, "KMT", 10e6);
+                    }),
+                    O("Keep the United Front", "−5 stability; the left grows", 1, (g, t) => { Stability(g, "KMT", -5); Pop(g, "KMT", Ideology.Soc, 5); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "nanchang_uprising", Title = "The Nanchang Uprising", Pic = "revolution", Who = new[] { "KMT" }, FromY = 1927, FromM = 8, UntilY = 1929, News = true,
+                Trigger = (g, t) => g.GetFlag("purge") > 0 && !Exists(g, "CCP"),
+                Desc = "Zhou Enlai, He Long, Ye Ting and Zhu De have led twenty thousand Communist soldiers out of the National Revolutionary Army at Nanchang. Driven south, the survivors join Mao Zedong's Autumn Harvest peasants in the Jinggang Mountains. The Red Army is born.",
+                Options =
+                {
+                    O("Hunt down the bandits", "Civil war with the Communists' mountain soviet", 10, (g, t) =>
+                    {
+                        if (!Rises(g, "CCP", Named(g, "Kian", "Juichin"))) return;
+                        foreach (var u in g.Units.Values.Where(u => u.Owner == "CCP")) u.Str = Math.Min(u.Str, 50);
+                        Units(g, "CCP", "Kian", UnitType.Inf, 1, 60);
+                        // the Red Army fights on in the hills however many towns it loses, and party discipline holds
+                        CommunistResolve(g);
+                        // the encirclement armies
+                        foreach (var nm in new[] { "Nanchang", "Changsha", "Canton" }) if (Owns(g, "KMT", nm)) Units(g, "KMT", nm, UnitType.Inf, 2);
+                        Capital(g, "CCP", "Kian");
+                        foreach (var x in g.Nations.Values.Where(n => n.Alive && n.Tag != "CCP" && n.Tag != "RUS")) Rel(g, "CCP", x.Tag, -30);
+                        DeclareWar(g, "KMT", "CCP", new WarOptions { Name = "Encirclement Campaigns", Isolated = true, Total = true });
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "jinan_incident", Title = "The Jinan Incident", Pic = "war", Who = new[] { "KMT" }, FromY = 1928, FromM = 5, UntilY = 1929, News = true,
+                Trigger = (g, t) => Exists(g, "KMT") && Exists(g, "JAP"),
+                Desc = "Japanese troops sent to protect their nationals in Jinan have clashed with the Northern Expedition. The Chinese negotiator Cai Gongshi has been mutilated and shot. Chiang orders his armies to bypass the city.",
+                Options = { O("Swallow the humiliation — for now", "Relations with Japan collapse; +10 war support", 10, (g, t) => { Rel(g, "KMT", "JAP", -25); WarSupport(g, "KMT", 10); Pop(g, "KMT", Ideology.Nat, 5); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "northern_expedition_peking", Title = "On to Peking", Pic = "war", Who = new[] { "KMT" }, FromY = 1928, FromM = 4, UntilY = 1930, News = true,
+                Trigger = (g, t) => Exists(g, "CHI") && !Exists(g, "ZHI") && !Q.AtWar(g, "KMT", "CHI") && g.GetFlag("national_government") > 0,
+                Desc = "The Yangtze is won. Feng Yuxiang and Yan Xishan have joined the Nationalists. Only Zhang Zuolin's Peking government stands between the National Revolutionary Army and the old capital.",
+                Options =
+                {
+                    O("Resume the Northern Expedition", "War with the Beiyang government: take Peking and Tientsin", 10, (g, t) =>
+                    {
+                        var war = DeclareWar(g, "KMT", "CHI", new WarOptions { Name = "Northern Expedition (1928)", Goal = new WarGoal { Provinces = { P(g, "Peking"), P(g, "Tientsin") }, Threshold = 0.5, EventOnWin = "beiyang_falls", EventTag = "CHI", MediateAfter = 0 } });
+                        if (war == null) return;
+                        foreach (var x in new[] { "GMJ", "SHX", "GXI" }) if (Exists(g, x) && Q.SideOf(war, x) == '\0') Join(g, war, x, 'A');
+                    }),
+                    O("Not yet", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "zhang_zuolin_withdraws", Title = "The Old Marshal Leaves Peking", Pic = "war", Who = new[] { "CHI" }, FromY = 1928, FromM = 6, UntilY = 1930, News = true,
+                Trigger = (g, t) => Exists(g, "CHI") && WarNamed(g, "Northern Expedition (1928)") != null && g.Now - WarNamed(g, "Northern Expedition (1928)").Started >= 2,
+                Desc = "The Nationalists and Yan Xishan's Shanxi army are closing on Peking from the south and west, and Tokyo warns that it will not let the fighting spill beyond the Great Wall. Zhang Zuolin's generals advise him to take the Fengtian army home to Manchuria while it is still intact.",
+                Options =
+                {
+                    O("Withdraw beyond the Great Wall", "Peking is given up to the Nationalists; the Beiyang government ends", 10, (g, t) => Events.Trigger(g, "beiyang_falls", "CHI")),
+                    O("Hold Peking", "+10 war support, −10 stability", 1, (g, t) => { WarSupport(g, "CHI", 10); Stability(g, "CHI", -10); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "huanggutun", Title = "The Huanggutun Incident", Pic = "war", Who = new[] { "FNG" }, FromY = 1928, FromM = 6, UntilY = 1929, News = true,
+                Trigger = (g, t) => Exists(g, "FNG") && (WarNamed(g, "Northern Expedition (1928)") != null || !Exists(g, "CHI")),
+                Desc = "Retreating to Manchuria, Zhang Zuolin's train has been blown up at the bridge at Huanggutun outside Mukden. The Kwantung Army's Colonel Kōmoto set the charge. The Old Marshal is dead; his son Zhang Xueliang, the Young Marshal, inherits his armies — and his hatred of Japan.",
+                Options = { O("The Young Marshal takes command", "−15 stability; Fengtian turns against Japan", 10, (g, t) => { Stability(g, "FNG", -15); Rel(g, "FNG", "JAP", -30); Rel(g, "FNG", "KMT", 20); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "beiyang_falls", Manual = true, Title = "The Fall of the Beiyang Government", Pic = "peace", Who = new[] { "CHI" },
+                Desc = "Yan Xishan's troops march into Peking. The Republic of China is united under the National Government at Nanking; Peking, the northern capital, becomes Peiping, \"northern peace\".",
+                Options =
+                {
+                    O("Peking becomes Peiping", "The Nationalists take the north", 10, (g, t) =>
+                    {
+                        var w = WarNamed(g, "Northern Expedition (1928)");
+                        if (w != null) EndWar(g, w);
+                        Free(g, "CHI");
+                        PlayerGoesOver(g, "CHI", "KMT");
+                        Annex(g, "CHI", "KMT");
+                        // what is left of Wu Peifu's Zhili clique and the Anhui generals goes over to Nanking with the north
+                        foreach (var x in new[] { "ZHI", "ANH" })
+                            if (Exists(g, x) && x != g.Player) { var xw = g.Wars.FirstOrDefault(ww => InWar(ww, x)); if (xw == null) Annex(g, x, "KMT"); }
+                        Rename(g, "KMT", "Republic of China");
+                        Capital(g, "KMT", "Nanking");
+                        Flag(g, "beiyang_fallen");
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "northeast_flag_replacement", Title = "The Northeast Flag Replacement", Pic = "diplomacy", Who = new[] { "FNG" }, FromY = 1928, FromM = 12, UntilY = 1931,
+                Trigger = (g, t) => !Exists(g, "CHI") && Exists(g, "KMT") && g.Nations["FNG"].Overlord == null && !Q.AtWar(g, "FNG", "KMT"),
+                Desc = "Ignoring Japanese warnings, Zhang Xueliang hauls down the five-coloured flag over Mukden and raises the Nationalists' Blue Sky, White Sun. The warlords of the provinces follow — in name. China is united, on paper.",
+                Options =
+                {
+                    O("Raise the Nationalist flag", "Manchuria and the provincial cliques accept the National Government's authority", 10, (g, t) =>
+                    {
+                        foreach (var x in new[] { "FNG", "SHX", "GXI", "YUN", "SZC", "GMJ", "MAC", "XNJ" })
+                            if (Exists(g, x) && g.Nations[x].Overlord == null && !Q.AtWar(g, x, "KMT")) Subject(g, x, "KMT", SubjectKind.Autonomous);
+                        Rel(g, "FNG", "JAP", -20);
+                        Flag(g, "reunification");
+                        g.Nations["KMT"].Laws[LawCategory.Trade] = "protectionism";
+                        Stability(g, "KMT", 10);
+                    }),
+                    O("Keep the Northeast apart", null, 1, (g, t) => Rel(g, "FNG", "KMT", -20)),
+                },
+            });
+
+            // ================================================================ 1929–1937: the Nanjing decade
+            L.Add(new EventDef
+            {
+                Id = "chinese_eastern_railway", Title = "The Chinese Eastern Railway", Pic = "war", Who = new[] { "FNG" }, FromY = 1929, FromM = 7, UntilY = 1930, News = true,
+                Trigger = (g, t) => Exists(g, "FNG") && g.GetFlag("soviet_union") > 0 && Exists(g, "RUS"),
+                Desc = "The Young Marshal has seized the Soviet-run Chinese Eastern Railway and deported its Soviet managers. Blyukher's Special Far Eastern Army is massing on the Amur.",
+                Options = { O("Hold the railway", "A short war on the Manchurian border", 10, (g, t) => { var war = DeclareWar(g, "RUS", "FNG", new WarOptions { Name = "Sino-Soviet Conflict", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Hailar"), P(g, "Lahasusu") }, Threshold = 0.5, EventOnWin = "khabarovsk_protocol", EventTag = "FNG", MediateAfter = 4 } }); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "khabarovsk_protocol", Manual = true, Title = "The Khabarovsk Protocol", Pic = "peace", Who = new[] { "FNG" },
+                Desc = "Beaten at Manchouli and on the Sungari, the Young Marshal restores the joint management of the railway.",
+                Options = { O("Restore Soviet management", "−10 stability", 10, (g, t) => { EndWar(g, WarNamed(g, "Sino-Soviet Conflict")); Stability(g, "FNG", -10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "central_plains_war", Title = "The Central Plains War", Pic = "war", Who = new[] { "SHX" }, FromY = 1930, FromM = 5, UntilY = 1931, News = true,
+                Trigger = (g, t) => g.GetFlag("reunification") > 0 && g.Nations["SHX"].Overlord == "KMT" && Exists(g, "GMJ"),
+                Desc = "Chiang Kai-shek's plan to disband the provincial armies has driven Yan Xishan, Feng Yuxiang and the Guangxi generals into alliance, with Wang Jingwei's left Kuomintang setting up a rival government in Peiping. A million men will fight along the Longhai and Peking–Hankow railways.",
+                Options =
+                {
+                    O("War with Nanking", "Shanxi, the Guominjun and Guangxi against Chiang Kai-shek", 10, (g, t) =>
+                    {
+                        Free(g, "SHX"); Free(g, "GMJ"); Free(g, "GXI");
+                        var war = DeclareWar(g, "SHX", "KMT", new WarOptions { Name = "Central Plains War", Isolated = true });
+                        if (war == null) return;
+                        if (Exists(g, "GMJ")) Join(g, war, "GMJ", 'A');
+                        if (Exists(g, "GXI")) Join(g, war, "GXI", 'A');
+                    }),
+                    O("Submit to Nanking", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "young_marshal_decides", Title = "The Young Marshal Decides", Pic = "war", Who = new[] { "FNG" }, FromY = 1930, FromM = 9, UntilY = 1931, News = true,
+                Trigger = (g, t) => WarNamed(g, "Central Plains War") != null && Exists(g, "FNG"),
+                Desc = "Both sides have courted Zhang Xueliang. His telegram of 18 September declares for Nanking; his armies march through Shanhaikwan into Hebei behind Yan Xishan's lines.",
+                Options =
+                {
+                    O("Back Chiang Kai-shek", "Fengtian joins the war on Nanking's side", 10, (g, t) => { var w = WarNamed(g, "Central Plains War"); if (w != null && Q.SideOf(w, "FNG") == '\0') Join(g, w, "FNG", 'D'); }),
+                    O("Stay out of it", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "central_plains_peace", Title = "The End of the Central Plains War", Pic = "peace", Who = new[] { "KMT" }, FromY = 1930, FromM = 10, UntilY = 1932,
+                Trigger = (g, t) => { var w = WarNamed(g, "Central Plains War"); return w != null && g.Player != "SHX" && g.Player != "GMJ" && g.Now - w.Started >= 5 && Diplomacy.WarScore(g, w) < 15; },
+                Desc = "With Manchurian troops in Peiping, the coalition collapses. Yan Xishan flees to Dalian, Feng Yuxiang's army disintegrates and is absorbed by its own generals and by Nanking.",
+                Options =
+                {
+                    O("Accept the generals' submission", "The Guominjun is dissolved; Shanxi and Guangxi submit again", 10, (g, t) =>
+                    {
+                        var w = WarNamed(g, "Central Plains War");
+                        if (w != null) EndWar(g, w);
+                        if (Exists(g, "GMJ")) Annex(g, "GMJ", "KMT");
+                        foreach (var x in new[] { "SHX", "GXI" }) Subject(g, x, "KMT", SubjectKind.Autonomous);
+                        Stability(g, "KMT", 5);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "chinese_soviet_republic", Title = "The Chinese Soviet Republic", Pic = "revolution", Who = new[] { "KMT" }, FromY = 1931, FromM = 11, UntilY = 1934, News = true,
+                Trigger = (g, t) => g.GetFlag("purge") > 0 && g.GetFlag("soviet_republic") == 0,
+                Desc = "Three encirclement campaigns have failed. At Ruijin, the Communists proclaim a Chinese Soviet Republic with Mao Zedong as chairman: land reform, a Red Army of a hundred thousand, its own banknotes.",
+                Options =
+                {
+                    O("They must be destroyed", "The Communists' state grows into western Fujian", 10, (g, t) =>
+                    {
+                        Flag(g, "soviet_republic");
+                        Rename(g, "CCP", "Chinese Soviet Republic");
+                        bool reborn = !Exists(g, "CCP");
+                        Rises(g, "CCP", Named(g, "Tingchow (Fukien)", "Juichin", "Kian"));
+                        if (!Exists(g, "CCP")) return;
+                        Capital(g, "CCP", "Juichin");
+                        Units(g, "CCP", "Juichin", UnitType.Inf, 2);
+                        if (reborn) CommunistResolve(g);
+                        if (!Q.AtWar(g, "KMT", "CCP")) DeclareWar(g, "KMT", "CCP", new WarOptions { Name = "Encirclement Campaigns", Isolated = true, Total = true });
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "mukden_incident", Title = "The Mukden Incident", Pic = "war", Who = new[] { "JAP" }, FromY = 1931, FromM = 9, UntilY = 1933, News = true,
+                Trigger = (g, t) => !Owns(g, "JAP", "Mukden") && (Owns(g, "FNG", "Mukden") || Owns(g, "KMT", "Mukden")) && !Exists(g, "MAN"),
+                Desc = "Kwantung Army officers have set off a small charge on the South Manchuria Railway outside Mukden and blamed Chinese soldiers. Colonels Itagaki and Ishiwara have planned it all: Tokyo is told afterwards. The Young Marshal, with most of his army in North China, orders non-resistance.",
+                Options =
+                {
+                    O("The Kwantung Army moves", "War in Manchuria: take Mukden, Kirin, Harbin and Tsitsihar", 10, (g, t) =>
+                    {
+                        string target = Owns(g, "FNG", "Mukden") ? "FNG" : "KMT";
+                        DeclareWar(g, "JAP", target, new WarOptions { Name = "Manchurian Incident", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Mukden"), P(g, "Kirin"), P(g, "Harbin"), P(g, "Tsitsihar") }, Threshold = 0.75, EventOnWin = "manchukuo", EventTag = target, MediateAfter = 6 } });
+                        Units(g, "JAP", "Port Arthur", UnitType.Inf, 3);
+                        Units(g, "JAP", "Antung", UnitType.Inf, 1);
+                        AddModifier(g, "JAP", "kwantung_army", "The Kwantung Army", 24, new Mods { Atk = 0.3, Def = 0.2, Org = 0.2 });
+                        if (Exists(g, "FNG"))
+                        {
+                            // non-resistance: the Northeast Army withdraws south of the Great Wall without a fight
+                            AddModifier(g, "FNG", "non_resistance", "Non-Resistance", 6, new Mods { Atk = -0.5, Def = -0.3 });
+                            var manchuria = new HashSet<int>(In(g, Manchuria));
+                            int refuge = new[] { "Jehol", "Shanhaikwan", "Peking" }.Select(nm => P(g, nm)).FirstOrDefault(id => g.Provinces[id].Owner != "JAP" && g.Provinces[id].Owner != "MAN");
+                            if (refuge > 0)
+                                foreach (var u in g.Units.Values.Where(u => u.Owner == "FNG" && manchuria.Contains(u.Prov) && u.Battle == 0 && u.Transit == null).Take(1000).ToList())
+                                { u.Prov = refuge; u.Path.Clear(); u.Order = null; u.EdgeKm = 0; u.InCity = false; }
+                            Cache.TouchUnits(g);
+                        }
+                        if (g.Nations["JAP"].Gov != Gov.Fascist) Stability(g, "JAP", -5);
+                    }),
+                    O("Restrain the Kwantung Army", "−10 stability", 1, (g, t) => Stability(g, "JAP", -10)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "manchukuo", Manual = true, Title = "Manchukuo", Pic = "crown", Who = new[] { "FNG", "KMT" },
+                Desc = "Manchuria has fallen. Puyi, the last emperor, has been smuggled out of Tientsin to become Chief Executive — and soon Emperor — of a \"State of Manchuria\" with Japanese advisers at every level. The League of Nations will send Lord Lytton; Japan will leave the League.",
+                Options =
+                {
+                    O("Manchuria is lost", "Manchukuo, a Japanese puppet state; the Young Marshal's army withdraws into China", 10, (g, t) =>
+                    {
+                        var w = WarNamed(g, "Manchurian Incident");
+                        if (w != null) EndWar(g, w);
+                        var land = In(g, Manchuria).Where(id => g.Provinces[id].Owner == "FNG" || g.Provinces[id].Owner == "KMT").ToList();
+                        Rises(g, "MAN", land);
+                        Subject(g, "MAN", "JAP", SubjectKind.Puppet);
+                        Units(g, "MAN", "Changchun", UnitType.Inf, 2);
+                        Capital(g, "MAN", "Changchun");
+                        if (Exists(g, "FNG"))
+                        {
+                            foreach (var u in g.Units.Values.Where(u => u.Owner == "FNG").ToList()) { u.Owner = "KMT"; u.Formation = 0; u.Order = null; u.Path.Clear(); }
+                            Annex(g, "FNG", "KMT");
+                        }
+                        WarSupport(g, "KMT", 15); Pop(g, "KMT", Ideology.Nat, 8);
+                        Flag(g, "manchukuo");
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "january_28", Title = "The Shanghai Incident", Pic = "war", Who = new[] { "KMT" }, FromY = 1932, FromM = 1, UntilY = 1933, News = true,
+                Trigger = (g, t) => g.GetFlag("manchukuo") > 0 && Owns(g, "KMT", "Shanghai"),
+                Desc = "Japanese marines have attacked Zhabei. The 19th Route Army fights back for five weeks against three Japanese divisions before a truce demilitarises the city.",
+                Options = { O("The 19th Route Army fights", "+10 war support; Shanghai is damaged", 10, (g, t) => { WarSupport(g, "KMT", 10); Devastate(g, "Shanghai", 0.1, 10000); Rel(g, "KMT", "JAP", -15); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "japanese_militarism", Title = "The May 15 Incident", Pic = "revolution", Who = new[] { "JAP" }, FromY = 1932, FromM = 5, UntilY = 1938,
+                Trigger = (g, t) => g.Nations["JAP"].Gov == Gov.ConstitutionalMonarchy && (g.GetFlag("depression") > 0 || g.GetFlag("manchukuo") > 0),
+                Desc = "Young naval officers murder Prime Minister Inukai. Party government is finished; the army and navy now decide who governs Japan.",
+                Options =
+                {
+                    O("The military takes control", "Japan becomes a militarist state", 10, (g, t) => { SetGov(g, "JAP", Gov.Fascist); g.Nations["JAP"].Aggression = 0.85; }),
+                    O("Restore civilian government", "−15 stability", 1, (g, t) => Stability(g, "JAP", -15)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "defence_of_the_great_wall", Title = "Jehol", Pic = "war", Who = new[] { "JAP" }, FromY = 1933, FromM = 2, UntilY = 1935, News = true,
+                Trigger = (g, t) => Exists(g, "MAN") && Owns(g, "KMT", "Jehol"),
+                Desc = "The Kwantung Army claims Jehol for Manchukuo. Tang Yulin, its governor, will flee with his opium; the Chinese 29th Army will fight with swords at the Great Wall passes.",
+                Options =
+                {
+                    O("Take Jehol", "War with China at the Great Wall", 10, (g, t) =>
+                    {
+                        var war = DeclareWar(g, "JAP", "KMT", new WarOptions { Name = "Defence of the Great Wall", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Jehol"), P(g, "Chaoyang"), P(g, "Chifeng") }, Threshold = 0.67, EventOnWin = "tanggu_truce", EventTag = "KMT", MediateAfter = 4 } });
+                        if (war != null && Exists(g, "MAN")) Join(g, war, "MAN", 'A');
+                        Units(g, "JAP", "Kinchow", UnitType.Inf, 3);
+                    }),
+                    O("Wait", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "tanggu_truce", Manual = true, Title = "The Tanggu Truce", Pic = "peace", Who = new[] { "KMT" },
+                Desc = "Jehol is lost and Japanese troops stand before Peiping. At Tanggu, China agrees to a demilitarised zone between the Great Wall and the Peiping–Tientsin line.",
+                Options =
+                {
+                    O("Sign the truce", "Jehol joins Manchukuo; northeast Hebei is demilitarised; −5 stability", 10, (g, t) =>
+                    {
+                        var w = WarNamed(g, "Defence of the Great Wall");
+                        var terms = new PeaceTerms();
+                        foreach (var nm in new[] { "Jehol", "Chaoyang", "Chifeng" }) { int id = P(g, nm); if (g.Provinces[id].Owner == "KMT") terms.Cede.Add((id, Exists(g, "MAN") ? "MAN" : "JAP")); }
+                        terms.Clauses.Add(new DealItem { Kind = DealKind.Demilitarize, Giver = "KMT", Receiver = "JAP", Provs = Named(g, "Shanhaikwan", "Tsunhwa", "Kaiping"), Months = 120 });
+                        if (w != null) Diplomacy.EndWar(g, w, terms); else Diplomacy.ApplyTerms(g, terms);
+                        Stability(g, "KMT", -5);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "great_depression", Title = "Black Tuesday", Pic = "economy", Who = new[] { "USA" }, FromY = 1929, FromM = 10, News = true,
+                Desc = "The New York Stock Exchange has collapsed. Banks fail, loans are recalled and world trade shrivels. China, on silver, escapes at first; Japan's silk farmers are ruined.",
+                Options = { O("Brother, can you spare a dime?", "World output falls by about a quarter for several years", 10, (g, t) => GreatDepression(g)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "silver_crisis", Title = "The Silver Crisis", Pic = "economy", Who = new[] { "KMT" }, FromY = 1934, FromM = 7, UntilY = 1935, News = true,
+                Trigger = (g, t) => Exists(g, "KMT"),
+                Desc = "America's Silver Purchase Act has doubled the price of silver. China's silver currency flows abroad; prices and credit collapse in Shanghai.",
+                Options = { O("Weather the deflation", "−5% output and −5 stability for a year and a half", 10, (g, t) => { AddModifier(g, "KMT", "silver_drain", "The Silver Drain", 18, new Mods { Gdp = -0.05, Tax = -0.05 }); Stability(g, "KMT", -5); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "long_march", Title = "The Long March", Pic = "war", Who = new[] { "CCP" }, FromY = 1934, FromM = 10, UntilY = 1936, News = true,
+                Trigger = (g, t) => WarNamed(g, "Encirclement Campaigns") != null && g.GetFlag("yanan") == 0 && (Count(g, "CCP") <= 2 || g.Date.Y >= 1935 || g.Nations["CCP"].Stability < 30),
+                Desc = "The fifth encirclement campaign — blockhouses, roads and a German adviser — is strangling the Central Soviet. The Red Army must break out to the west with whatever it can carry.",
+                Options =
+                {
+                    O("Break out", "The Communists abandon Jiangxi and march west to Zunyi", 10, (g, t) =>
+                    {
+                        foreach (var p in g.Provinces.Where(p => p != null && p.Id > 0 && p.Owner == "CCP").ToList()) Diplomacy.TransferProvince(g, p.Id, "KMT");
+                        int z = P(g, "Tsunyi");
+                        Rises(g, "CCP", new[] { z });
+                        Capital(g, "CCP", "Tsunyi");
+                        foreach (var u in g.Units.Values.Where(u => u.Owner == "CCP").ToList()) { u.Prov = z; u.Path.Clear(); u.Order = null; u.Battle = 0; u.Str = Math.Min(u.Str, 60); }
+                        Cache.TouchUnits(g);
+                        Flag(g, "long_march", g.Now);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "zunyi_conference", Title = "The Zunyi Conference", Pic = "politics", Who = new[] { "CCP" }, FromY = 1935, FromM = 1, UntilY = 1936,
+                Trigger = (g, t) => g.GetFlag("long_march") > 0,
+                Desc = "In a landlord's house in Zunyi, the Politburo blames Bo Gu and the Comintern adviser Otto Braun for the loss of the soviet. Mao Zedong enters the leadership.",
+                Options = { O("Mao takes the lead", "+10 stability", 10, (g, t) => { Stability(g, "CCP", 10); Flag(g, "zunyi"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "yanan", Title = "The End of the Long March", Pic = "politics", Who = new[] { "CCP" }, FromY = 1935, FromM = 10, UntilY = 1937, News = true,
+                WhoFn = g => new[] { Exists(g, "CCP") ? "CCP" : "KMT" },
+                Trigger = (g, t) => g.GetFlag("long_march") > 0 && g.Now - g.GetFlag("long_march") >= 10 && !Owns(g, "CCP", "Yenan")
+                    || g.GetFlag("purge") > 0 && !Exists(g, "CCP") && g.Now >= new GameDate(1935, 10).Index,
+                Desc = "Across the Xiang, the Golden Sands, the Luding bridge, the Snowy Mountains and the grasslands: of the eighty-six thousand who left Jiangxi, eight thousand reach the loess hills of northern Shaanxi. There, in caves round Yan'an, they will rebuild.",
+                Options =
+                {
+                    O("Make Yan'an the red capital", "The Communists hold northern Shaanxi", 10, (g, t) =>
+                    {
+                        int z = P(g, "Tsunyi");
+                        if (g.Provinces[z].Owner == "CCP") Diplomacy.TransferProvince(g, z, Exists(g, "KMT") ? "KMT" : "YUN");
+                        var bases = Named(g, "Yenan", "Suiteh", "Yulin");
+                        if (!Exists(g, "CCP"))
+                        {
+                            // Liu Zhidan's soviet in the loess hills of northern Shaanxi carries on the revolution
+                            Rename(g, "CCP", "Chinese Communist Party");
+                            Rises(g, "CCP", bases);
+                            Units(g, "CCP", "Yenan", UnitType.Inf, 2, 70);
+                            CommunistResolve(g);
+                            if (Exists(g, "KMT") && !Q.AtWar(g, "KMT", "CCP")) DeclareWar(g, "KMT", "CCP", new WarOptions { Name = "Encirclement Campaigns", Isolated = true, Total = true });
+                        }
+                        foreach (int id in bases) if (g.Provinces[id].Owner != "CCP") Diplomacy.TransferProvince(g, id, "CCP");
+                        Capital(g, "CCP", "Yenan");
+                        Flag(g, "yanan");
+                        BaseArea(g, "CCP", "Suiteh");
+                        int y = P(g, "Yenan");
+                        foreach (var u in g.Units.Values.Where(u => u.Owner == "CCP").ToList()) { u.Prov = y; u.Path.Clear(); u.Order = null; u.Battle = 0; }
+                        DisbandTo(g, "CCP", 3);
+                        Rename(g, "CCP", "Chinese Communist Party");
+                        Cache.TouchUnits(g);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "fabi", Title = "The Fabi Currency Reform", Pic = "economy", Who = new[] { "KMT" }, FromY = 1935, FromM = 11, UntilY = 1937,
+                Trigger = (g, t) => Exists(g, "KMT"),
+                Desc = "H. H. Kung and T. V. Soong take China off silver: the banknotes of the four government banks become the only legal tender, backed by sterling and dollars.",
+                Options = { O("Nationalise silver", "+3% output and +5% taxes for five years", 10, (g, t) => AddModifier(g, "KMT", "fabi", "The Fabi", 60, new Mods { Gdp = 0.03, Tax = 0.05 })) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "mengjiang", Title = "The Mongol Military Government", Pic = "politics", Who = new[] { "JAP" }, FromY = 1936, FromM = 5, UntilY = 1938, News = true,
+                Trigger = (g, t) => Exists(g, "MAN") && !Exists(g, "MNG"),
+                Desc = "Prince De, Demchugdongrub, wants Mongol autonomy; the Kwantung Army wants a buffer in Inner Mongolia. At Dolonnor they found a Mongol Military Government.",
+                Options = { O("Back Prince De", "A Japanese client state in Chahar", 10, (g, t) => { if (Rises(g, "MNG", Named(g, "Dolonnor", "Hsilinhot", "Pailingmiao"))) { Subject(g, "MNG", "JAP", SubjectKind.Puppet); Units(g, "MNG", "Dolonnor", UnitType.Cav, 2); } }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "suiyuan_campaign", Title = "The Suiyuan Campaign", Pic = "war", Who = new[] { "KMT" }, FromY = 1936, FromM = 11, UntilY = 1937, News = true,
+                Trigger = (g, t) => Exists(g, "MNG") && Owns(g, "MNG", "Pailingmiao"),
+                Desc = "Prince De's Mongol and puppet troops have invaded Suiyuan. General Fu Zuoyi strikes back in a blizzard and takes their base at Bailingmiao.",
+                Options = { O("Take Bailingmiao", "+10 war support", 10, (g, t) => { Transfer(g, new[] { "Pailingmiao" }, Exists(g, "SHX") && g.Nations["SHX"].Overlord == "KMT" ? "SHX" : "KMT"); WarSupport(g, "KMT", 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "xian_incident", Title = "The Xi'an Incident", Pic = "politics", Who = new[] { "KMT" }, FromY = 1936, FromM = 12, UntilY = 1937, News = true,
+                Trigger = (g, t) => Exists(g, "CCP") && g.Nations["CCP"].Overlord == null && !Q.AtWar(g, "KMT", "JAP"),
+                Desc = "Chiang Kai-shek flew to Xi'an to order one last campaign against the Communists. The Young Marshal's troops have arrested him at Huaqing hot springs. Zhou Enlai arrives to negotiate. The price of his release: an end to the civil war and a united front against Japan.",
+                Options =
+                {
+                    O("A united front against Japan", "Peace with the Communists, who accept the National Government's authority", 10, (g, t) =>
+                    {
+                        var w = WarNamed(g, "Encirclement Campaigns");
+                        if (w != null) EndWar(g, w);
+                        foreach (var x in new[] { "KMT", "CCP" }) if (g.Nations[x].Faction != null && g.Factions.Any(f => f.Id == g.Nations[x].Faction && f.Against != null)) Diplomacy.LeaveFaction(g, x);
+                        Subject(g, "CCP", "KMT", SubjectKind.Autonomous);
+                        WarSupport(g, "KMT", 15);
+                        Flag(g, "second_united_front");
+                    }),
+                    O("No deals with bandits", "−20 stability", 1, (g, t) => Stability(g, "KMT", -20)),
+                },
+            });
+
+            // ================================================================ 1937–1945: the War of Resistance
+            L.Add(new EventDef
+            {
+                Id = "marco_polo_bridge", Title = "The Marco Polo Bridge Incident", Pic = "war", Who = new[] { "JAP" }, FromY = 1937, FromM = 7, UntilY = 1941, News = true,
+                Trigger = (g, t) => Exists(g, "KMT") && !Q.AtWar(g, "JAP", "KMT") && (Exists(g, "MAN") || g.Nations["JAP"].Gov == Gov.Fascist),
+                Desc = "A Japanese soldier missing after night manoeuvres near the Lugou bridge; shots in the dark; the Chinese garrison of Wanping refuses a search. Tokyo hesitates. The army does not: three divisions are ordered to North China. This time Chiang Kai-shek will not give way.",
+                Options =
+                {
+                    O("Punish China", "Total war with China", 10, (g, t) =>
+                    {
+                        var war = DeclareWar(g, "JAP", "KMT", new WarOptions { Name = "Second Sino-Japanese War", Total = true });
+                        if (war == null) return;
+                        Flag(g, "sino_japanese_war", war.Id);
+                        foreach (var x in new[] { "MAN", "MNG" }) if (Exists(g, x) && Q.SideOf(war, x) == '\0') Join(g, war, x, 'A');
+                        if (Exists(g, "CCP") && Q.SideOf(war, "CCP") == '\0') Join(g, war, "CCP", 'D');
+                        string staging = Owns(g, "MAN", "Kinchow") || Owns(g, "JAP", "Kinchow") ? "Kinchow" : Owns(g, "JAP", "Port Arthur") ? "Port Arthur" : "Seoul";
+                        Units(g, "JAP", staging, UnitType.Inf, 4);
+                        Units(g, "JAP", staging, UnitType.Art, 1);
+                        if (Owns(g, "JAP", "Port Arthur")) Units(g, "JAP", "Port Arthur", UnitType.Inf, 2);
+                        WarSupport(g, "KMT", 25);
+                        // the War of Resistance: China fights on from the interior however much it loses
+                        var kmt = g.Nations["KMT"];
+                        kmt.Flags["resolve"] = 30;
+                        kmt.WarSupport = Math.Max(kmt.WarSupport, 75);
+                        // Chiang holds the government together for the whole war; the nation rallies behind it
+                        kmt.Flags["revolution_cooldown"] = 120;
+                        AddModifier(g, "KMT", "war_of_resistance", "The War of Resistance", 100, new Mods { WarSupport = 30, Stability = 10 });
+                        // a Japanese division had the firepower, training and air support of three or four Chinese ones
+                        AddModifier(g, "JAP", "imperial_army", "Imperial Japanese Army", 120, new Mods { Atk = 0.35, Def = 0.25, Org = 0.2, AirFtr = 0.2 });
+                        foreach (var x in new[] { "KMT", "SHX", "GXI", "YUN", "SZC", "MAC", "XNJ", "CCP" })
+                            if (Exists(g, x)) AddModifier(g, x, "ill_equipped", "Ill-Equipped Divisions", 120, new Mods { Atk = -0.25, Def = -0.1 });
+                    }),
+                    O("Settle it locally", "−10 stability", 1, (g, t) => Stability(g, "JAP", -10)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "battle_of_shanghai", Title = "The Battle of Shanghai", Pic = "war", Who = new[] { "JAP" }, FromY = 1937, FromM = 8, UntilY = 1938, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Owns(g, "KMT", "Shanghai") && Controls(g, "KMT", "Shanghai"),
+                Desc = "Chiang Kai-shek has thrown his German-trained divisions against the Japanese marines in Shanghai, to fight where the world can watch. Japan lands an army at Wusong.",
+                Options = { O("Land at Wusong", "Japanese divisions land beside Shanghai", 10, (g, t) => { Units(g, "JAP", "Taitsang", UnitType.Inf, 3); Units(g, "JAP", "Taitsang", UnitType.Art, 1); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "sino_soviet_pact", Title = "The Sino-Soviet Non-Aggression Pact", Pic = "diplomacy", Who = new[] { "RUS" }, FromY = 1937, FromM = 8, UntilY = 1939,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && g.Nations["RUS"].Gov == Gov.Communist,
+                Desc = "Stalin would keep Japan busy in China. Credits for aircraft, guns and lorries, and Soviet volunteer pilots, will flow to Chiang Kai-shek through Xinjiang.",
+                Options = { O("Aid China", "Money, arms and volunteer pilots for the Nationalists", 10, (g, t) => { Rel(g, "RUS", "KMT", 30); Money(g, "KMT", 10e6); AddModifier(g, "KMT", "soviet_volunteers", "Soviet Volunteers", 36, new Mods { Atk = 0.03, AirFtr = 0.1 }); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "capital_to_chungking", Title = "The Capital Moves to Chungking", Pic = "war", Who = new[] { "KMT" }, FromY = 1937, FromM = 11, UntilY = 1945,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Owns(g, "KMT", "Chungking") && !Controls(g, "KMT", "Nanking") && g.GetFlag("chungking") == 0,
+                Desc = "Nanking has fallen and the Japanese army has turned the city into a slaughterhouse. The government moves up the Yangtze — to Hankow, and then beyond the Gorges to Chungking. Factories, universities and millions of refugees follow it west.",
+                Options = { O("Trade space for time", "The capital moves to Chungking; +10 war support", 10, (g, t) => { Capital(g, "KMT", "Chungking"); WarSupport(g, "KMT", 10); Stability(g, "KMT", -5); Flag(g, "chungking"); foreach (var x in new[] { "USA", "GBR", "FRA" }) Rel(g, "KMT", x, 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "yellow_river_dikes", Title = "The Yellow River Dikes", Pic = "disaster", Who = new[] { "KMT" }, FromY = 1938, FromM = 5, UntilY = 1939, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && (Controls(g, "JAP", "Hsuchow") || Controls(g, "JAP", "Kaifeng")) && Controls(g, "KMT", "Chengchow"),
+                Desc = "Xuzhou has fallen and Japanese armour drives for Zhengzhou and the Peking–Hankow railway. Breach the dikes at Huayuankou, and the Yellow River will stop them — and drown the farms of three provinces.",
+                Options =
+                {
+                    O("Breach the dikes", "The Japanese advance is drowned; hundreds of thousands die", 10, (g, t) =>
+                    {
+                        var flood = Named(g, "Kaifeng", "Hwaiyang", "Kweiteh", "Yingchow", "Hsuchang", "Junning");
+                        Weaken(g, "JAP", flood, 0.65);
+                        foreach (var nm in new[] { "Kaifeng", "Hwaiyang", "Kweiteh", "Yingchow" }) Devastate(g, nm, 0.15, 100000);
+                        Stability(g, "KMT", -5);
+                    }),
+                    O("Spare the farms", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "nomonhan", Title = "Khalkhin Gol", Pic = "war", Who = new[] { "JAP" }, FromY = 1939, FromM = 5, UntilY = 1940, News = true,
+                Trigger = (g, t) => Exists(g, "MON") && g.Nations["MON"].Overlord == "RUS" && Exists(g, "MAN") && !Q.AtWar(g, "JAP", "RUS"),
+                Desc = "The Kwantung Army has decided where the border between Manchukuo and Mongolia lies — on the Khalkha river — and will teach the Mongols and their Soviet friends a lesson.",
+                Options =
+                {
+                    O("Cross the Khalkha", "A border war with the Soviets", 10, (g, t) =>
+                    {
+                        var war = DeclareWar(g, "JAP", "MON", new WarOptions { Name = "Khalkhin Gol", Isolated = true });
+                        if (war != null) Join(g, war, "RUS", 'D');
+                        Units(g, "RUS", "Kherlen", UnitType.Tank, 2);
+                        Units(g, "RUS", "Kherlen", UnitType.Inf, 2);
+                    }),
+                    O("Keep to the line", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "nomonhan_ceasefire", Title = "Ceasefire at Nomonhan", Pic = "peace", Who = new[] { "RUS" }, FromY = 1939, FromM = 9, UntilY = 1941,
+                Trigger = (g, t) => { var w = WarNamed(g, "Khalkhin Gol"); return w != null && g.Now - w.Started >= 3; },
+                Desc = "Zhukov's tanks have encircled and destroyed the Japanese 23rd Division. In Moscow, Molotov and Ambassador Tōgō agree a ceasefire. Japan's army will look south, not north.",
+                Options = { O("Agree the ceasefire", null, 10, (g, t) => { EndWar(g, WarNamed(g, "Khalkhin Gol")); Stability(g, "JAP", -5); Flag(g, "north_closed"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "reorganized_government", Title = "Wang Jingwei's Government", Pic = "politics", Who = new[] { "JAP" }, FromY = 1940, FromM = 3, UntilY = 1944, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Controls(g, "JAP", "Nanking") && !Exists(g, "RNG"),
+                Desc = "Wang Jingwei, Sun Yat-sen's heir and Chiang's rival, has fled Chungking to make peace with Japan. In Nanking he returns to power as head of a Reorganized National Government — under the Blue Sky, White Sun, with a yellow pennant reading \"Peace, Anti-Communism, National Construction\".",
+                Options =
+                {
+                    O("Recognise Wang Jingwei", "A collaborationist government for occupied central China", 10, (g, t) =>
+                    {
+                        var occupied = In(g, "Jiangsu", "Zhejiang", "Anhui").Where(id => g.Provinces[id].Owner == "KMT" && g.Provinces[id].Controller == "JAP").ToList();
+                        if (!Rises(g, "RNG", occupied)) return;
+                        Subject(g, "RNG", "JAP", SubjectKind.Puppet);
+                        var w = SinoJapaneseWar(g);
+                        if (w != null && Q.SideOf(w, "RNG") == '\0') Join(g, w, "RNG", 'A');
+                        Capital(g, "RNG", "Nanking");
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "hundred_regiments", Title = "The Hundred Regiments Offensive", Pic = "war", Who = new[] { "CCP" }, FromY = 1940, FromM = 8, UntilY = 1941, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && InWar(SinoJapaneseWar(g), "CCP"),
+                Desc = "Peng Dehuai's Eighth Route Army strikes the railways and blockhouses of North China all at once: the Zhengtai line is cut for a month. The Japanese answer will be \"kill all, burn all, loot all\".",
+                Options = { O("Strike the railways", "Japanese troops in Shanxi and Zhili are weakened; +10 war support", 10, (g, t) => { Weaken(g, "JAP", In(g, "Shanxi", "Zhili"), 0.85); WarSupport(g, "CCP", 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "new_fourth_army_incident", Title = "The New Fourth Army Incident", Pic = "war", Who = new[] { "KMT" }, FromY = 1941, FromM = 1, UntilY = 1942, News = true,
+                Trigger = (g, t) => Exists(g, "CCP") && g.Nations["CCP"].Overlord == "KMT",
+                Desc = "Ordered north of the Yangtze, the Communist New Fourth Army has been ambushed by Nationalist troops in southern Anhui; Ye Ting is a prisoner. The United Front survives in name only.",
+                Options = { O("The front cracks", "Relations with the Communists collapse", 10, (g, t) => { Rel(g, "KMT", "CCP", -40); Stability(g, "CCP", -5); WarSupport(g, "CCP", 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "lend_lease", Title = "American Aid", Pic = "economy", Who = new[] { "KMT" }, Scope = EventScope.Repeat, Cooldown = 12, FromY = 1941, FromM = 3, UntilY = 1945, UntilM = 8,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Exists(g, "USA") && Relations.Get(g, "USA", "KMT") > 0,
+                Desc = "Lend-Lease supplies — trucks, guns, aircraft and money — reach Free China over the Burma Road, and when that is cut, over the Hump from India.",
+                Options = { O("Accept American aid", "+$40 million", 10, (g, t) => Money(g, "KMT", 40e6)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "pearl_harbor", Title = "Strike South", Pic = "war", Who = new[] { "JAP" }, FromY = 1941, FromM = 12, UntilY = 1944, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Exists(g, "USA") && !Q.AtWar(g, "JAP", "USA"),
+                Desc = "The American oil embargo leaves the fleet a year of fuel. Admiral Yamamoto's carriers can strike the Pacific Fleet at Pearl Harbor while the army seizes Malaya, Hong Kong, the Philippines and the oil of the Dutch East Indies.",
+                Options =
+                {
+                    O("Climb Mount Niitaka", "War with the United States, Britain and the Netherlands", 10, (g, t) =>
+                    {
+                        var w = SinoJapaneseWar(g);
+                        foreach (var x in new[] { "USA", "GBR", "HOL" }) if (Exists(g, x) && Q.SideOf(w, x) == '\0') Join(g, w, x, 'D');
+                        if (Exists(g, "SIA") && Q.SideOf(w, "SIA") == '\0') Join(g, w, "SIA", 'A');
+                        if (Exists(g, "FRA")) Access(g, "JAP", "FRA");
+                        Naval.RemoveShips(g, "USA", ShipType.BB, 4);
+                        Units(g, "JAP", "Takao", UnitType.Inf, 3);
+                        Units(g, "JAP", Owns(g, "FRA", "Saigon") ? "Saigon" : "Takao", UnitType.Inf, 3);
+                        Units(g, "JAP", "Naha", UnitType.Inf, 1);
+                        WarSupport(g, "USA", 40);
+                        Rel(g, "USA", "KMT", 30);
+                    }),
+                    O("Accept the American terms", "−25 stability; withdraw from China", 1, (g, t) => Stability(g, "JAP", -25)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "extraterritoriality", Title = "The End of Extraterritoriality", Pic = "diplomacy", Who = new[] { "KMT" }, FromY = 1943, FromM = 1, UntilY = 1945,
+                Trigger = (g, t) => Exists(g, "KMT") && Q.AtWar(g, "KMT", "JAP") && Q.AtWar(g, "USA", "JAP"),
+                Desc = "A century after the Treaty of Nanking, the United States and Britain give up their extraterritorial rights and concessions in China. The unequal treaties are over.",
+                Options = { O("A hundred years of humiliation end", "+5 stability; nationalism grows", 10, (g, t) => { Stability(g, "KMT", 5); Pop(g, "KMT", Ideology.Nat, 5); Rel(g, "KMT", "USA", 10); Rel(g, "KMT", "GBR", 10); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "cairo_conference", Title = "The Cairo Conference", Pic = "diplomacy", Who = new[] { "KMT" }, FromY = 1943, FromM = 11, UntilY = 1945, News = true,
+                Trigger = (g, t) => Exists(g, "KMT") && Q.AtWar(g, "KMT", "JAP") && Q.AtWar(g, "USA", "JAP"),
+                Desc = "Chiang Kai-shek sits with Roosevelt and Churchill as one of the Big Four. Their declaration: Manchuria, Formosa and the Pescadores shall be restored to the Republic of China; Korea shall be free.",
+                Options = { O("China among the great powers", "Claims on Taiwan become cores", 10, (g, t) => { AddCores(g, "KMT", new[] { "Taihoku", "Shinchiku", "Taichu", "Tainan", "Takao", "Karenko" }); Stability(g, "KMT", 5); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "china_quagmire", Title = "The China Quagmire", Pic = "war", Who = new[] { "JAP" }, FromY = 1938, FromM = 11, UntilY = 1941, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Exists(g, "KMT"),
+                Desc = "Wuhan and Canton have fallen, but Chiang Kai-shek will not negotiate. A million Japanese soldiers hold the railways and the cities of a country that will not surrender; behind their lines the guerrillas own the countryside. The army asks for more men; the navy looks south.",
+                Options =
+                {
+                    O("Hold what we have", "Japan's armies in China go over to the defensive until 1944; China digs in in the interior", 10, (g, t) =>
+                    {
+                        AddModifier(g, "JAP", "china_quagmire", "The China Quagmire", 64, new Mods { Atk = -0.45, Supply = -0.25 });
+                        if (Exists(g, "KMT")) AddModifier(g, "KMT", "interior", "Defence of the Interior", 64, new Mods { Def = 0.3 });
+                        // no more great offensives into Free China until Ichi-Go (a computer-led Japan; the Pacific is another matter)
+                        g.Nations["JAP"].Flags["hold:KMT"] = g.Now + 64;
+                    }),
+                    O("Drive on to Chungking", "−10 stability; the offensive continues", 1, (g, t) => Stability(g, "JAP", -10)),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "resistance_continues", Title = "The War of Resistance Continues", Pic = "war", Who = new[] { "KMT" }, Scope = EventScope.Repeat, Cooldown = 6,
+                FromY = 1938, FromM = 1, UntilY = 1945, UntilM = 8,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && InWar(SinoJapaneseWar(g), "KMT") && g.Nations["KMT"].WarSupport < 50,
+                Desc = "The bombers come over Chungking every clear night; the refugees keep walking west, carrying the factories and the universities on their backs. \"Trade space for time.\" There will be no surrender.",
+                Options = { O("Fight on", "+20 war support", 10, (g, t) => WarSupport(g, "KMT", 20)), O("Seek terms", "−10 war support", 0, (g, t) => WarSupport(g, "KMT", -10)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "ichigo", Title = "Operation Ichi-Go", Pic = "war", Who = new[] { "JAP" }, FromY = 1944, FromM = 4, UntilY = 1945, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Controls(g, "JAP", "Wuchang"),
+                Desc = "American bombers flying from airfields in south China threaten Japan itself. Half a million men will drive south from Hankow — to Changsha, Hengyang and Guilin — and open a land route to Indochina.",
+                Options = { O("Launch Ichi-Go", "Eight Japanese divisions gather at Wuchang", 10, (g, t) =>
+                {
+                    ModsCalc.RemoveModifier(g, "JAP", "china_quagmire"); g.Nations["JAP"].Flags.Remove("hold:KMT");
+                    // one campaigning season, April to December 1944
+                    g.Flags["ichigo_until"] = g.Now + 7;
+                    Units(g, "JAP", "Wuchang", UnitType.Inf, 6); Units(g, "JAP", "Wuchang", UnitType.Art, 2); Stability(g, "KMT", -8);
+                    // the worst defeats of the war, but Chungking never considers terms: the Americans press Chiang to fight on
+                    if (Exists(g, "KMT")) AddModifier(g, "KMT", "no_surrender", "No Surrender", 18, new Mods { WarSupport = 20 });
+                }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "decisive_battle", Title = "The Decisive Battle", Pic = "war", Who = new[] { "JAP" }, FromY = 1944, FromM = 7, UntilY = 1945, UntilM = 7, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Exists(g, "JAP"),
+                Desc = "Saipan has fallen and Tojo has resigned. The new cabinet promises one decisive battle that will bleed the Americans into a negotiated peace; schoolgirls drill with bamboo spears, and the newspapers speak of a hundred million dying together rather than surrender.",
+                Options = { O("Fight to the last", "+25 war support, +10 stability until the war's end", 10, (g, t) => AddModifier(g, "JAP", "decisive_battle", "The Decisive Battle", 14, new Mods { WarSupport = 25, Stability = 10 })) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "ichigo_spent", Title = "Ichi-Go Runs Out of Strength", Pic = "war", Who = new[] { "JAP" }, FromY = 1944, FromM = 10, UntilY = 1945, UntilM = 9, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && g.GetFlag("ichigo_until") > 0 && g.Now >= g.GetFlag("ichigo_until"),
+                Desc = "Guilin and Liuzhou have fallen and the corridor to Indochina is open, but the divisions that won it are spent. With the Americans in the Philippines and their bombers over the home islands, Imperial General Headquarters calls the armies in China back to the defensive.",
+                Options = { O("Go over to the defensive", "No more offensives into Free China", 10, (g, t) => g.Nations["JAP"].Flags["hold:KMT"] = g.Now + 24) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "ili_rebellion", Title = "The Ili Rebellion", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1944, FromM = 11, UntilY = 1946, News = true,
+                Trigger = (g, t) => !Exists(g, "ETR") && g.Nations["RUS"].Gov == Gov.Communist && (Owns(g, "XNJ", "Kulja") || Owns(g, "KMT", "Kulja")),
+                Desc = "With Soviet arms and officers, Kazakh and Uyghur insurgents have taken Kulja and proclaimed an East Turkestan Republic in the three districts of Ili, Tarbagatai and Altai.",
+                Options = { O("Support the rebels", "A Soviet-backed East Turkestan Republic", 10, (g, t) => { if (Rises(g, "ETR", Named(g, "Kulja", "Chuguchak", "Sharasume"))) { Subject(g, "ETR", "RUS", SubjectKind.Client); Units(g, "ETR", "Kulja", UnitType.Cav, 2); } }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "soviet_invasion_manchuria", Title = "August Storm", Pic = "war", Who = new[] { "RUS" }, FromY = 1945, FromM = 8, UntilY = 1946, News = true,
+                Trigger = (g, t) => SinoJapaneseWar(g) != null && Exists(g, "JAP") && Q.SideOf(SinoJapaneseWar(g), "RUS") == '\0',
+                Desc = "Three months after Germany's surrender, as promised at Yalta, a million and a half Soviet soldiers cross into Manchuria from three sides.",
+                Options =
+                {
+                    O("Attack Manchukuo", "The Soviet Union and Mongolia enter the war against Japan", 10, (g, t) =>
+                    {
+                        var w = SinoJapaneseWar(g);
+                        // the Neutrality Pact and every other tie with Tokyo is torn up
+                        foreach (var x in new[] { "RUS", "MON" }) if (Exists(g, x) && g.Nations[x].Faction != null) Diplomacy.LeaveFaction(g, x);
+                        Join(g, w, "RUS", 'D');
+                        if (Exists(g, "MON") && Q.SideOf(w, "MON") == '\0') Join(g, w, "MON", 'D');
+                        Units(g, "RUS", "Chita", UnitType.Inf, 6); Units(g, "RUS", "Chita", UnitType.Tank, 3);
+                        Units(g, "RUS", "Vladivostok", UnitType.Inf, 4); Units(g, "RUS", "Blagoveshchensk", UnitType.Inf, 2);
+                    }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "japan_surrenders", Title = "The Jewel Voice Broadcast", Pic = "peace", Who = new[] { "JAP" }, FromY = 1945, FromM = 8, UntilY = 1947, News = true,
+                Trigger = (g, t) => { var w = SinoJapaneseWar(g); return w != null && InWar(w, "USA") && (InWar(w, "RUS") || g.Date.Y >= 1946); },
+                Desc = "Two cities destroyed by atomic bombs, the Soviet armies in Manchuria: the Emperor speaks to his people for the first time, \"to endure the unendurable\". In Nanking, General Okamura will surrender a million men to the Republic of China.",
+                Options = { O("Accept the Potsdam Declaration", "Japan surrenders", 10, (g, t) => { var w = SinoJapaneseWar(g); if (w != null) Diplomacy.Capitulate(g, w, "JAP"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "sino_soviet_treaty", Title = "The Sino-Soviet Treaty of Friendship", Pic = "diplomacy", Who = new[] { "KMT" }, FromY = 1945, FromM = 8, UntilY = 1946,
+                Trigger = (g, t) => Exists(g, "KMT") && Exists(g, "MON") && g.Nations["RUS"].Gov == Gov.Communist,
+                Desc = "To buy Stalin's recognition and his withdrawal from Manchuria, T. V. Soong signs away Outer Mongolia — after a plebiscite — and a share in the Manchurian railways and Port Arthur.",
+                Options = { O("Recognise Mongolia's independence", null, 10, (g, t) => { foreach (var p in g.Provinces) if (p != null && p.Cores.Contains("MON")) p.Claims.Remove("KMT"); Rel(g, "KMT", "RUS", 20); }) },
+            });
+
+            // ================================================================ 1945–1950: the civil war and after
+            L.Add(new EventDef
+            {
+                Id = "chinese_civil_war", Title = "The Civil War Resumes", Pic = "war", Who = new[] { "KMT" }, FromY = 1946, FromM = 6, UntilY = 1950, News = true,
+                Trigger = (g, t) => g.GetFlag("japan_surrendered") > 0 && !Q.AtWar(g, "KMT", "CCP") && (!Exists(g, "CCP") || g.Nations["CCP"].Overlord == "KMT") && g.GetFlag("coalition_talks") == 0,
+                Desc = "Marshall's truce has broken down. In Manchuria, Lin Biao's armies have taken the Japanese arsenals the Soviets left behind; the Nationalists hold the cities and the railways. Chiang Kai-shek gives the order to attack the Communist areas.",
+                Options =
+                {
+                    O("Destroy the Communists", "Full civil war", 10, (g, t) => CivilWarBegins(g)),
+                    O("Seek a coalition government", "−10 stability; the Communists will choose their moment", 1, (g, t) => { Stability(g, "KMT", -10); Flag(g, "coalition_talks"); }),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "communists_rise", Title = "The People's Liberation Army Attacks", Pic = "war", Who = new[] { "CCP" }, FromY = 1947, FromM = 1, UntilY = 1950, News = true,
+                Trigger = (g, t) => Exists(g, "KMT") && g.Nations["CCP"].Overlord == "KMT" && g.GetFlag("coalition_talks") > 0 && !Q.AtWar(g, "KMT", "JAP"),
+                Desc = "The coalition talks have failed. Mao Zedong orders the People's Liberation Army over to the offensive.",
+                Options = { O("Liberate China", "Full civil war", 10, (g, t) => CivilWarBegins(g)) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "land_reform_recruits", Title = "Land to the Tiller", Pic = "revolution", Who = new[] { "CCP" }, Scope = EventScope.Repeat, Cooldown = 6,
+                FromY = 1946, FromM = 9, UntilY = 1949, UntilM = 12,
+                Trigger = (g, t) => CivilWar(g) != null && InWar(CivilWar(g), "CCP"),
+                Desc = "Work teams divide the landlords' fields among the poor peasants of the liberated areas. Their sons join the People's Liberation Army to defend the land they have been given.",
+                Options = { O("Expand the army", "Five new divisions", 10, (g, t) => { var n = g.Nations["CCP"]; if (n.Capital > 0) Units(g, "CCP", g.Provinces[n.Capital].Name, UnitType.Inf, 5); Manpower(g, "CCP", 300_000); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "nationalist_defections", Title = "Defections in the Nationalist Ranks", Pic = "war", Who = new[] { "KMT" }, Scope = EventScope.Repeat, Cooldown = 6,
+                FromY = 1948, FromM = 1, UntilY = 1949, UntilM = 12,
+                Trigger = (g, t) => CivilWar(g) != null && InWar(CivilWar(g), "KMT"),
+                Desc = "Whole divisions are going over to the Communists with their American weapons. Generals open negotiations; garrisons surrender without a fight.",
+                Options = { O("Hold the line", "A fifth of the army goes over to the Communists; −5 stability, −10 war support", 10, (g, t) =>
+                {
+                    Stability(g, "KMT", -5); WarSupport(g, "KMT", -10);
+                    var ccp = N(g, "CCP");
+                    if (ccp == null || !ccp.Alive || ccp.Capital <= 0) return;
+                    var kmtUnits = g.Units.Values.Where(u => u.Owner == "KMT" && u.Battle == 0 && u.Transit == null).OrderBy(u => u.Id % 7).ToList();
+                    int n = kmtUnits.Count / 5;
+                    foreach (var u in kmtUnits.Take(n))
+                    {
+                        u.Owner = "CCP"; u.Formation = 0; u.General = null; u.Order = null; u.Path.Clear(); u.EdgeKm = 0; u.InCity = false; u.Join = 0; u.After = null;
+                        u.Prov = ccp.Capital;
+                        Formations.AssignNew(g, u);
+                    }
+                    Cache.TouchUnits(g);
+                }) },
+            });
+            // the three great campaigns of 1948–49 and the crossing of the Yangtze: whole armies surrender or go over with
+            // their provinces (a Nationalist player may refuse and fight on, at a price)
+            foreach (var (id, title, y, m, desc, regions, lat) in new (string, string, int, int, string, string[], double)[]
+            {
+                ("liaoshen", "The Liaoshen Campaign", 1948, 9,
+                    "Lin Biao's Northeast Field Army has cut the corridor at Jinzhou. Wei Lihuang's armies in Changchun and Mukden, the best-equipped the Nationalists have, are trapped; Changchun's garrison, starved for five months, goes over.",
+                    new[] { "Fengtian", "Jilin", "Heilongjiang" }, -90),
+                ("huaihai", "The Huaihai Campaign", 1948, 11,
+                    "Half a million men are encircled on the plains round Xuzhou. The peasants of the liberated areas push the PLA's supplies forward in wheelbarrows; Du Yuming's armies run out of food and ammunition in the snow.",
+                    new[] { "Shandong", "Henan", "Jiangsu", "Anhui" }, 32.4),
+                ("pingjin", "The Pingjin Campaign", 1949, 1,
+                    "Tientsin has been stormed. Fu Zuoyi, surrounded in Peking with two hundred thousand men, negotiates the city's peaceful surrender rather than see it destroyed.",
+                    new[] { "Zhili", "Shanxi", "Inner Mongolia" }, -90),
+                ("yangtze_crossing", "The Crossing of the Yangtze", 1949, 4,
+                    "A million men cross the river on a front of five hundred kilometres in a single night. Nanking falls without a fight; Shanghai, Hangchow, Wuhan and Xi'an follow.",
+                    new[] { "Jiangsu", "Anhui", "Zhejiang", "Jiangxi", "Hubei", "Shaanxi", "Henan", "Shandong" }, -90),
+                ("southwest_campaign", "The Last Campaigns", 1949, 10,
+                    "Canton has fallen; the governors of Hunan, Yunnan and Xinjiang declare for the People's Republic; Chongqing and Chengdu fall in December. What is left of the Nationalist armies retreats to Hainan and Taiwan.",
+                    new[] { "Hunan", "Fujian", "Guangdong", "Guangxi", "Guizhou", "Yunnan", "Sichuan", "Gansu", "Qinghai", "Xinjiang", "Zhili", "Shanxi", "Inner Mongolia", "Fengtian", "Jilin", "Heilongjiang" }, -90),
+            })
+            {
+                var regs = regions;
+                double minLat = lat;
+                // the Nationalists' own provinces and those of the generals who answer to Nanking (Yan Xishan, the Ma, Lu Han)
+                List<int> Falls(GameState g) => In(g, regs).Where(p =>
+                {
+                    string o = g.Provinces[p].Owner;
+                    return (o == "KMT" || Exists(g, o) && g.Nations[o].Overlord == "KMT") && g.Provinces[p].Lat > minLat;
+                }).ToList();
+                bool last = id == "southwest_campaign";
+                L.Add(new EventDef
+                {
+                    Id = id, Title = title, Pic = "war", Who = new[] { "KMT" }, FromY = y, FromM = m, UntilY = 1951, News = true,
+                    Trigger = (g, t) => CivilWar(g) != null && InWar(CivilWar(g), "KMT") && InWar(CivilWar(g), "CCP") && Falls(g).Count > 0,
+                    Desc = desc,
+                    Options =
+                    {
+                        O("The armies there surrender", "The provinces and the divisions in them go over to the Communists; −10 war support", 10, (g, t) =>
+                        {
+                            foreach (var grp in Falls(g).GroupBy(p => g.Provinces[p].Owner).ToList())
+                            {
+                                foreach (int p in grp) Diplomacy.TransferProvince(g, p, "CCP");
+                                Defect(g, grp, grp.Key, "CCP");
+                            }
+                            WarSupport(g, "KMT", -10);
+                            Stability(g, "KMT", -5);
+                            // the Nationalist armies that are left no longer attack: they hold what they can, and fall back
+                            // (a computer-led Nanking only)
+                            g.Nations["KMT"].Flags["sitzkrieg"] = Math.Max(g.Nations["KMT"].GetFlag("sitzkrieg"), g.Now + 30);
+                            Cache.TouchDiplo(g);
+                            if (last) StraitStandoff(g);
+                        }),
+                        O("Fight to the last", "The provinces are held for now; −15 stability, the army exhausted", 1, (g, t) =>
+                        {
+                            Stability(g, "KMT", -15);
+                            AddModifier(g, "KMT", "last_stand_" + id, "Fighting to the Last", 12, new Mods { Org = -0.2 });
+                        }),
+                    },
+                });
+            }
+            L.Add(new EventDef
+            {
+                Id = "gold_yuan", Title = "The Gold Yuan", Pic = "economy", Who = new[] { "KMT" }, FromY = 1948, FromM = 8, UntilY = 1949, News = true,
+                Trigger = (g, t) => CivilWar(g) != null && InWar(CivilWar(g), "KMT"),
+                Desc = "To stop the inflation, a new currency: the gold yuan, three million old fabi each, with private gold and silver called in. Within weeks the presses are running again; by spring a sack of notes buys a bag of rice.",
+                Options = { O("Issue the gold yuan", "Prices multiply; −15 stability", 10, (g, t) => { Inflation(g, "KMT", 4.0); Stability(g, "KMT", -15); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "peoples_republic", Title = "The People's Republic of China", Pic = "politics", Who = new[] { "CCP" }, FromY = 1949, FromM = 10, UntilY = 1955, News = true,
+                Trigger = (g, t) => Owns(g, "CCP", "Peking") && g.GetFlag("prc") == 0,
+                Desc = "From the Gate of Heavenly Peace, Mao Zedong proclaims the People's Republic. \"The Chinese people have stood up.\"",
+                Options = { O("“The Chinese people have stood up”", "The Communists rule from Peking", 10, (g, t) => { Flag(g, "prc"); Rename(g, "CCP", "People's Republic of China"); Capital(g, "CCP", "Peking"); Stability(g, "CCP", 15); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "retreat_to_taiwan", Title = "The Retreat to Taiwan", Pic = "war", Who = new[] { "KMT" }, FromY = 1949, FromM = 6, UntilY = 1955, News = true,
+                Trigger = (g, t) => Exists(g, "KMT") && Owns(g, "KMT", "Taihoku") && Exists(g, "CCP") && Owns(g, "CCP", "Nanking") && g.GetFlag("taipei") == 0,
+                Desc = "Nanking, Shanghai, Canton and Chungking have fallen. The government, the gold reserves, the palace treasures and two million soldiers and refugees cross the strait to Taiwan.",
+                Options = { O("Make Taipei the capital", null, 10, (g, t) => { Capital(g, "KMT", "Taihoku"); Flag(g, "taipei"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "korean_war", Title = "The Korean War", Pic = "war", Who = new[] { "NKO" }, FromY = 1950, FromM = 6, UntilY = 1953, News = true,
+                Trigger = (g, t) => Exists(g, "NKO") && Exists(g, "SKO") && !Q.AtWar(g, "NKO", "SKO"),
+                Desc = "With Stalin's consent and Soviet tanks, Kim Il-sung's army crosses the 38th parallel at dawn.",
+                Options =
+                {
+                    O("Unify Korea", "War with South Korea and the United States", 10, (g, t) =>
+                    {
+                        Free(g, "NKO"); Free(g, "SKO");
+                        var war = DeclareWar(g, "NKO", "SKO", new WarOptions { Name = "Korean War", Isolated = true });
+                        if (war != null && Exists(g, "USA")) { Join(g, war, "USA", 'D'); Units(g, "USA", "Fusan", UnitType.Inf, 3); Units(g, "USA", "Fusan", UnitType.Tank, 1); }
+                        Units(g, "NKO", "Pyongyang", UnitType.Inf, 4); Units(g, "NKO", "Pyongyang", UnitType.Tank, 1);
+                    }),
+                    O("Wait", null, 1, null),
+                },
+            });
+            L.Add(new EventDef
+            {
+                Id = "peoples_volunteers", Title = "The Chinese People's Volunteers", Pic = "war", Who = new[] { "CCP" }, FromY = 1950, FromM = 10, UntilY = 1953, News = true,
+                Trigger = (g, t) => { var w = WarNamed(g, "Korean War"); return w != null && Exists(g, "NKO") && Count(g, "NKO") <= 4 && Q.SideOf(w, "CCP") == '\0'; },
+                Desc = "American troops are driving for the Yalu. Peng Dehuai will lead a quarter of a million \"volunteers\" across the river by night.",
+                Options = { O("Resist America, aid Korea", "China enters the Korean War", 10, (g, t) => { var w = WarNamed(g, "Korean War"); Join(g, w, "CCP", 'A'); Units(g, "CCP", "Antung", UnitType.Inf, 8); }) },
+            });
+
+            // ================================================================ the rest of Asia
+            L.Add(new EventDef
+            {
+                Id = "aguinaldo_captured", Title = "Aguinaldo Captured", Pic = "war", Who = new[] { "USA" }, FromY = 1901, FromM = 3, UntilY = 1902, News = true,
+                Trigger = (g, t) => WarNamed(g, "Philippine–American War") != null,
+                Desc = "Colonel Funston's Macabebe scouts, posing as prisoners, have taken Emilio Aguinaldo in his hideout at Palanan. He swears allegiance to the United States.",
+                Options = { O("Announce the capture", "Philippine war support falls", 10, (g, t) => { WarSupport(g, "PHI", -25); Stability(g, "PHI", -10); }) },
             });
             L.Add(new EventDef
             {
                 Id = "korea_annexed", Title = "Annexation of Korea", Pic = "crown", Who = new[] { "JAP" }, FromY = 1910, FromM = 8, News = true,
                 Trigger = (g, t) => g.GetFlag("korea_protectorate") > 0 && Exists(g, "KOR"),
-                Desc = "Korea has been a Japanese protectorate since 1905. The Resident-General proposes to end the pretence and annex the peninsula outright.",
+                Desc = "Korea has been a Japanese protectorate since 1905; the Emperor Gojong was deposed in 1907 and the army disbanded. The Resident-General proposes to end the pretence and annex the peninsula outright.",
                 Options =
                 {
                     O("Annex Korea", null, 10, (g, t) => { Annex(g, "KOR", "JAP"); foreach (var p in g.Provinces) if (p != null && p.Owner == "JAP" && p.Cores.Contains("KOR")) p.Colony = true; }),
@@ -288,794 +1940,371 @@ namespace IronFront.Core.Data
             });
             L.Add(new EventDef
             {
-                Id = "mexican_revolution", Title = "The Mexican Revolution", Pic = "revolution", Who = new[] { "MEX" }, FromY = 1910, FromM = 11,
-                Desc = "After thirty years of Porfirio Díaz, Francisco Madero calls for revolution. Villa rides in the north and Zapata in the south.",
-                Options = { O("¡Viva la revolución!", "−25 stability, socialists and liberals grow", 10, (g, t) => { Stability(g, "MEX", -25); Pop(g, "MEX", Ideology.Soc, 12); Pop(g, "MEX", Ideology.Lib, 8); }) },
+                Id = "siam_cessions", Title = "The Franco-Siamese and Anglo-Siamese Treaties", Pic = "diplomacy", Who = new[] { "SIA" }, FromY = 1907, FromM = 3, UntilY = 1910,
+                Trigger = (g, t) => Owns(g, "SIA", "Battambang"),
+                Desc = "To end the extraterritorial rights of French and British subjects, King Chulalongkorn cedes Battambang and Siem Reap to French Cambodia, and Kedah, Kelantan and Terengganu to British Malaya.",
+                Options = { O("Cede the provinces", "Siam keeps its independence and its law courts", 10, (g, t) => { CedeIfOwned(g, new[] { "Battambang" }, "SIA", "FRA"); CedeIfOwned(g, new[] { "Alor Setar", "Kota Bharu", "Kuala Terengganu" }, "SIA", "GBR"); Rel(g, "SIA", "FRA", 20); Rel(g, "SIA", "GBR", 20); }) },
             });
             L.Add(new EventDef
             {
-                Id = "xinhai_revolution", Title = "The Xinhai Revolution", Pic = "revolution", Who = new[] { "CHI" }, FromY = 1911, FromM = 10, News = true,
-                Trigger = (g, t) => g.Nations["CHI"].Gov == Gov.AbsoluteMonarchy && (g.Nations["CHI"].Stability < 50 || g.Nations["CHI"].WarExhaustion > 20 || g.Nations["CHI"].Pop[(int)Ideology.Nat] >= 20),
-                Desc = "An accidental bomb blast in Wuchang sparks a mutiny, and province after province declares for the revolutionaries. Sun Yat-sen returns from exile. The child emperor's regents weigh abdication.",
-                Options =
-                {
-                    O("The Qing abdicate — a Republic is born", "China becomes a republic; Mongolia breaks away", 10, (g, t) => { SetGov(g, "CHI", Gov.Republic); Stability(g, "CHI", -15); Release(g, "MON", "CHI"); Rel(g, "MON", "RUS", 40); }),
-                    O("Fight for the Dragon Throne", "−25 stability", 1, (g, t) => { Stability(g, "CHI", -25); Pop(g, "CHI", Ideology.Lib, 15); }),
-                },
+                Id = "philippine_independence", Title = "Philippine Independence", Pic = "politics", Who = new[] { "USA" }, FromY = 1946, FromM = 7, UntilY = 1950, News = true,
+                Trigger = (g, t) => !Exists(g, "PHI") && Owns(g, "USA", "Manila") && !Q.IsAtWar(g, "USA"),
+                Desc = "As promised by the Tydings–McDuffie Act, the Commonwealth of the Philippines becomes an independent republic on the Fourth of July.",
+                Options = { O("Grant independence", "The Philippines become independent; the army comes home", 10, (g, t) => { Release(g, "PHI", "USA"); Rel(g, "PHI", "USA", 60); GoHome(g, "USA"); }) },
             });
             L.Add(new EventDef
             {
-                Id = "treaty_of_fez", Title = "The Treaty of Fez", Pic = "crown", Who = new[] { "FRA" }, FromY = 1912, FromM = 3, News = true,
-                Trigger = (g, t) => Exists(g, "MOR") && !Q.IsAtWar(g, "MOR") && Relations.Get(g, "FRA", "GER") < 30,
-                Desc = "After the Agadir Crisis, Germany accepts French predominance in Morocco in return for part of the Congo. The Sultan is left no choice but to accept a French protectorate.",
+                Id = "indian_independence", Title = "Indian Independence", Pic = "politics", Who = new[] { "GBR" }, FromY = 1947, FromM = 8, UntilY = 1950, News = true,
+                Trigger = (g, t) => Owns(g, "GBR", "Delhi") && !Exists(g, "IND"),
+                Desc = "At the stroke of the midnight hour, India awakes to freedom — and partition.",
+                Options = { O("Transfer power", "India becomes independent", 10, (g, t) => { var india = In(g, "India").Where(id => g.Provinces[id].Owner == "GBR" && !new[] { "Colombo", "Trincomalee" }.Contains(g.Provinces[id].Name)).ToList(); Release(g, "IND", "GBR", india); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "burmese_independence", Title = "Burmese Independence", Pic = "politics", Who = new[] { "GBR" }, FromY = 1948, FromM = 1, UntilY = 1950, News = true,
+                Trigger = (g, t) => Owns(g, "GBR", "Rangoon") && !Exists(g, "BRM"),
+                Desc = "Aung San's party has won the elections; Aung San himself has been assassinated. Burma leaves the Empire and the Commonwealth.",
+                Options = { O("Transfer power", null, 10, (g, t) => Release(g, "BRM", "GBR", In(g, "Burma").Where(id => g.Provinces[id].Owner == "GBR").ToList())) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "indonesian_revolution", Title = "Merdeka!", Pic = "revolution", Who = new[] { "HOL" }, FromY = 1945, FromM = 9, UntilY = 1948, News = true,
+                Trigger = (g, t) => !Exists(g, "INS") && Owns(g, "HOL", "Batavia") && (g.GetFlag("japan_surrendered") > 0 || g.Date.Y >= 1946),
+                Desc = "Sukarno and Hatta have proclaimed the independence of Indonesia. The Dutch return with British help to reclaim their colony.",
                 Options =
                 {
-                    O("Establish the protectorate", "France annexes Morocco (Spain takes Tangier)", 10, (g, t) =>
+                    O("Restore Dutch rule", "War with the Republic of Indonesia", 10, (g, t) =>
                     {
-                        Transfer(g, new[] { "Tangier" }, "SPA", o => o == "MOR");
-                        Annex(g, "MOR", "FRA");
-                        foreach (var p in g.Provinces) if (p != null && p.Owner == "FRA" && p.Cores.Contains("MOR")) p.Colony = true;
-                        Rel(g, "FRA", "GER", -10);
+                        if (!Rises(g, "INS", In(g, "East Indies").Where(id => g.Provinces[id].Owner == "HOL" && new[] { "Jogjakarta", "Madiun", "Kediri", "Malang", "Semarang" }.Contains(g.Provinces[id].Name)))) return;
+                        Units(g, "INS", "Jogjakarta", UnitType.Inf, 3);
+                        Capital(g, "INS", "Jogjakarta");
+                        DeclareWar(g, "HOL", "INS", new WarOptions { Name = "Indonesian National Revolution", Isolated = true });
                     }),
-                    O("Leave the Sultan his throne", null, 1, (g, t) => Rel(g, "FRA", "MOR", 20)),
+                    O("Negotiate", null, 1, (g, t) => Release(g, "INS", "HOL", In(g, "East Indies", "Borneo").Where(id => g.Provinces[id].Owner == "HOL").ToList())),
                 },
             });
             L.Add(new EventDef
             {
-                Id = "italo_turkish_war", Title = "The Italo-Turkish War", Pic = "war", Who = new[] { "ITA" }, FromY = 1911, FromM = 9, UntilY = 1913, News = true,
-                Trigger = (g, t) => Owns(g, "OTT", "Tripoli") && !Q.IsAtWar(g, "ITA"),
-                Desc = "Rome has long considered Tripolitania its natural share of the Mediterranean. The Ottoman garrison is weak and the fleet is ready. An ultimatum could be delivered within days.",
+                Id = "round_table_conference", Title = "The Round Table Conference", Pic = "peace", Who = new[] { "HOL" }, FromY = 1949, FromM = 12, UntilY = 1952, News = true,
+                Trigger = (g, t) => WarNamed(g, "Indonesian National Revolution") != null,
+                Desc = "Under American pressure, the Netherlands transfers sovereignty over the East Indies — all but West New Guinea — to the United States of Indonesia.",
+                Options = { O("Transfer sovereignty", null, 10, (g, t) => { EndWar(g, WarNamed(g, "Indonesian National Revolution")); foreach (int id in In(g, "East Indies", "Borneo").Where(id => g.Provinces[id].Owner == "HOL")) Diplomacy.TransferProvince(g, id, "INS"); }) },
+            });
+            L.Add(new EventDef
+            {
+                Id = "august_revolution", Title = "The August Revolution", Pic = "revolution", Who = new[] { "FRA" }, FromY = 1945, FromM = 9, UntilY = 1947, News = true,
+                Trigger = (g, t) => !Exists(g, "VNM") && Owns(g, "FRA", "Hanoi") && (g.GetFlag("japan_surrendered") > 0 || g.Date.Y >= 1946),
+                Desc = "In Ba Dinh square, Ho Chi Minh reads a declaration of independence that begins with the words of Thomas Jefferson. The French intend to return.",
                 Options =
                 {
-                    O("Seize Libya", "War with the Ottoman Empire; Italian troops land at Tripoli", 10, (g, t) =>
+                    O("Reconquer Indochina", "War with the Viet Minh", 10, (g, t) =>
                     {
-                        var war = DeclareWar(g, "ITA", "OTT", new WarOptions { Name = "Italo-Turkish War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Tripoli"), P(g, "Benghazi") }, EventOnWin = "treaty_of_ouchy", EventTag = "OTT" } });
-                        if (war == null) return;
-                        int trip = P(g, "Tripoli");
-                        foreach (var u in g.Units.Values.Where(u => u.Owner == "OTT" && u.Prov == trip).ToList()) { u.Str = 40; u.Prov = P(g, "Fezzan"); }
-                        Cache.TouchUnits(g);
-                        Control(g, "Tripoli", "ITA");
-                        Units(g, "ITA", "Tripoli", UnitType.Inf, 4);
-                        Units(g, "ITA", "Tripoli", UnitType.Art, 1);
+                        if (!Rises(g, "VNM", Named(g, "Hanoi", "Thanh Hoa", "Vinh", "Cao Bang", "Lang Son", "Dien Bien Phu", "Lao Cai").Where(id => g.Provinces[id].Owner == "FRA"))) return;
+                        Units(g, "VNM", "Cao Bang", UnitType.Inf, 3);
+                        DeclareWar(g, "FRA", "VNM", new WarOptions { Name = "First Indochina War", Isolated = true });
                     }),
-                    O("Leave Libya to the Turks", null, 1, (g, t) => Stability(g, "ITA", -5)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "treaty_of_ouchy", Manual = true, Title = "Treaty of Ouchy", Pic = "peace", Who = new[] { "OTT" },
-                Desc = "With Tripoli and Benghazi in Italian hands and the Balkan states mobilising, the Porte must make peace quickly.",
-                Options =
-                {
-                    O("Cede Libya to Italy", null, 10, (g, t) =>
-                    {
-                        EndWar(g, WarNamed(g, "Italo-Turkish War"));
-                        var libya = new[] { "Tripoli", "Benghazi", "Fezzan", "Kufra", "Sirte" };
-                        Transfer(g, libya, "ITA", o => o == "OTT");
-                        foreach (var nm in libya) g.Provinces[P(g, nm)].Colony = true;
-                    }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "balkan_league", Title = "The Balkan League", Pic = "diplomacy", Who = new[] { "SER" }, FromY = 1912, FromM = 3, News = true,
-                Trigger = (g, t) => new[] { "BUL", "GRE", "MNT" }.All(x => Exists(g, x)) && Owns(g, "OTT", "Salonika"),
-                Desc = "Encouraged by Russia and the Ottoman defeat in Libya, Serbia, Bulgaria, Greece and Montenegro sign secret treaties. Their target: the last Ottoman lands in Europe.",
-                Options =
-                {
-                    O("Form the Balkan League", null, 10, (g, t) => { foreach (var x in new[] { "BUL", "GRE", "MNT" }) Rel(g, "SER", x, 50); Rel(g, "BUL", "GRE", 40); Flag(g, "balkan_league"); }),
-                    O("Go it alone", null, 1, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "first_balkan_war", Title = "The First Balkan War", Pic = "war", Who = new[] { "SER" }, FromY = 1912, FromM = 10, UntilY = 1914, UntilM = 6, News = true,
-                Trigger = (g, t) => g.GetFlag("balkan_league") > 0 && Owns(g, "OTT", "Salonika") && !Q.IsAtWar(g, "OTT") && !Q.IsAtWar(g, "SER"),
-                Desc = "Montenegro fires the first shot. Serbia, Bulgaria and Greece follow within days. Four armies converge on Macedonia and Thrace.",
-                Options =
-                {
-                    O("Liberate Macedonia!", null, 10, (g, t) =>
-                    {
-                        var goals = new[] { "Üsküp", "Monastir", "Salonika", "Priština", "Janina", "Scutari", "Berat", "Kavala", "Adrianople" }.Select(n => P(g, n)).ToList();
-                        var war = DeclareWar(g, "SER", "OTT", new WarOptions { Name = "First Balkan War", Isolated = true, Goal = new WarGoal { Provinces = goals, Threshold = 0.6, EventOnWin = "treaty_of_london", EventTag = "OTT", MediateAfter = 7 } });
-                        foreach (var x in new[] { "BUL", "GRE", "MNT" }) Join(g, war, x, 'A');
-                        foreach (var x in new[] { "SER", "BUL", "GRE" }) WarSupport(g, x, 20);
-                        // the League mobilises some 700,000 men against 335,000 Ottoman troops scattered across Europe
-                        if (Exists(g, "SER")) { Units(g, "SER", "Niš", UnitType.Inf, 4); Units(g, "SER", "Niš", UnitType.Art, 1); Units(g, "SER", "Belgrade", UnitType.Inf, 2); }
-                        if (Exists(g, "BUL")) { Units(g, "BUL", "Plovdiv", UnitType.Inf, 5); Units(g, "BUL", "Plovdiv", UnitType.Art, 1); Units(g, "BUL", "Sofia", UnitType.Inf, 2); }
-                        if (Exists(g, "GRE")) { Units(g, "GRE", "Larissa", UnitType.Inf, 3); Units(g, "GRE", "Athens", UnitType.Inf, 1); }
-                        if (Exists(g, "MNT")) Units(g, "MNT", "Cetinje", UnitType.Inf, 1);
-                    }),
-                    O("Wait for a better moment", null, 1, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "treaty_of_london", Manual = true, Title = "Treaty of London", Pic = "peace", Who = new[] { "OTT" },
-                Desc = "The Ottoman armies in Europe have been routed. The great powers impose a settlement: everything west of the Enos–Midia line is lost, and a new state of Albania is to be created.",
-                Options = { O("Sign the treaty", null, 10, (g, t) => LondonTreaty(g)) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "second_balkan_war", Title = "The Second Balkan War", Pic = "war", Who = new[] { "BUL" }, FromY = 1913, FromM = 6, UntilY = 1913, News = true,
-                Trigger = (g, t) => g.GetFlag("london_treaty") > 0 && !Q.IsAtWar(g, "BUL") && (Owns(g, "SER", "Üsküp") || Owns(g, "GRE", "Salonika")),
-                Desc = "Bulgaria bore the brunt of the fighting, yet Serbia and Greece have divided Macedonia between them. Tsar Ferdinand's generals propose a surprise attack on our former allies.",
-                Options =
-                {
-                    O("Attack Serbia and Greece", null, 6, (g, t) =>
-                    {
-                        var war = DeclareWar(g, "BUL", "SER", new WarOptions { Name = "Second Balkan War", Isolated = true });
-                        Join(g, war, "GRE", 'D'); Join(g, war, "ROM", 'D'); Join(g, war, "MNT", 'D');
-                        if (Exists(g, "OTT") && Owns(g, "BUL", "Adrianople")) Join(g, war, "OTT", 'D');
-                    }),
-                    O("Accept the partition", "−10 stability, nationalists grow", 4, (g, t) => { Stability(g, "BUL", -10); Pop(g, "BUL", Ideology.Nat, 10); }),
+                    O("Recognise Vietnam within the French Union", null, 1, (g, t) => Release(g, "VNM", "FRA", Named(g, "Hanoi", "Haiphong", "Thanh Hoa", "Vinh", "Hue", "Cao Bang", "Lang Son", "Lao Cai", "Dien Bien Phu").Where(id => g.Provinces[id].Owner == "FRA").ToList())),
                 },
             });
 
-            L.Add(new EventDef
-            {
-                Id = "treaty_of_bucharest", Title = "Treaty of Bucharest", Pic = "peace", Who = new[] { "BUL" }, FromY = 1913, FromM = 7, UntilY = 1916,
-                Trigger = (g, t) =>
-                {
-                    var w = WarNamed(g, "Second Balkan War");
-                    if (w == null || !w.Attackers.Contains("BUL")) return false;
-                    int months = g.Now - w.Started;
-                    // attacked on every side, Bulgaria sues for peace within weeks
-                    return months >= 4 || (months >= 1 && (Diplomacy.WarScore(g, w) <= -10 || Negotiation.OccupiedShare(g, "BUL") >= 0.2));
-                },
-                Desc = "Romanian cavalry is within a day's ride of Sofia, the Ottomans have retaken Adrianople and the Serbian and Greek armies hold Macedonia. Tsar Ferdinand asks for terms.",
-                Options = { O("Sign the treaty", "Bulgaria gives up what its enemies hold of its conquests", 10, (g, t) => BucharestTreaty(g)) },
-            });
-
-            AddGreatWar(L);
-            AddInterwar(L);
-            AddSecondWorldWar(L);
+            _list = L;
             return L;
         }
 
-        // ---------------------------------------------------------------- The Great War
-        static void AddGreatWar(List<EventDef> L)
-        {
-            L.Add(new EventDef
-            {
-                Id = "sarajevo", Title = "Assassination in Sarajevo", Pic = "war", Who = new[] { "AUH" }, FromY = 1914, FromM = 6, UntilY = 1916, News = true,
-                Trigger = (g, t) => Owns(g, "AUH", "Sarajevo") && Exists(g, "SER") && !Q.AtWar(g, "AUH", "SER") && g.GetFlag("great_war") == 0,
-                Desc = "Archduke Franz Ferdinand and his wife Sophie have been shot dead in Sarajevo by a young Bosnian Serb. The trail leads to Belgrade. Berlin promises its full support — whatever we decide.",
-                Options =
-                {
-                    O("Deliver an ultimatum Serbia cannot accept", "War with Serbia. Russia, Germany, France and Britain must choose sides.", 10, (g, t) =>
-                    {
-                        var war = DeclareWar(g, "AUH", "SER", new WarOptions { Name = "The Great War", Isolated = true, Total = true });
-                        if (war == null) return;
-                        g.Flags["great_war"] = war.Id;
-                        g.Flags["world_war"] = 1;
-                        Join(g, war, "MNT", 'D');
-                        WarSupport(g, "AUH", 20);
-                        WarSupport(g, "SER", 30);
-                    }),
-                    O("Accept Serbia's concessions", "−15 stability; war is avoided — for now", 1, (g, t) => { Stability(g, "AUH", -15); Flag(g, "july_crisis_averted"); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "russia_mobilizes", Title = "General Mobilisation", Pic = "war", Who = new[] { "RUS" }, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "SER") && InWar(w, "AUH") && !InWar(w, "RUS"); },
-                Desc = "Austria-Hungary has declared war on Serbia. Pan-Slav opinion demands that Russia protect her little Slav brother. The generals warn that mobilisation, once begun, cannot be stopped.",
-                Options =
-                {
-                    O("Mobilise in defence of Serbia", "Join the Great War against Austria-Hungary", 10, (g, t) => { Join(g, GreatWar(g), "RUS", 'D'); WarSupport(g, "RUS", 25); }),
-                    O("Abandon Serbia", "−15 stability", 1, (g, t) => { Stability(g, "RUS", -15); Rel(g, "RUS", "SER", -40); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "blank_cheque", Title = "The Schlieffen Plan", Pic = "war", Who = new[] { "GER" }, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "RUS") && InWar(w, "AUH") && !InWar(w, "GER"); },
-                Desc = "Russia is mobilising against our Austrian ally. The General Staff's plan is clear: knock out France in six weeks by marching through Belgium, then turn east against Russia.",
-                Options =
-                {
-                    O("Execute the Schlieffen Plan", "War with Russia, France and Belgium", 10, (g, t) => { var w = GreatWar(g); Join(g, w, "GER", 'A'); Join(g, w, "FRA", 'D'); Join(g, w, "BEL", 'D'); WarSupport(g, "GER", 25); WarSupport(g, "FRA", 30); }),
-                    O("Stand by Austria — but only in the East", "War with Russia and France; Belgium stays neutral", 2, (g, t) => { var w = GreatWar(g); Join(g, w, "GER", 'A'); Join(g, w, "FRA", 'D'); }),
-                    O("Leave Austria to her fate", "Stay out of the war", 0, (g, t) => { Rel(g, "GER", "AUH", -50); Stability(g, "GER", -10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "britain_enters", Title = "A Scrap of Paper", Pic = "war", Who = new[] { "GBR" }, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "GER") && (InWar(w, "BEL") || InWar(w, "FRA")) && !InWar(w, "GBR"); },
-                DescFn = (g, t) => InWar(GreatWar(g), "BEL")
-                    ? "German armies have crossed into Belgium, whose neutrality Britain guaranteed in 1839. Berlin asks whether we really mean to go to war over \"a scrap of paper\"."
-                    : "Germany is at war with France. Belgium is untouched, and many in the Cabinet argue Britain has no obligation to fight.",
-                Options =
-                {
-                    O("Declare war on Germany", null, 10, (g, t) => { Join(g, GreatWar(g), "GBR", 'D'); WarSupport(g, "GBR", 30); }),
-                    O("Stay out of the Continental war", null, 1, (g, t) => Rel(g, "GBR", "FRA", -40)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "japan_enters", Title = "Japan and the Great War", Pic = "war", Who = new[] { "JAP" }, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "GBR") && InWar(w, "GER") && !InWar(w, "JAP") && !Q.AtWar(g, "JAP", "GBR"); },
-                Desc = "Britain invokes the alliance. With Germany's armies in Europe, Tsingtao and Germany's Pacific islands are there for the taking.",
-                Options = { O("Declare war on Germany", null, 10, (g, t) => Join(g, GreatWar(g), "JAP", 'D')), O("Stay neutral", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "ottoman_enters", Title = "The Goeben and the Breslau", Pic = "war", Who = new[] { "OTT" }, FromY = 1914, FromM = 10, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "GER") && !InWar(w, "OTT") && !Q.AtWar(g, "OTT", "GER"); },
-                Desc = "Two German warships have fled into the Dardanelles and been \"sold\" to us. Enver Pasha wants them to shell the Russian Black Sea ports and bring us into the war on Germany's side.",
-                Options = { O("Join the Central Powers", null, 9, (g, t) => Join(g, GreatWar(g), "OTT", 'A')), O("Stay neutral", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "italy_enters", Title = "The Treaty of London", Pic = "diplomacy", Who = new[] { "ITA" }, FromY = 1915, FromM = 5, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "AUH") && !InWar(w, "ITA"); },
-                Desc = "Both sides court Rome. The Entente offers Trento, Trieste, Dalmatia and colonies; the Central Powers offer far less. Italy's treaty with Vienna is only defensive — and Austria attacked first.",
-                Options =
-                {
-                    O("Join the Entente", "War with Austria-Hungary", 8, (g, t) => { Diplomacy.LeaveFaction(g, "ITA"); Join(g, GreatWar(g), "ITA", 'D'); Claim(g, "ITA", new[] { "Spalato", "Laibach" }); }),
-                    O("Honour the Triple Alliance", "War with France and Britain", 1, (g, t) => Join(g, GreatWar(g), "ITA", 'A')),
-                    O("Remain neutral", null, 2, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "bulgaria_enters", Title = "Bulgaria Chooses", Pic = "war", Who = new[] { "BUL" }, FromY = 1915, FromM = 10, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "SER") && !InWar(w, "BUL"); },
-                Desc = "Berlin promises all of Macedonia if we strike Serbia in the back while Mackensen attacks from the north.",
-                Options = { O("Join the Central Powers", null, 8, (g, t) => Join(g, GreatWar(g), "BUL", 'A')), O("Stay neutral", null, 2, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "romania_enters", Title = "Romania Enters the War", Pic = "war", Who = new[] { "ROM" }, FromY = 1916, FromM = 8, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "AUH") && !InWar(w, "ROM"); },
-                Desc = "The Brusilov Offensive has shaken Austria-Hungary. The Entente promises Transylvania, Bukovina and the Banat if we attack now.",
-                Options = { O("Join the Entente", null, 7, (g, t) => Join(g, GreatWar(g), "ROM", 'D')), O("Stay neutral", null, 3, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "war_loans", Title = "War Loans", Pic = "economy", WhoFn = g => { var w = GreatWar(g); return w == null ? new string[0] : w.Attackers.Concat(w.Defenders).Where(t => g.Nations[t].Major).ToArray(); }, Scope = EventScope.Nation, FromY = 1915,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, t) && g.Nations[t].Treasury < g.Nations[t].Last.Revenue * 2; },
-                Desc = "The war is devouring money faster than any government imagined. Posters on every wall urge citizens to lend their savings to the state.",
-                Options =
-                {
-                    O("Float a great war loan", "Borrow 10% of GDP; debt rises accordingly", 10, (g, t) => { var n = g.Nations[t]; double v = n.Last.Gdp * 0.1; n.Debt += v; n.Treasury += v; }),
-                    O("Raise taxes instead", "+5% of GDP in revenue now, −8 stability", 3, (g, t) => { var n = g.Nations[t]; n.Treasury += n.Last.Gdp * 0.05; Stability(g, t, -8); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "unrestricted_uboat", Title = "Unrestricted Submarine Warfare", Pic = "navy", Who = new[] { "GER" }, FromY = 1917,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "GER") && InWar(w, "GBR"); },
-                Desc = "The Admiralty promises to starve Britain into surrender within six months if the U-boats may sink every ship around the British Isles without warning. The Americans will be outraged.",
-                Options =
-                {
-                    O("Unleash the U-boats", "Britain loses 8% of GDP for a year; the USA turns hostile", 10, (g, t) => { AddModifier(g, "GBR", "uboats", "U-boat Campaign", 12, new Mods { Gdp = -0.08 }); Rel(g, "GER", "USA", -50); Flag(g, "uboat_war"); }),
-                    O("Respect the prize rules", null, 1, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "usa_enters", Title = "The Zimmermann Telegram", Pic = "war", Who = new[] { "USA" }, FromY = 1917, FromM = 4, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); return w != null && InWar(w, "GER") && !InWar(w, "USA") && (g.GetFlag("uboat_war") > 0 || g.Date.Y >= 1918); },
-                Desc = "British codebreakers have intercepted a German offer to Mexico: Texas, New Mexico and Arizona in return for an alliance. Together with the sinking of American ships, the country is ready for war.",
-                Options =
-                {
-                    O("Make the world safe for democracy", "Declare war on Germany; an expeditionary force lands in France", 10, (g, t) => { Join(g, GreatWar(g), "USA", 'D'); WarSupport(g, "USA", 30); if (Owns(g, "FRA", "Bordeaux")) Units(g, "USA", "Bordeaux", UnitType.Inf, 4); }),
-                    O("Keep America out of the war", null, 1, (g, t) => Stability(g, "USA", 5)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "russian_crisis_1916", Title = "Bread Queues in Petrograd", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1916, FromM = 11, UntilY = 1917, UntilM = 6,
-                Trigger = (g, t) => g.Nations[t].Gov == Gov.AbsoluteMonarchy && Q.IsAtWar(g, t),
-                Desc = "The railways are choked with military traffic and grain no longer reaches the cities. Women queue all night for bread in the freezing cold. At court, the Tsarina's favourite Rasputin has been murdered by nobles desperate to save the dynasty. The Duma warns that the country is on the edge of revolution.",
-                Options =
-                {
-                    O("Trust in God and the Tsar", "−15 stability, +12 war exhaustion", 10, (g, t) => { Stability(g, t, -15); g.Nations[t].WarExhaustion += 12; Pop(g, t, Ideology.Soc, 8); }),
-                    O("Appoint a ministry the Duma trusts", "−5 stability, liberals strengthen", 1, (g, t) => { Stability(g, t, -5); Pop(g, t, Ideology.Lib, 10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "february_revolution", Title = "The February Revolution", Pic = "revolution", Who = new[] { "RUS" }, FromY = 1917, FromM = 2, UntilY = 1920, News = true,
-                Trigger = (g, t) => g.Nations["RUS"].Gov == Gov.AbsoluteMonarchy && Q.IsAtWar(g, "RUS") && (g.Nations["RUS"].Stability < 40 || g.Nations["RUS"].WarExhaustion > 30),
-                Desc = "Bread riots in Petrograd; the garrison refuses to fire on the crowds and joins them instead. The Tsar's generals advise abdication.",
-                Options =
-                {
-                    O("Nicholas II abdicates", "Russia becomes a republic", 10, (g, t) => { SetGov(g, "RUS", Gov.Republic); Stability(g, "RUS", -5); Pop(g, "RUS", Ideology.Soc, 15); Flag(g, "rus_february", g.Now); }),
-                    O("Suppress the mutiny", "−20 stability", 1, (g, t) => { Stability(g, "RUS", -20); Pop(g, "RUS", Ideology.Soc, 10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "october_revolution", Title = "The October Revolution", Pic = "revolution", Who = new[] { "RUS" }, News = true,
-                Trigger = (g, t) => g.GetFlag("rus_february") > 0 && g.Now - g.GetFlag("rus_february") >= 7 && g.Nations["RUS"].Gov == Gov.Republic && (Q.IsAtWar(g, "RUS") || g.Nations["RUS"].Stability < 40),
-                Desc = "The Bolsheviks storm the Winter Palace. Lenin promises \"Peace, Land and Bread\" — which means peace with Germany at any price.",
-                Options =
-                {
-                    O("All power to the Soviets!", "Russia becomes the Soviet Union and makes a separate peace (Brest-Litovsk)", 10, (g, t) =>
-                    {
-                        SetGov(g, "RUS", Gov.Communist);
-                        Stability(g, "RUS", -10);
-                        var w = GreatWar(g);
-                        if (w != null && InWar(w, "RUS")) BrestLitovsk(g, w);
-                        var rus = g.Nations["RUS"];
-                        rus.Flags["repudiated"] = 1;
-                        GameLog.Add(g, $"The Bolsheviks repudiate the Tsarist debt of {Util.Fmt.Money(rus.Debt)}.", LogKind.Econ, 0, "RUS");
-                        rus.Debt = 0;
-                        rus.Defaulted = true;
-                        Flag(g, "soviet_union");
-                    }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "armistice", Title = "The Armistice", Pic = "peace", Who = new[] { "GER" }, FromY = 1918, FromM = 9, News = true,
-                Trigger = (g, t) => { var w = GreatWar(g); if (w == null || !InWar(w, "GER")) return false; var n = g.Nations["GER"]; return n.WarExhaustion > 30 || n.Stability < 30 || (InWar(w, "USA") && g.Date.Y >= 1918 && g.Date.M >= 10); },
-                Desc = "Our allies are collapsing, the Americans arrive by the hundred thousand and the fleet mutinies at Kiel. Ludendorff himself demands an immediate armistice.",
-                Options =
-                {
-                    O("Seek an armistice", "Germany capitulates", 9, (g, t) => { var w = GreatWar(g); if (w != null) Diplomacy.Capitulate(g, w, "GER"); }),
-                    O("Fight to the last man", "−20 stability", 1, (g, t) => Stability(g, "GER", -20)),
-                },
-            });
-        }
+        static List<EventDef> _list;
 
-        // ---------------------------------------------------------------- Interwar
-        static void AddInterwar(List<EventDef> L)
-        {
-            L.Add(new EventDef
-            {
-                Id = "irish_free_state", Title = "The Anglo-Irish Treaty", Pic = "diplomacy", Who = new[] { "GBR" }, FromY = 1921, FromM = 12, News = true,
-                // only after a war has exhausted Britain or unrest has shaken it — not out of a clear sky
-                Trigger = (g, t) => Owns(g, "GBR", "Dublin") && (g.Nations["GBR"].WarExhaustion > 10 || g.Nations["GBR"].Stability < 60 || g.GetFlag("great_war") > 0),
-                Desc = "After the Easter Rising and a bitter guerrilla war, Sinn Féin's delegates are in London. They will accept a Free State in the south; the six counties of Ulster will stay British.",
-                Options =
-                {
-                    O("Recognise the Irish Free State", null, 10, (g, t) => { Release(g, "IRE", "GBR", new[] { "Dublin", "Cork", "Galway" }.Select(n => P(g, n)).Where(id => g.Provinces[id].Owner == "GBR").ToList()); Rel(g, "GBR", "IRE", 20); }),
-                    O("Crush the rebellion", "−15 stability", 0, (g, t) => { Stability(g, "GBR", -15); WarSupport(g, "GBR", -10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "turkish_republic", Title = "The Republic of Turkey", Pic = "revolution", Who = new[] { "OTT" }, FromY = 1922, FromM = 9, UntilY = 1930, News = true,
-                Trigger = (g, t) => g.Nations["OTT"].Gov != Gov.Republic && (g.GetFlag("sevres") > 0 || !Owns(g, "OTT", "Baghdad")),
-                Desc = "Mustafa Kemal's nationalists have driven the invaders from Anatolia. The sultanate is abolished. A new, secular Turkey rises from the ruins of the Ottoman Empire.",
-                Options = { O("Proclaim the Republic", null, 10, (g, t) => { SetGov(g, "OTT", Gov.Republic); Rename(g, "OTT", "Turkey", "#b0564a", "Turkish"); Pop(g, "OTT", Ideology.Nat, 15); Stability(g, "OTT", 15); CedeIfOwned(g, new[] { "Smyrna", "Adrianople" }, "GRE", "OTT"); }) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "march_on_rome", Title = "The March on Rome", Pic = "revolution", Who = new[] { "ITA" }, FromY = 1922, FromM = 10, UntilY = 1930, News = true,
-                Trigger = (g, t) => g.Nations["ITA"].Gov != Gov.Fascist && g.Nations["ITA"].Gov != Gov.Communist && (g.Nations["ITA"].Pop[(int)Ideology.Nat] >= 15 || g.Nations["ITA"].Stability < 55),
-                Desc = "Thousands of Blackshirts converge on Rome. The King can declare a state of siege — or invite Benito Mussolini to form a government.",
-                Options =
-                {
-                    O("Invite Mussolini to govern", "Italy becomes a fascist state", 10, (g, t) => { SetGov(g, "ITA", Gov.Fascist); g.Nations["ITA"].Aggression = 0.7; WarSupport(g, "ITA", 10); }),
-                    O("Declare a state of siege", "−10 stability", 2, (g, t) => { Stability(g, "ITA", -10); Pop(g, "ITA", Ideology.Nat, -10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "ruhr_occupation", Title = "The Occupation of the Ruhr", Pic = "economy", Who = new[] { "FRA" }, FromY = 1923, UntilY = 1925,
-                Trigger = (g, t) => g.Nations["GER"].Reparations.Any(r => r.To == "FRA") && Owns(g, "GER", "Essen"),
-                Desc = "Germany has defaulted on its coal deliveries. Poincaré proposes to send troops into the Ruhr to take what is owed. Berlin's answer will be passive resistance — paid for with the printing press.",
-                Options =
-                {
-                    O("Occupy the Ruhr", "France seizes coal; German hyperinflation erupts", 10, (g, t) =>
-                    {
-                        MoneyMonths(g, "FRA", 0.5);
-                        Stability(g, "GER", -15);
-                        Pop(g, "GER", Ideology.Nat, 8); Pop(g, "GER", Ideology.Soc, 5);
-                        Rel(g, "FRA", "GER", -20);
-                        Inflation(g, "GER", 1e9);
-                        Devastate(g, "Essen", 0.3, 0);
-                        Flag(g, "hyperinflation", g.Now);
-                    }),
-                    O("Negotiate", null, 2, (g, t) => Rel(g, "FRA", "GER", 10)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "rentenmark", Title = "The Rentenmark", Pic = "economy", Who = new[] { "GER" }, FromY = 1923, FromM = 11,
-                Trigger = (g, t) => g.Nations["GER"].PriceLevel > 1000,
-                Desc = "A loaf of bread costs 200 billion marks. Hjalmar Schacht proposes a new currency backed by a mortgage on German land and industry: one Rentenmark for a trillion paper marks.",
-                Options = { O("Introduce the Rentenmark", "Inflation ends; +10 stability", 10, (g, t) => { g.Nations[t].PriceLevel = 1; Stability(g, t, 10); }) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "dawes_plan", Title = "The Dawes Plan", Pic = "economy", Who = new[] { "USA" }, FromY = 1924, FromM = 8,
-                Trigger = (g, t) => Exists(g, "GER") && g.Nations["GER"].Reparations.Count > 0,
-                Desc = "American bankers propose to lend Germany $200 million to stabilise its economy, and to stretch the reparation payments out.",
-                Options =
-                {
-                    O("Lend to Germany", "Germany's reparations are halved; a $200 million loan flows to Berlin", 10, (g, t) =>
-                    {
-                        var n = g.Nations["GER"];
-                        foreach (var r in n.Reparations) r.Share /= 2;
-                        n.Treasury += 200e6;
-                        n.Debt += 200e6;
-                        Stability(g, "GER", 10);
-                        Rel(g, "USA", "GER", 20);
-                        AddModifier(g, "GER", "golden_twenties", "Golden Twenties", 60, new Mods { Gdp = 0.04, Stability = 5 });
-                    }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "great_depression", Title = "Black Tuesday", Pic = "economy", Who = new[] { "USA" }, FromY = 1929, FromM = 10, News = true,
-                Desc = "The New York Stock Exchange has collapsed. Banks fail, loans are recalled from Europe, and world trade shrivels by two-thirds. Across the world, desperate voters turn to the extremes.",
-                Options = { O("Brother, can you spare a dime?", "World GDP falls by about a quarter for several years", 10, (g, t) => GreatDepression(g)) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "depression_ends", Title = "Recovery", Pic = "economy", Who = new[] { "USA" }, FromY = 1934, FromM = 6,
-                Trigger = (g, t) => g.GetFlag("depression") > 0,
-                Desc = "Public works, rearmament and cheap money have finally lifted the world out of the worst of the Depression.",
-                Options = { O("Happy days are here again", null, 10, (g, t) => g.Flags["depression"] = 0) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "mukden_incident", Title = "The Mukden Incident", Pic = "war", Who = new[] { "JAP" }, FromY = 1931, FromM = 9, UntilY = 1936, News = true,
-                Trigger = (g, t) => Owns(g, "JAP", "Port Arthur") && Owns(g, "CHI", "Mukden") && !Q.IsAtWar(g, "JAP"),
-                Desc = "Officers of the Kwantung Army have blown up a stretch of the South Manchuria Railway and blamed Chinese saboteurs. They are already moving on Mukden — Tokyo can support them or rein them in.",
-                Options =
-                {
-                    O("Occupy Manchuria", "War with China for Manchuria", 10, (g, t) =>
-                    {
-                        DeclareWar(g, "JAP", "CHI", new WarOptions { Name = "Manchurian Incident", Isolated = true, Goal = new WarGoal { Provinces = new[] { "Mukden", "Kirin", "Harbin" }.Select(n => P(g, n)).ToList(), Threshold = 0.66, EventOnWin = "manchukuo", EventTag = "CHI" } });
-                        Units(g, "JAP", "Port Arthur", UnitType.Inf, 3);
-                        Rel(g, "JAP", "USA", -20); Rel(g, "JAP", "GBR", -10);
-                    }),
-                    O("Rein in the Kwantung Army", "−10 stability", 1, (g, t) => Stability(g, "JAP", -10)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "manchukuo", Manual = true, Title = "Manchukuo", Pic = "peace", Who = new[] { "CHI" },
-                Desc = "Manchuria is lost. Japan installs the last Qing emperor, Puyi, as the puppet ruler of \"Manchukuo\". China can only protest to the League of Nations.",
-                Options = { O("Sign the Tanggu Truce", null, 10, (g, t) => { EndWar(g, WarNamed(g, "Manchurian Incident")); Transfer(g, new[] { "Mukden", "Kirin", "Harbin", "Tsitsihar", "Nenjiang", "Mudanjiang", "Hulunbuir", "Jehol" }, "JAP", o => o == "CHI"); Pop(g, "CHI", Ideology.Nat, 10); }) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "japanese_militarism", Title = "The May 15 Incident", Pic = "revolution", Who = new[] { "JAP" }, FromY = 1932, FromM = 5, UntilY = 1938,
-                Trigger = (g, t) => g.Nations["JAP"].Gov == Gov.ConstitutionalMonarchy && (g.GetFlag("depression") > 0 || g.Nations["JAP"].Pop[(int)Ideology.Nat] > 25),
-                Desc = "Young naval officers murder Prime Minister Inukai. Party government is finished; the army and navy now decide who governs Japan.",
-                Options =
-                {
-                    O("The military takes control", "Japan becomes a militarist (fascist) state", 10, (g, t) => { SetGov(g, "JAP", Gov.Fascist); g.Nations["JAP"].Aggression = 0.85; }),
-                    O("Restore civilian government", "−15 stability", 1, (g, t) => Stability(g, "JAP", -15)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "hitler_chancellor", Title = "Hitler Becomes Chancellor", Pic = "revolution", Who = new[] { "GER" }, FromY = 1933, UntilY = 1938, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov != Gov.Fascist && g.Nations["GER"].Gov != Gov.Communist && g.Nations["GER"].Pop[(int)Ideology.Nat] >= 25 && g.Nations["GER"].Stability < 65,
-                Desc = "The Depression has made the National Socialists the largest party in the Reichstag. Conservatives around President Hindenburg believe they can control Hitler if they make him Chancellor.",
-                Options =
-                {
-                    O("Appoint Hitler Chancellor", "Germany becomes a fascist dictatorship, repudiates reparations and rearms", 10, (g, t) =>
-                    {
-                        SetGov(g, "GER", Gov.Fascist);
-                        var n = g.Nations["GER"];
-                        n.Aggression = 0.95;
-                        n.Reparations.Clear();
-                        AddModifier(g, "GER", "rearmament", "Rearmament (Mefo bills)", 96, new Mods { Industry = 0.5, Manpower = 0.2, Gdp = 0.05 });
-                        Claim(g, "GER", new[] { "Vienna", "Linz", "Innsbruck", "Graz", "Reichenberg", "Danzig", "Posen", "Kattowitz", "Strasbourg", "Metz" });
-                        WarSupport(g, "GER", 20);
-                    }),
-                    O("Keep the Weimar coalition", "−15 stability", 1, (g, t) => { Stability(g, "GER", -15); Pop(g, "GER", Ideology.Nat, -10); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "maginot_line", Title = "The Maginot Line", Pic = "war", Who = new[] { "FRA" }, FromY = 1930,
-                Trigger = (g, t) => Owns(g, "FRA", "Metz") || Owns(g, "FRA", "Nancy"),
-                Desc = "Never again will French soil be the battlefield. War Minister André Maginot proposes a chain of concrete fortresses along the German border — at 3 billion francs, leaving little for tanks and aircraft.",
-                Options =
-                {
-                    O("Build the Maginot Line", "−$70 million; forts along the border; a defensive doctrine (−10% attack) until 1941", 10, (g, t) =>
-                    {
-                        Money(g, "FRA", -70e6);
-                        foreach (var nm in new[] { "Metz", "Strasbourg", "Nancy" }) if (Owns(g, "FRA", nm)) g.Provinces[P(g, nm)].Fort = 3;
-                        AddModifier(g, "FRA", "maginot", "Maginot Mentality", 132, new Mods { Atk = -0.1, Def = 0.05 });
-                    }),
-                    O("Invest in a mobile army instead", "+10% attack for armour and motorised units", 1, (g, t) => AddModifier(g, "FRA", "mobile_army", "Mobile Army", -1, new Mods { AtkTank = 0.1, AtkMot = 0.1 })),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "wehrmacht", Title = "The Wehrmacht", Pic = "war", Who = new[] { "GER" }, FromY = 1935, FromM = 3,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist,
-                Desc = "Hitler repudiates the military clauses of Versailles and announces conscription. Guderian's panzer theories find a receptive audience.",
-                Options =
-                {
-                    O("Rebuild the army", "Conscription, experienced cadres and panzer doctrine (+15% attack for 8 years)", 10, (g, t) =>
-                    {
-                        g.Nations["GER"].Laws[LawCategory.Conscription] = "extensive";
-                        AddModifier(g, "GER", "wehrmacht", "Wehrmacht Doctrine", 96, new Mods { Atk = 0.15, AtkTank = 0.15 });
-                        foreach (var u in g.Units.Values) if (u.Owner == "GER") u.Exp = Math.Max(u.Exp, 0.3);
-                        Cache.TouchMods(g);
-                    }),
-                },
-            });
-        }
+        // ---- the opening of the campaign ---------------------------------------------------------------------------
 
-        // ---------------------------------------------------------------- 1935–1945
-        static void AddSecondWorldWar(List<EventDef> L)
+        /// <summary>
+        /// The campaign opens the day after the abdication. The years from 1900 are played out as they happened: each
+        /// historical event's historical choice takes effect on its date, in order, and the wars of those years end as
+        /// they did (the Boxer Protocol, Aguinaldo's surrender, the Treaty of Portsmouth, the abdication). Whatever was
+        /// raised for those wars is then stood down: the setup places the armies of 1912 afresh.
+        /// </summary>
+        public static void ReplayTo(GameState g, GameDate until)
         {
-            L.Add(new EventDef
+            if (_list == null) Build();
+            string player = g.Player;
+            g.Player = null; // (nobody is carried over to the revolution: in 1912 the player chooses a side)
+            int end = until.Index;
+            var steps = new List<(int at, int seq, string id, Action act)>();
+            int seq = 0;
+            // the wars of 1900–1905, settled as they were settled
+            var settled = new HashSet<string> { "boxer_uprising", "russia_occupies_manchuria", "russo_japanese_war", "tsushima", "aguinaldo_captured" };
+            steps.Add((new GameDate(1900, 6).Index, seq++, "boxer_uprising", () => Flag(g, "boxers")));
+            steps.Add((new GameDate(1901, 9).Index, seq++, "boxer_protocol", () => BoxerProtocol(g)));
+            steps.Add((new GameDate(1902, 4).Index, seq++, "aguinaldo_captured", () =>
             {
-                Id = "ethiopia_war", Title = "The Abyssinia Crisis", Pic = "war", Who = new[] { "ITA" }, FromY = 1935, FromM = 10, UntilY = 1938, News = true,
-                Trigger = (g, t) => Exists(g, "ETH") && Owns(g, "ITA", "Eritrea") && !Q.IsAtWar(g, "ITA") && !Q.IsAtWar(g, "ETH"),
-                Desc = "A border skirmish at Walwal gives Rome its pretext. Forty years after Adwa, the humiliation can be avenged — whatever the League of Nations says.",
-                Options =
+                EndWar(g, WarNamed(g, "Philippine–American War"));
+                Annex(g, "PHI", "USA");
+            }));
+            steps.Add((new GameDate(1905, 9).Index, seq++, "treaty_of_portsmouth", () => Events.ById["treaty_of_portsmouth"].Options[0].Effect(g, "RUS")));
+            foreach (var e in _list)
+            {
+                if (e.Manual || e.Scope != EventScope.Global || e.FromY <= 0 || settled.Contains(e.Id)) continue;
+                int at = new GameDate(e.FromY, Math.Max(1, e.FromM)).Index;
+                if (at > end) continue;
+                var ev = e;
+                steps.Add((at, seq++, e.Id, () =>
                 {
-                    O("Invade Ethiopia", null, 10, (g, t) =>
-                    {
-                        DeclareWar(g, "ITA", "ETH", new WarOptions { Name = "Second Italo-Ethiopian War", Isolated = true, Goal = new WarGoal { Provinces = { P(g, "Addis Ababa") }, EventOnWin = "ethiopia_falls", EventTag = "ETH" } });
-                        Units(g, "ITA", "Eritrea", UnitType.Inf, 4); Units(g, "ITA", "Eritrea", UnitType.Art, 2); Units(g, "ITA", "Mogadishu", UnitType.Inf, 2);
-                        Rel(g, "ITA", "GBR", -25); Rel(g, "ITA", "FRA", -15); Rel(g, "ITA", "GER", 20);
-                    }),
-                    O("Respect the League", null, 1, (g, t) => Rel(g, "ITA", "GBR", 15)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "ethiopia_falls", Manual = true, Title = "The Fall of Addis Ababa", Pic = "peace", Who = new[] { "ETH" },
-                Desc = "Emperor Haile Selassie flees into exile and appeals in vain to the League of Nations.",
-                Options = { O("Ethiopia is annexed", null, 10, (g, t) => { EndWar(g, WarNamed(g, "Second Italo-Ethiopian War")); Annex(g, "ETH", "ITA"); foreach (var p in g.Provinces) if (p != null && p.Cores.Contains("ETH")) p.Colony = true; }) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "spanish_civil_war", Title = "The Spanish Civil War", Pic = "revolution", Who = new[] { "SPA" }, FromY = 1936, FromM = 7, News = true,
-                Trigger = (g, t) => g.Nations["SPA"].Gov != Gov.Fascist && g.Nations["SPA"].Stability < 50 && (g.Nations["SPA"].Pop[(int)Ideology.Nat] >= 15 || g.Nations["SPA"].Pop[(int)Ideology.Soc] >= 20),
-                Desc = "General Franco's Army of Africa rises against the Popular Front government. Germany and Italy send aid to the Nationalists, the Soviet Union to the Republic.",
-                Options =
-                {
-                    O("The Nationalists win", "Spain becomes a fascist state", 6, (g, t) => { SetGov(g, "SPA", Gov.Fascist); Stability(g, "SPA", -20); Rel(g, "SPA", "GER", 30); Rel(g, "SPA", "ITA", 30); foreach (var nm in new[] { "Madrid", "Barcelona", "Valencia", "Bilbao", "Zaragoza" }) Devastate(g, nm, 0.25, 40_000); }),
-                    O("The Republic survives", "Spain stays a republic", 4, (g, t) => { SetGov(g, "SPA", Gov.Republic); Stability(g, "SPA", -20); Pop(g, "SPA", Ideology.Soc, 15); foreach (var nm in new[] { "Madrid", "Seville", "Valladolid", "Zaragoza" }) Devastate(g, nm, 0.25, 40_000); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "axis", Title = "The Rome–Berlin Axis", Pic = "diplomacy", Who = new[] { "GER" }, FromY = 1936, FromM = 10, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist && Exists(g, "ITA") && g.Nations["ITA"].Gov == Gov.Fascist,
-                Desc = "Mussolini speaks of an \"axis\" around which the other states of Europe will revolve. Hitler proposes to make it a formal alliance.",
-                Options =
-                {
-                    O("Form the Axis", null, 10, (g, t) => { var m = new List<string> { "ITA" }; if (Exists(g, "JAP") && g.Nations["JAP"].Gov == Gov.Fascist) m.Add("JAP"); CreateFaction(g, "GER", "Axis", m, "#5a5a5a"); Rel(g, "GER", "ITA", 40); }),
-                    O("Go alone", null, 1, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "marco_polo_bridge", Title = "The Marco Polo Bridge Incident", Pic = "war", Who = new[] { "JAP" }, FromY = 1937, FromM = 7, UntilY = 1941, News = true,
-                Trigger = (g, t) => g.Nations["JAP"].Gov == Gov.Fascist && Exists(g, "CHI") && !Q.AtWar(g, "JAP", "CHI") && Owns(g, "JAP", "Mukden"),
-                Desc = "Shots in the night near Peking. The army demands a decisive blow that will bring China to its knees in three months.",
-                Options = { O("Total war with China", null, 10, (g, t) => { DeclareWar(g, "JAP", "CHI", new WarOptions { Name = "Second Sino-Japanese War", Isolated = true }); Rel(g, "JAP", "USA", -20); Units(g, "JAP", "Mukden", UnitType.Inf, 4); }), O("Localise the incident", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "anschluss", Title = "Anschluss", Pic = "crown", Who = new[] { "GER" }, FromY = 1938, FromM = 3, UntilY = 1941, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist && Exists(g, "AUS") && !Q.IsAtWar(g, "AUS"),
-                Desc = "Austrian Nazis demand union with the Reich. Chancellor Schuschnigg's plebiscite must be stopped before it can be held.",
-                Options = { O("Unite Austria with the Reich", "Austria decides whether to resist", 10, (g, t) => Events.Trigger(g, "anschluss_demand", "AUS")), O("Not yet", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "anschluss_demand", Manual = true, Title = "German Ultimatum", Pic = "crown", Who = new string[0],
-                Desc = "German troops are massing on the border. Berlin demands that the government resign and invite the Wehrmacht in.",
-                Options = { O("Yield", "Austria is annexed by Germany", 9, (g, t) => Annex(g, t, "GER")), O("Resist", "War with Germany", 1, (g, t) => DeclareWar(g, "GER", t)) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "munich", Title = "The Sudeten Crisis", Pic = "diplomacy", Who = new[] { "GER" }, FromY = 1938, FromM = 9, UntilY = 1941, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist && Owns(g, "CZE", "Reichenberg") && !Q.IsAtWar(g, "GER"),
-                Desc = "Hitler demands the German-speaking Sudetenland. Britain and France call a conference at Munich to preserve the peace.",
-                Options = { O("Demand the Sudetenland", null, 10, (g, t) => Events.Trigger(g, "munich_agreement", "CZE")), O("Drop the demand", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "munich_agreement", Manual = true, Title = "The Munich Agreement", Pic = "diplomacy", Who = new string[0],
-                Desc = "Chamberlain and Daladier have agreed to Hitler's demands over our heads. We can yield — or fight alone.",
-                Options = { O("Yield the Sudetenland", "Reichenberg goes to Germany", 9, (g, t) => { Transfer(g, new[] { "Reichenberg" }, "GER", o => o == "CZE"); Flag(g, "munich"); Stability(g, "CZE", -20); }), O("Fight!", null, 1, (g, t) => DeclareWar(g, "GER", t, new WarOptions { Name = "Sudeten War" })) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "guarantee_poland", Title = "Peace for Our Time?", Pic = "diplomacy", Who = new[] { "GBR" }, FromY = 1939, FromM = 3, UntilY = 1941, News = true,
-                Trigger = (g, t) => Exists(g, "POL") && g.Nations["GER"].Gov == Gov.Fascist && (g.GetFlag("munich") > 0 || !Exists(g, "CZE") || g.Date.Y >= 1939),
-                Desc = "The Wehrmacht has marched into Prague — Munich is torn up. Poland is plainly next. The Cabinet proposes a guarantee of Polish independence, together with France.",
-                Options =
-                {
-                    O("Guarantee Poland", null, 10, (g, t) => { Guarantee(g, "GBR", "POL"); Guarantee(g, "FRA", "POL"); if (g.GetFlag("munich") > 0) Annex(g, "CZE", "GER"); WarSupport(g, "GBR", 20); WarSupport(g, "FRA", 15); }),
-                    O("Poland is not our concern", null, 1, (g, t) => { if (g.GetFlag("munich") > 0) Annex(g, "CZE", "GER"); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "molotov_ribbentrop", Title = "The Molotov–Ribbentrop Pact", Pic = "diplomacy", Who = new[] { "GER" }, FromY = 1939, FromM = 8, UntilY = 1941, UntilM = 5, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist && Exists(g, "RUS") && g.Nations["RUS"].Gov == Gov.Communist && !Q.AtWar(g, "GER", "RUS"),
-                Desc = "The world is stunned: the sworn enemies, Nazi Germany and the Soviet Union, sign a pact of non-aggression. A secret protocol divides Eastern Europe between them.",
-                Options = { O("Sign the pact", null, 10, (g, t) => { NapPact(g, "GER", "RUS", 120); Claim(g, "RUS", new[] { "Vilna", "Lemberg", "Brest-Litovsk", "Pinsk", "Białystok", "Riga", "Reval", "Kovno", "Kishinev" }); Flag(g, "mr_pact"); }), O("Never deal with the Bolsheviks", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "case_white", Title = "Case White", Pic = "war", Who = new[] { "GER" }, FromY = 1939, FromM = 8, UntilY = 1942, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist && Exists(g, "POL") && !Q.AtWar(g, "GER", "POL") && g.GetFlag("ww2") == 0,
-                Desc = "Danzig and the Corridor. Poland refuses every demand, trusting in London and Paris. The generals are ready; a staged \"Polish attack\" on a radio station at Gleiwitz will provide the pretext.",
-                Options =
-                {
-                    O("Invade Poland", "Britain and France will declare war", 10, (g, t) =>
-                    {
-                        var war = DeclareWar(g, "GER", "POL", new WarOptions { Name = "Second World War", Total = true, CallAllies = false });
-                        if (war != null) { g.Flags["ww2"] = war.Id; g.Flags["world_war"] = 1; }
-                        // the Phoney War: London and Paris declare war, then wait behind the Maginot Line (at most ten months)
-                        foreach (var x in new[] { "FRA", "GBR" }) if (Exists(g, x)) g.Nations[x].Flags["sitzkrieg"] = g.Now + 10;
-                    }),
-                    O("Negotiate over Danzig", null, 1, (g, t) => Stability(g, "GER", -5)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "soviet_poland", Title = "The Soviet Invasion of Poland", Pic = "war", Who = new[] { "RUS" }, News = true,
-                Trigger = (g, t) => g.GetFlag("mr_pact") > 0 && Ww2(g) != null && InWar(Ww2(g), "POL") && g.Nations["RUS"].Gov == Gov.Communist,
-                Desc = "The Polish army is collapsing before the German onslaught. The Red Army is poised to cross the eastern border \"to protect Ukrainians and Belorussians\".",
-                Options = { O("Take our share", null, 10, (g, t) => CedeIfOwned(g, new[] { "Vilna", "Lemberg", "Brest-Litovsk", "Pinsk", "Białystok" }, "POL", "RUS")), O("Stay behind our borders", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "fall_gelb", Title = "Case Yellow", Pic = "war", Who = new[] { "GER" }, FromY = 1940, FromM = 5, UntilY = 1942, News = true,
-                Trigger = (g, t) => { var w = Ww2(g); return w != null && InWar(w, "GER") && InWar(w, "FRA") && !InWar(w, "RUS"); },
-                Desc = "The Phoney War is over. Manstein's plan sends Army Group B into Holland and Belgium to draw the Allied armies north, while the panzers of Army Group A cut through the \"impassable\" Ardennes towards the Channel.",
-                Options =
-                {
-                    O("Strike through the Ardennes", "War with the Netherlands and Belgium; the sickle cut (+20% attack for 4 months); the Allies are caught off balance", 10, (g, t) =>
-                    {
-                        var w = Ww2(g);
-                        foreach (var x in new[] { "HOL", "BEL", "LUX" }) if (Exists(g, x) && !InWar(w, x) && !Q.IsAtWar(g, x)) Join(g, w, x, 'D');
-                        AddModifier(g, "GER", "sichelschnitt", "Sickle Cut", 4, new Mods { Atk = 0.2, AtkTank = 0.2, AtkMot = 0.2 });
-                        foreach (var x in new[] { "FRA", "GBR" }) if (Exists(g, x)) g.Nations[x].Flags.Remove("sitzkrieg");
-                        foreach (var u in g.Units.Values) if (u.Owner == "FRA" || u.Owner == "GBR") u.Org *= 0.6;
-                        Cache.TouchMods(g);
-                    }),
-                    O("Stay on the defensive in the West", null, 1, (g, t) => { foreach (var x in new[] { "FRA", "GBR" }) if (Exists(g, x)) g.Nations[x].Flags.Remove("sitzkrieg"); }),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "italy_ww2", Title = "Italy Enters the War", Pic = "war", Who = new[] { "ITA" }, FromY = 1940, FromM = 6, News = true,
-                Trigger = (g, t) => { var w = Ww2(g); return w != null && InWar(w, "GER") && InWar(w, "FRA") && !InWar(w, "ITA") && g.Nations["ITA"].Gov == Gov.Fascist; },
-                Desc = "France is collapsing. Mussolini needs \"a few thousand dead\" to sit at the peace table as a victor.",
-                Options = { O("Declare war on France and Britain", null, 10, (g, t) => Join(g, Ww2(g), "ITA", 'A')), O("Stay non-belligerent", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "lend_lease", Title = "Lend-Lease", Pic = "economy", Who = new[] { "USA" }, FromY = 1941, FromM = 3, News = true,
-                Trigger = (g, t) => { var w = Ww2(g); return w != null && InWar(w, "GBR") && !InWar(w, "USA"); },
-                Desc = "Britain has run out of dollars. The President proposes to lend, lease or give war materials to any nation whose defence is vital to the United States.",
-                Options =
-                {
-                    O("Become the arsenal of democracy", "Britain (and later the USSR) receive $150 million a month; relations with Germany collapse", 10, (g, t) => { AddModifier(g, "GBR", "lend_lease", "Lend-Lease", 60, new Mods { Industry = 0.3 }); MoneyMonths(g, "GBR", 1); Rel(g, "USA", "GER", -40); Flag(g, "lend_lease"); }),
-                    O("Cash and carry only", null, 1, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "barbarossa", Title = "Operation Barbarossa", Pic = "war", Who = new[] { "GER" }, FromY = 1941, FromM = 6, UntilY = 1943, News = true,
-                Trigger = (g, t) => g.Nations["GER"].Gov == Gov.Fascist && Exists(g, "RUS") && g.Nations["RUS"].Gov == Gov.Communist && !Q.AtWar(g, "GER", "RUS") && Ww2(g) != null && (!Exists(g, "FRA") || !InWar(Ww2(g), "FRA")),
-                Desc = "France has fallen. Three million men stand along the Soviet border. \"We have only to kick in the door and the whole rotten structure will come crashing down.\"",
-                Options =
-                {
-                    O("Launch Barbarossa", null, 10, (g, t) =>
-                    {
-                        g.Nations["GER"].Naps.RemoveAll(x => x.Tag == "RUS");
-                        g.Nations["RUS"].Naps.RemoveAll(x => x.Tag == "GER");
-                        var w = Ww2(g);
-                        if (w != null) Join(g, w, "RUS", 'D'); else DeclareWar(g, "GER", "RUS");
-                        foreach (var x in new[] { "ROM", "HUN", "FIN" }) if (Exists(g, x) && Relations.Get(g, x, "GER") > 20) Join(g, Ww2(g), x, 'A');
-                    }),
-                    O("Keep the pact", null, 1, null),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "pearl_harbor", Title = "Pearl Harbor", Pic = "war", Who = new[] { "JAP" }, FromY = 1941, FromM = 12, UntilY = 1944, News = true,
-                Trigger = (g, t) => g.Nations["JAP"].Gov == Gov.Fascist && Exists(g, "USA") && !Q.AtWar(g, "JAP", "USA") && (Ww2(g) != null || Q.IsAtWar(g, "JAP")),
-                Desc = "The American oil embargo leaves the fleet a year of fuel. Admiral Yamamoto's carriers can strike the Pacific Fleet at anchor in Hawaii while the army seizes the oil of the Dutch East Indies.",
-                Options =
-                {
-                    O("Climb Mount Niitaka", "War with the USA, Britain and the Netherlands", 10, (g, t) =>
-                    {
-                        var w = Ww2(g);
-                        if (w != null && Exists(g, "USA")) { Join(g, w, "JAP", 'A'); Join(g, w, "USA", 'D'); Join(g, w, "HOL", 'D'); Join(g, w, "GBR", 'D'); }
-                        else DeclareWar(g, "JAP", "USA", new WarOptions { Name = "Pacific War" });
-                        // Pearl Harbor: the battle line of the Pacific Fleet is sunk at its moorings
-                        Naval.RemoveShips(g, "USA", ShipType.BB, 6);
-                        WarSupport(g, "USA", 40);
-                    }),
-                    O("Accept the American terms", "−25 stability", 1, (g, t) => Stability(g, "JAP", -25)),
-                },
-            });
-            L.Add(new EventDef
-            {
-                Id = "usa_ww2", Title = "The Arsenal of Democracy Goes to War", Pic = "war", Who = new[] { "USA" }, FromY = 1941, FromM = 12, UntilY = 1945, UntilM = 6, News = true,
-                Trigger = (g, t) => { var w = Ww2(g); return w != null && !InWar(w, "USA") && InWar(w, "GBR") && InWar(w, "GER") && (g.Date.Y >= 1942 || Q.IsAtWar(g, "USA")); },
-                Desc = "Britain fights on, but cannot win alone. The President believes America can no longer stand aside.",
-                Options = { O("Declare war on the Axis", null, 10, (g, t) => Join(g, Ww2(g), "USA", 'D')), O("Stay neutral", null, 1, null) },
-            });
-            L.Add(new EventDef
-            {
-                Id = "atomic_bomb", Title = "Trinity", Pic = "science", Who = new[] { "USA" }, FromY = 1945, FromM = 7,
-                Trigger = (g, t) => Exists(g, "JAP") && Q.AtWar(g, "USA", "JAP"),
-                Desc = "In the New Mexico desert, the Manhattan Project — two billion dollars and 130,000 workers — has detonated the first atomic bomb. It can be used on Japan within weeks.",
-                Options =
-                {
-                    O("Drop the bomb", "Japan's stability and war support collapse", 10, (g, t) => { Stability(g, "JAP", -50); WarSupport(g, "JAP", -50); g.Nations["JAP"].WarExhaustion += 40; Devastate(g, "Hiroshima", 0.6, 140_000); }),
-                    O("Invade the home islands", null, 1, null),
-                },
-            });
-        }
-
-        // ---------------------------------------------------------------- helpers & peace treaties
-
-        public static void BoerAnnex(GameState g)
-        {
-            var war = WarNamed(g, "Second Boer War");
-            if (war != null) Diplomacy.EndWar(g, war, new PeaceTerms());
-            Annex(g, "TRA", "GBR");
-            Annex(g, "ORA", "GBR");
-            foreach (var p in g.Provinces) if (p != null && (p.Cores.Contains("TRA") || p.Cores.Contains("ORA")) && !p.Cores.Contains("GBR")) p.Cores.Add("GBR");
-            g.Flags["boer_war"] = 0;
-            Stability(g, "GBR", 5);
-        }
-
-        static void BucharestTreaty(GameState g)
-        {
-            var war = WarNamed(g, "Second Balkan War");
-            if (war == null) return;
-            // Bulgaria keeps its own land; the conquests of 1912–13 its enemies now hold go to them
-            var terms = new PeaceTerms();
-            foreach (var p in g.Provinces)
-                if (p != null && p.Owner == "BUL" && !p.Cores.Contains("BUL") && p.Controller != "BUL" && war.Defenders.Contains(p.Controller)) terms.Cede.Add((p.Id, p.Controller));
-            Diplomacy.EndWar(g, war, terms);
-            foreach (var p in g.Provinces) if (p != null && p.Owner == "BUL" && p.Controller != "BUL") p.Controller = "BUL";
-            g.Flags["mapDirty"] = 1;
-        }
-
-        static void LondonTreaty(GameState g)
-        {
-            var war = WarNamed(g, "First Balkan War");
-            var terms = new PeaceTerms();
-            foreach (var name in new[] { "Üsküp", "Monastir", "Salonika", "Priština", "Janina", "Kavala", "Adrianople", "Crete" })
-            {
-                var p = g.Provinces[P(g, name)];
-                if (p.Owner != "OTT") continue;
-                if (p.Controller != "OTT") terms.Cede.Add((p.Id, p.Controller));
-                else if (name == "Crete" && Exists(g, "GRE")) terms.Cede.Add((p.Id, "GRE"));
+                    var opt = ev.Options.OrderByDescending(o => o.Ai).FirstOrDefault();
+                    string who = ev.Who != null && ev.Who.Length > 0 ? ev.Who[0] : null;
+                    if (who != null && !Exists(g, who)) return;
+                    opt?.Effect?.Invoke(g, who);
+                }));
             }
-            var alb = new[] { "Scutari", "Berat" }.Select(n => P(g, n)).Where(id => g.Provinces[id].Owner == "OTT").ToList();
-            if (alb.Count > 0) terms.Release.Add(new Release { Tag = "ALB", From = "OTT", Provs = alb });
-            if (war != null) Diplomacy.EndWar(g, war, terms);
-            else Diplomacy.ApplyTerms(g, terms);
-            g.Flags["london_treaty"] = 1;
+            int now = g.Now;
+            foreach (var step in steps.OrderBy(x => x.at).ThenBy(x => x.seq))
+            {
+                if (step.at > now) { Age(g, step.at - now); now = step.at; }
+                g.Date = new GameDate(1900 + step.at / 12, step.at % 12 + 1);
+                step.act();
+                g.FiredEvents[step.id] = step.at;
+            }
+            // the risings before Wuchang (each crushed within days)
+            Flag(g, "risings", 8);
+            if (end > now) Age(g, end - now);
+            // no war of those years outlives them; nobody occupies what is not theirs
+            foreach (var w in g.Wars.ToList()) EndWar(g, w);
+            foreach (var key in g.Flags.Keys.Where(k => k.StartsWith("occupation:")).ToList()) g.Flags.Remove(key);
+            foreach (var p in g.Provinces) if (p != null && p.Id > 0) p.Controller = p.Owner;
+            g.Units.Clear();
+            g.Formations.Clear();
+            foreach (var n in g.Nations.Values) n.Generals.Clear();
+            g.Pending.Clear();
+            g.Log.Clear();
+            g.Date = until;
+            g.Player = player;
+            Cache.TouchUnits(g);
+            Cache.TouchDiplo(g);
+            Cache.TouchMods(g);
         }
 
-        static void BrestLitovsk(GameState g, War war)
+        /// <summary>
+        /// December 1949: the mainland is lost. Half the Nationalist soldiers still on it reach Taiwan, the rest surrender;
+        /// the war settles into a stand-off across the strait (no peace is ever signed).
+        /// </summary>
+        static void StraitStandoff(GameState g)
         {
-            Diplomacy.LeaveWar(g, war, "RUS");
-            foreach (var tag in new[] { "FIN", "EST", "LAT", "LIT", "POL" })
+            var taiwan = new HashSet<int>(In(g, "Taiwan"));
+            int taipei = P(g, "Taihoku");
+            bool haveTaiwan = g.Provinces[taipei].Owner == "KMT";
+            int k = 0;
+            foreach (var u in g.Units.Values.Where(u => u.Owner == "KMT" && !taiwan.Contains(u.Prov)).ToList())
             {
-                var provs = g.Provinces.Where(p => p != null && p.Id > 0 && p.Owner == "RUS" && p.Cores.Contains(tag)).Select(p => p.Id).ToList();
-                if (provs.Count > 0)
+                if (haveTaiwan && k++ % 2 == 0)
                 {
-                    Release(g, tag, "RUS", provs);
-                    Rel(g, tag, "GER", 40);
-                    Rel(g, tag, "RUS", -40);
+                    u.Prov = taipei; u.Path.Clear(); u.Order = null; u.Battle = 0; u.EdgeKm = 0; u.Transit = null;
+                    u.Join = 0; u.After = null; u.GoalProv = 0; u.SpotProv = 0; u.InCity = false; u.Str = Math.Min(u.Str, 60);
                 }
+                else g.Units.Remove(u.Id);
             }
-            Stability(g, "RUS", -10);
-            GameLog.Add(g, "The Treaty of Brest-Litovsk: Russia leaves the war and gives up Poland, Finland and the Baltic lands.", LogKind.Diplo, 0, "RUS", "GER");
+            if (haveTaiwan) DisbandTo(g, "KMT", 20);
+            var w = CivilWar(g);
+            if (w != null) EndWar(g, w);
+            if (haveTaiwan) Capital(g, "KMT", "Taihoku");
+            WarlordsGoOver(g);
+            Rel(g, "KMT", "CCP", -100);
+            Flag(g, "strait_standoff");
+            Cache.TouchUnits(g);
+        }
+
+        /// <summary>
+        /// 1949: the generals who answered to Nanking, and the last cliques, go over to the Communists with their provinces
+        /// (Yan Xishan's Taiyuan falls in April, the Ma in August, Xinjiang's governor declares for the People's Republic in
+        /// September, Lu Han's Yunnan in December).
+        /// </summary>
+        static void WarlordsGoOver(GameState g)
+        {
+            if (!Exists(g, "CCP")) return;
+            foreach (var x in new[] { "SHX", "GXI", "YUN", "SZC", "MAC", "GMJ", "ZHI", "ANH", "FNG", "XNJ" })
+                if (Exists(g, x) && x != g.Player && !g.Wars.Any(w => InWar(w, x) && !InWar(w, "CCP"))) Annex(g, x, "CCP");
+        }
+
+        /// <summary>The Four-Power Treaty of 1921 replaces the Anglo-Japanese Alliance, which lapses in 1923.</summary>
+        static void EndAngloJapaneseAlliance(GameState g)
+        {
+            var f = g.Factions.FirstOrDefault(x => x.Name == "Anglo-Japanese Alliance");
+            if (f == null) return;
+            foreach (var m in f.Members) if (g.Nations.TryGetValue(m, out var mn) && mn.Faction == f.Id) mn.Faction = null;
+            g.Factions.Remove(f);
+            GameLog.Add(g, "The Anglo-Japanese Alliance lapses, replaced by the Four-Power Treaty.", LogKind.Diplo, 0, "GBR", "JAP");
+            Cache.TouchDiplo(g);
+        }
+
+        /// <summary>Months pass: timed modifiers and reparations run down.</summary>
+        static void Age(GameState g, int months)
+        {
+            foreach (var n in g.Nations.Values)
+            {
+                n.Modifiers.RemoveAll(m => m.Months > 0 && m.Months <= months);
+                foreach (var m in n.Modifiers) if (m.Months > 0) m.Months -= months;
+                foreach (var r in n.Reparations) r.Months -= months;
+                n.Reparations.RemoveAll(r => r.Months <= 0);
+            }
+        }
+
+        // ---- the great turning points ---------------------------------------------------------------------------------
+
+        static void BoxerProtocol(GameState g)
+        {
+            // the Eight Nations' wartime coalition does not outlive the war
+            foreach (var f in g.Factions.Where(f => f.Id != "dual_alliance").ToList())
+            {
+                foreach (var m in f.Members) if (g.Nations.TryGetValue(m, out var mn)) mn.Faction = null;
+                g.Factions.Remove(f);
+            }
+            Cache.TouchDiplo(g);
+            var w = WarNamed(g, "Boxer Rebellion");
+            // what Russia held in Manchuria when the shooting stopped, it keeps holding
+            var russian = In(g, Manchuria).Where(id => g.Provinces[id].Controller == "RUS").ToList();
+            if (w != null) EndWar(g, w);
+            if (g.GetFlag("russia_in_manchuria") > 0) Occupy(g, russian, "RUS", 1905, 9);
+            // the indemnity: 450 million taels over 39 years, about a fifth of the Qing's revenue, shared among the powers
+            foreach (var (tag, share) in new[] { ("RUS", 0.058), ("GER", 0.04), ("FRA", 0.032), ("GBR", 0.022), ("JAP", 0.015), ("USA", 0.015) })
+                if (Exists(g, tag)) AddReparations(g, "CHI", tag, share, 468);
+            g.Provinces[P(g, "Tientsin")].Fort = 0; // the Taku forts razed
+            Stability(g, "CHI", -10);
+            WarSupport(g, "CHI", -20);
+            Flag(g, "boxer_protocol");
+        }
+
+        /// <summary>October 1911: Wuchang rises; the player leading China goes over to the revolution.</summary>
+        static void Xinhai(GameState g)
+        {
+            Rename(g, "KMT", "Hubei Military Government");
+            Rises(g, "KMT", In(g, "Hubei"), "CHI");
+            if (!Exists(g, "KMT")) return;
+            Capital(g, "KMT", "Wuchang");
+            Units(g, "KMT", "Wuchang", UnitType.Inf, 2);
+            var kmt = g.Nations["KMT"];
+            kmt.WarSupport = 70;
+            kmt.Stability = 55;
+            Politics.SetGovernment(g, "KMT", Gov.Republic, rename: false, silent: true);
+            DeclareWar(g, "KMT", "CHI", new WarOptions { Name = "Xinhai Revolution", Isolated = true });
+            Flag(g, "xinhai", g.Now);
+            Stability(g, "CHI", -10);
+            PlayerGoesOver(g, "CHI", "KMT");
+        }
+
+        /// <summary>February 1912: the Qing abdicates; Yuan Shikai's Republic in Peking, the revolutionaries' south autonomous.</summary>
+        static void Abdication(GameState g)
+        {
+            var w = WarNamed(g, "Xinhai Revolution");
+            if (w != null) EndWar(g, w);
+            SetGov(g, "CHI", Gov.Republic);
+            Rename(g, "CHI", "Republic of China", "#c9a24a");
+            g.Nations["CHI"].Flag = "h:#d8283a,#f3c522,#4a84c4,#f4f4f4,#161616";
+            Stability(g, "CHI", 10);
+            if (Exists(g, "KMT"))
+            {
+                Subject(g, "KMT", "CHI", SubjectKind.Autonomous);
+                Rename(g, "KMT", "Kuomintang");
+                Capital(g, "KMT", Owns(g, "KMT", "Nanking") ? "Nanking" : "Canton");
+            }
+            Flag(g, "abdication");
+        }
+
+        /// <summary>June 1916: Yuan is dead; the provinces' military governors go their own way.</summary>
+        static void WarlordEra(GameState g)
+        {
+            var w = WarNamed(g, "National Protection War");
+            if (w != null) EndWar(g, w);
+            SetGov(g, "CHI", Gov.Republic);
+            Rename(g, "CHI", "Republic of China");
+            Flag(g, "warlord_era");
+            // Zhang Zuolin in Manchuria, Yan Xishan in Shanxi, Yang Zengxin in Xinjiang, the Ma in the northwest: loyal to
+            // Peking in name; Sichuan's generals fight among themselves
+            if (Rises(g, "FNG", In(g, Manchuria), "CHI")) { Units(g, "FNG", "Mukden", UnitType.Inf, 2); Subject(g, "FNG", "CHI", SubjectKind.Autonomous); }
+            if (Rises(g, "SHX", In(g, "Shanxi"), "CHI")) Subject(g, "SHX", "CHI", SubjectKind.Autonomous);
+            if (Rises(g, "XNJ", In(g, "Xinjiang"), "CHI")) Subject(g, "XNJ", "CHI", SubjectKind.Autonomous);
+            if (Rises(g, "MAC", In(g, "Gansu", "Qinghai").Where(id => new[] { "Sining", "Hochow", "Ningsia", "Kokonor", "Tsaidam", "Golog", "Yushu", "Liangchow", "Changyeh", "Kiuchuan", "Tunhwang" }.Contains(g.Provinces[id].Name)), "CHI")) Subject(g, "MAC", "CHI", SubjectKind.Autonomous);
+            Rises(g, "SZC", In(g, "Sichuan"), "CHI");
+            if (Exists(g, "SZC")) Units(g, "SZC", "Chengtu", UnitType.Inf, 2);
+            Stability(g, "CHI", -5);
+        }
+
+        static void CivilWarBegins(GameState g)
+        {
+            // the liberated areas of 1945: the Shaan-Gan-Ning border region and the base areas behind the old Japanese lines
+            Rename(g, "CCP", "Chinese Communist Party");
+            Rises(g, "CCP", Named(g, "Yenan", "Suiteh", "Yulin", "Sinchow", "Liaochow", "Changchih", "Pingting", "Ningwu", "Chichow", "Hokien", "Tingchow",
+                    "Shunteh", "Kwangping", "Taming", "Ichow", "Tsaochow", "Laichow", "Wuting", "Hwaian", "Yencheng", "Haichow", "Yihsien", "Tsunhwa", "Jehol")
+                .Where(id => g.Provinces[id].Owner == "KMT" || g.Provinces[id].Owner == "CCP" || !Exists(g, g.Provinces[id].Owner)));
+            Capital(g, "CCP", "Yenan");
+            Free(g, "CCP");
+            // the Soviets hand the Manchurian countryside to the Communists as they withdraw
+            var soviet = In(g, Manchuria).Where(id => g.Provinces[id].Controller == "RUS" || g.Provinces[id].Owner == "RUS").ToList();
+            EndOccupation(g, soviet);
+            // and the Manchurian countryside, where Lin Biao's army takes the arsenals the Soviets leave behind
+            Rises(g, "CCP", Named(g, "Harbin", "Tsitsihar", "Suihwa", "Kirin", "Yenki", "Ninguta", "Sansing", "Aigun", "Mergen", "Huma", "Lahasusu").Where(id => g.Provinces[id].Owner == "KMT" || g.Provinces[id].Owner == "MAN" || g.Provinces[id].Controller == "RUS"));
+            Units(g, "CCP", Owns(g, "CCP", "Harbin") ? "Harbin" : "Yenan", UnitType.Inf, 10);
+            Units(g, "CCP", Owns(g, "CCP", "Harbin") ? "Harbin" : "Yenan", UnitType.Art, 2);
+            Units(g, "CCP", "Yenan", UnitType.Inf, 3);
+            foreach (var nm in new[] { "Ichow", "Sinchow", "Hokien", "Hwaian", "Changchih" }) if (Owns(g, "CCP", nm)) Units(g, "CCP", nm, UnitType.Inf, 3);
+            Manpower(g, "CCP", 1_500_000);
+            // the base areas feed and arm their own armies
+            foreach (var nm in new[] { "Harbin", "Kirin", "Ichow", "Changchih", "Hokien", "Hwaian", "Sinchow" }) BaseArea(g, "CCP", nm);
+            var war = DeclareWar(g, "KMT", "CCP", new WarOptions { Name = "Chinese Civil War", Isolated = true, Total = true });
+            if (war != null) Flag(g, "civil_war", war.Id);
+            // eight years of war, inflation and corruption have hollowed out the Nationalist armies; the PLA is a different
+            // army from the guerrillas of 1937
+            AddModifier(g, "KMT", "kmt_decay", "Inflation and Corruption", 48, new Mods { Atk = -0.25, Def = -0.2, Org = -0.3 });
+            AddModifier(g, "CCP", "pla", "The People's Liberation Army", 60, new Mods { Atk = 0.3, Def = 0.15, Org = 0.4 });
+            // the peasants who were given land fight to keep it: Yenan can fall (March 1947) without the party suing for peace
+            AddModifier(g, "CCP", "land_to_the_tiller", "Land to the Tiller", 60, new Mods { WarSupport = 20 });
+            CommunistResolve(g);
+        }
+
+        /// <summary>August 1945: what Japan gives up, and to whom.</summary>
+        static void JapanSurrenders(GameState g, War war)
+        {
+            // the puppet states are wound up into the Republic (and any other regime Tokyo set up on Chinese soil)
+            var china = new HashSet<int>(In(g, Setup.ChinaRegions.ToArray()));
+            var puppets = new[] { "MAN", "MNG", "RNG" }.Concat(g.Nations.Values.Where(n => n.Alive && n.Overlord == "JAP" && n.Tag != g.Player
+                && g.Provinces.Any(p => p != null && p.Owner == n.Tag && china.Contains(p.Id))).Select(n => n.Tag)).Distinct().ToList();
+            foreach (var x in puppets) if (Exists(g, x)) Annex(g, x, Exists(g, "KMT") ? "KMT" : "CHI");
+            if (Exists(g, "KMT")) foreach (var nm in new[] { "Taihoku", "Shinchiku", "Taichu", "Tainan", "Takao", "Karenko" }) CedeIfOwned(g, new[] { nm }, "JAP", "KMT");
+            CedeIfOwned(g, new[] { "Korsakov", "Etorofu" }, "JAP", "RUS");
+            CedeIfOwned(g, new[] { "Port Arthur" }, "JAP", "RUS");
+            CedeIfOwned(g, new[] { "Koror", "Saipan" }, "JAP", "USA");
+            if (Exists(g, "KMT")) CedeIfOwned(g, new[] { "Tsingtao" }, "JAP", "KMT");
+            // Korea divided at the 38th parallel
+            var korea = In(g, "Korea").Where(id => g.Provinces[id].Owner == "JAP").ToList();
+            var north = korea.Where(id => new[] { "Pyongyang", "Uiju", "Kanggye", "Hamhung", "Chongjin", "Haeju" }.Contains(g.Provinces[id].Name)).ToList();
+            var south = korea.Except(north).ToList();
+            if (north.Count > 0 && Release(g, "NKO", "JAP", north)) Subject(g, "NKO", "RUS", SubjectKind.Client);
+            if (south.Count > 0 && Release(g, "SKO", "JAP", south)) Subject(g, "SKO", "USA", SubjectKind.Client);
+            // the Soviets stay in Manchuria for the winter
+            var held = In(g, Manchuria).Where(id => g.Provinces[id].Controller == "RUS").ToList();
+            EndWar(g, war);
+            if (Exists(g, "RUS")) Occupy(g, held, "RUS", 1946, 5);
+            // Japan under occupation: a constitutional monarchy, the army disbanded
+            SetGov(g, "JAP", Gov.ConstitutionalMonarchy);
+            foreach (var u in g.Units.Values.Where(u => u.Owner == "JAP" && g.Provinces[u.Prov].Owner != "JAP").ToList()) g.Units.Remove(u.Id);
+            DisbandTo(g, "JAP", 4);
+            Cache.TouchUnits(g);
+            if (Exists(g, "KMT")) { Stability(g, "KMT", 15); WarSupport(g, "KMT", -20); Capital(g, "KMT", "Nanking"); }
+            Flag(g, "japan_surrendered");
+        }
+
+        /// <summary>The soviet is lost; what is left of the Red Army reaches the loess hills of northern Shaanxi.</summary>
+        static void RedArmyEscapes(GameState g)
+        {
+            var bases = Named(g, "Yenan", "Suiteh", "Yulin");
+            string to = Exists(g, "KMT") ? "KMT" : "CHI";
+            foreach (var p in g.Provinces.Where(p => p != null && p.Id > 0 && p.Owner == "CCP" && !bases.Contains(p.Id)).ToList()) Diplomacy.TransferProvince(g, p.Id, to);
+            foreach (int id in bases) if (g.Provinces[id].Owner != "CCP") Diplomacy.TransferProvince(g, id, "CCP");
+            int y = P(g, "Yenan");
+            foreach (var u in g.Units.Values.Where(u => u.Owner == "CCP").ToList()) { u.Prov = y; u.Path.Clear(); u.Order = null; u.Battle = 0; u.EdgeKm = 0; u.Transit = null; u.Str = Math.Min(u.Str, 50); }
+            DisbandTo(g, "CCP", 3);
+            Capital(g, "CCP", "Yenan");
+            Rename(g, "CCP", "Chinese Communist Party");
+            CommunistResolve(g);
+            Flag(g, "long_march", g.Now);
+            Flag(g, "yanan");
+            Cache.TouchUnits(g);
+            News(g, "The Long March", "Encircled and outnumbered, the Red Army has broken out and marched ten thousand kilometres to northern Shaanxi. Of the eighty-six thousand who set out, eight thousand arrive. In the caves round Yan'an the Communists will rebuild.", "war");
         }
 
         static void GreatDepression(GameState g)
@@ -1083,8 +2312,10 @@ namespace IronFront.Core.Data
             g.Flags["depression"] = 1;
             foreach (var n in g.Nations.Values.Where(x => x.Alive).ToList())
             {
-                AddModifier(g, n.Tag, "depression", "Great Depression", 54, new Mods { Gdp = -0.25, Industry = -0.2, Tax = -0.1 });
-                Stability(g, n.Tag, -10);
+                // China's silver currency shields it at first (the silver crisis comes in 1934)
+                double hit = n.Tag == "KMT" || n.Tag == "CHI" ? 0.08 : 0.25;
+                AddModifier(g, n.Tag, "depression", "Great Depression", 54, new Mods { Gdp = -hit, Industry = -hit * 0.8, Tax = -0.1 });
+                Stability(g, n.Tag, n.Tag == "KMT" || n.Tag == "CHI" ? -3 : -10);
             }
         }
 
@@ -1093,118 +2324,59 @@ namespace IronFront.Core.Data
             if (Diplomacy.CapitulationHooks.Count > 0) return;
             Diplomacy.CapitulationHooks.Add((g, war, loser) =>
             {
-                if (war.Name == "Second Boer War" && (loser == "TRA" || loser == "ORA"))
+                if (war.Id == (int)g.GetFlag("sino_japanese_war") && loser == "JAP") { JapanSurrenders(g, war); return true; }
+                // a scripted war whose defenders give up before the objective falls ends in its historical settlement
+                if (war.Goal != null && war.Goal.EventOnWin != null && !war.Goal.Fired && Q.SideOf(war, loser) == 'D' && Events.ById.ContainsKey(war.Goal.EventOnWin))
                 {
-                    BoerAnnex(g);
-                    News(g, "Treaty of Vereeniging", "The Boer republics have surrendered and are annexed to the British Empire.", "peace");
+                    war.Goal.Fired = true;
+                    string tag = war.Goal.EventTag != null && Exists(g, war.Goal.EventTag) ? war.Goal.EventTag : loser;
+                    Events.Trigger(g, war.Goal.EventOnWin, tag);
+                    if (g.Wars.Contains(war)) EndWar(g, war);
                     return true;
                 }
-                if (war.Name == "Second Boer War" && loser == "GBR")
+                if (war.Name == "Boxer Rebellion" && loser == "CHI") { BoxerProtocol(g); return true; }
+                if (war.Name == "Philippine–American War" && loser == "PHI")
                 {
-                    var t = new PeaceTerms();
-                    t.Cede.Add((P(g, "Kimberley"), "ORA"));
-                    t.Cede.Add((P(g, "Natal"), "TRA"));
-                    Diplomacy.EndWar(g, war, t);
+                    EndWar(g, war);
+                    Annex(g, "PHI", "USA");
+                    News(g, "The Philippine–American War Ends", "The last of the republic's generals have surrendered. The archipelago is an American colony.", "peace");
                     return true;
                 }
-                if (war.Id != (int)g.GetFlag("great_war")) return false;
-                if (loser == "GER" && Q.SideOf(war, "GER") != '\0') { Versailles(g, war); return true; }
-                if (loser == "AUH" && Q.SideOf(war, "AUH") != '\0' && (war.Attackers.Count > 1 || war.Defenders.Count > 1)) { DissolveAustria(g, war); return true; }
-                if (loser == "OTT" && Q.SideOf(war, "OTT") != '\0') { Sevres(g, war); return true; }
+                if (war.Name == "Xinhai Revolution" && loser == "CHI")
+                {
+                    // the dynasty falls outright: the revolution takes all
+                    EndWar(g, war);
+                    Annex(g, "CHI", "KMT");
+                    Rename(g, "KMT", "Republic of China");
+                    Capital(g, "KMT", "Nanking");
+                    Flag(g, "abdication");
+                    return true;
+                }
+                if (war.Id == (int)g.GetFlag("civil_war") && loser == "KMT")
+                {
+                    // the mainland to the Communists; the Nationalists hold out on Taiwan if they have it
+                    EndWar(g, war);
+                    var taiwan = new HashSet<int>(In(g, "Taiwan"));
+                    foreach (var p in g.Provinces.Where(p => p != null && p.Id > 0 && p.Owner == "KMT" && !taiwan.Contains(p.Id)).ToList()) Diplomacy.TransferProvince(g, p.Id, "CCP");
+                    WarlordsGoOver(g);
+                    if (Count(g, "KMT") == 0) Annex(g, "KMT", "CCP"); else Capital(g, "KMT", "Taihoku");
+                    return true;
+                }
+                if (war.Name == "Encirclement Campaigns" && loser == "CCP" && g.Now >= new GameDate(1934, 10).Index && g.Date.Y < 1937)
+                {
+                    // the Red Army is never quite destroyed: it breaks out and marches to the northwest
+                    EndWar(g, war);
+                    RedArmyEscapes(g);
+                    return true;
+                }
+                if (war.Id == (int)g.GetFlag("civil_war") && loser == "CCP")
+                {
+                    EndWar(g, war);
+                    Annex(g, "CCP", "KMT");
+                    return true;
+                }
                 return false;
             });
-        }
-
-        static void Versailles(GameState g, War war)
-        {
-            var winners = Q.SideOf(war, "GER") == 'A' ? war.Defenders.ToList() : war.Attackers.ToList();
-            bool Win(string x) => winners.Contains(x) && Exists(g, x);
-            foreach (var t in (Q.SideOf(war, "GER") == 'A' ? war.Attackers : war.Defenders).Where(x => x != "GER").ToList())
-            {
-                if (t == "AUH") DissolveAustria(g, war, true);
-                else if (t == "OTT") Sevres(g, war, true);
-            }
-            if (Win("FRA")) CedeIfOwned(g, new[] { "Strasbourg", "Metz" }, "GER", "FRA");
-            CedeIfOwned(g, new[] { "Hadersleben" }, "GER", "DEN");
-            var polish = new[] { "Posen", "Danzig", "Kattowitz" }.Select(n => P(g, n)).Where(id => g.Provinces[id].Owner == "GER").ToList();
-            if (polish.Count > 0) Release(g, "POL", "GER", polish);
-            var colonies = new (string[] names, string to)[]
-            {
-                (new[] { "Togoland", "Duala", "Yaoundé", "Garoua", "East Kamerun" }, "FRA"),
-                (new[] { "Dar es Salaam", "Tabora", "Kilimanjaro", "Mwanza", "Dodoma", "Mbeya", "Lindi", "Windhoek", "Lüderitz", "Ovamboland", "Gobabis", "Kaiser-Wilhelmsland", "New Britain" }, "GBR"),
-                (new[] { "Ruanda-Urundi" }, "BEL"),
-                (new[] { "Tsingtao" }, "JAP"),
-            };
-            foreach (var (names, to) in colonies)
-            {
-                string target = Win(to) ? to : winners.FirstOrDefault(w => Exists(g, w) && g.Nations[w].Major) ?? to;
-                CedeIfOwned(g, names, "GER", target);
-            }
-            AddReparations(g, "GER", winners.Contains("FRA") ? "FRA" : winners[0], 0.15, 150);
-            if (Win("GBR")) AddReparations(g, "GER", "GBR", 0.08, 150);
-            AddModifier(g, "GER", "versailles", "Versailles Diktat", 180, new Mods { Stability = -8 });
-            Pop(g, "GER", Ideology.Nat, 12);
-            Pop(g, "GER", Ideology.Soc, 8);
-            if (g.Nations["GER"].Gov != Gov.Communist) SetGov(g, "GER", Gov.Republic);
-            DisbandTo(g, "GER", 7);
-            Naval.SetShips(g, "GER", ShipType.BB, 6);
-            Naval.SetShips(g, "GER", ShipType.SUB, 0);
-            Naval.SetShips(g, "GER", ShipType.CV, 0);
-            foreach (AirType t in Enum.GetValues(typeof(AirType))) Air.RemoveWings(g, "GER", t, 999);
-            var w2 = g.Wars.FirstOrDefault(x => x.Id == war.Id);
-            if (w2 != null) Diplomacy.EndWar(g, w2, new PeaceTerms());
-            g.Flags["world_war"] = 0;
-            g.Flags["versailles"] = 1;
-            News(g, "The Treaty of Versailles",
-                "In the Hall of Mirrors, Germany signs the peace. Alsace-Lorraine returns to France, Poland is reborn, the German colonies are divided among the victors, the army is cut to 100,000 men and Germany must pay 132 billion gold marks in reparations. Many Germans call it a \"Diktat\" — and swear it will not stand.", "peace");
-        }
-
-        static void DissolveAustria(GameState g, War war, bool silent = false)
-        {
-            var winners = Q.SideOf(war, "AUH") == 'A' ? war.Defenders.ToList() : war.Attackers.ToList();
-            bool Won(string x) => winners.Contains(x) && Exists(g, x);
-            List<int> ByCore(string tag) => g.Provinces.Where(p => p != null && p.Id > 0 && p.Owner == "AUH" && p.Cores.Contains(tag)).Select(p => p.Id).ToList();
-            if (Won("ITA")) foreach (int id in ByCore("ITA")) Diplomacy.TransferProvince(g, id, "ITA");
-            if (Exists(g, "ROM")) foreach (int id in ByCore("ROM")) Diplomacy.TransferProvince(g, id, "ROM");
-            if (Exists(g, "POL")) foreach (int id in ByCore("POL")) Diplomacy.TransferProvince(g, id, "POL");
-            else Release(g, "POL", "AUH", ByCore("POL"));
-            if (Exists(g, "SER"))
-            {
-                foreach (int id in ByCore("YUG")) Diplomacy.TransferProvince(g, id, "SER");
-                Rename(g, "SER", "Yugoslavia", "#7a6fb5", "Yugoslav");
-            }
-            Release(g, "CZE", "AUH", ByCore("CZE"));
-            Release(g, "HUN", "AUH", ByCore("HUN"));
-            var rest = g.Provinces.Where(p => p != null && p.Id > 0 && p.Owner == "AUH").Select(p => p.Id).ToList();
-            Release(g, "AUS", "AUH", rest);
-            if (Exists(g, "AUH")) Annex(g, "AUH", "AUS");
-            if (Exists(g, "AUS")) AddReparations(g, "AUS", winners.FirstOrDefault(w => Exists(g, w) && g.Nations[w].Major) ?? winners[0], 0.1, 120);
-            if (!silent)
-            {
-                var w = g.Wars.FirstOrDefault(x => x.Id == war.Id);
-                if (w != null && Q.SideOf(w, "AUH") != '\0') Diplomacy.LeaveWar(g, w, "AUH");
-                News(g, "The Dual Monarchy Dissolves", "Austria-Hungary has fallen apart. Czechoslovakia, Hungary and Austria declare independence; the South Slavs unite with Serbia in a new Kingdom of Yugoslavia; Galicia goes to Poland and Transylvania to Romania.", "revolution");
-            }
-        }
-
-        static void Sevres(GameState g, War war, bool silent = false)
-        {
-            var winners = Q.SideOf(war, "OTT") == 'A' ? war.Defenders.ToList() : war.Attackers.ToList();
-            string Pick(string pref) => winners.Contains(pref) && Exists(g, pref) ? pref : winners.FirstOrDefault(w => Exists(g, w) && g.Nations[w].Major) ?? pref;
-            var mandatesGb = new[] { "Baghdad", "Mosul", "Basra", "Jerusalem", "Amman" };
-            var mandatesFr = new[] { "Aleppo", "Damascus", "Beirut", "Deir ez-Zor" };
-            CedeIfOwned(g, mandatesGb, "OTT", Pick("GBR"));
-            CedeIfOwned(g, mandatesFr, "OTT", Pick("FRA"));
-            CedeIfOwned(g, new[] { "Mecca", "Medina", "Tabuk", "Asir", "Hasa", "Qatar", "Sana'a" }, "OTT", Exists(g, "ARA") ? "ARA" : Pick("GBR"));
-            if (Exists(g, "GRE")) CedeIfOwned(g, new[] { "Smyrna", "Adrianople" }, "OTT", "GRE");
-            foreach (var nm in mandatesGb.Concat(mandatesFr)) { var p = g.Provinces[P(g, nm)]; if (p.Owner != "OTT") p.Colony = true; }
-            g.Flags["sevres"] = 1;
-            if (!silent)
-            {
-                var w = g.Wars.FirstOrDefault(x => x.Id == war.Id);
-                if (w != null && Q.SideOf(w, "OTT") != '\0') Diplomacy.LeaveWar(g, w, "OTT");
-                News(g, "The Treaty of Sèvres", "The Ottoman Empire is partitioned. Mesopotamia and Palestine become British mandates, Syria and Lebanon French; the Hejaz goes to the Arabs and Smyrna to Greece.", "peace");
-            }
         }
     }
 }

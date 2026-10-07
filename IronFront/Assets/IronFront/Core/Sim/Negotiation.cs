@@ -470,7 +470,7 @@ namespace IronFront.Core.Sim
                 case DealKind.Demilitarize: return $"{gv} demilitarises {string.Join(", ", it.Provs.Take(4).Select(x => g.Provinces[x].Name))}{(it.Provs.Count > 4 ? $" and {it.Provs.Count - 4} more" : "")} for {Math.Max(1, it.Months / 12)} years";
                 case DealKind.Occupation: return $"{rv} occupies {string.Join(", ", it.Provs.Take(4).Select(x => g.Provinces[x].Name))}{(it.Provs.Count > 4 ? $" and {it.Provs.Count - 4} more" : "")} for {Math.Max(1, it.Months / 12)} years";
                 case DealKind.GovernmentChange: return $"{gv} adopts a new government: {Names.GovNames[(Gov)(int)it.Value]}";
-                case DealKind.Subject: return $"{gv} becomes a {SubjectNames[(int)it.Value].ToLower()} of {rv}";
+                case DealKind.Subject: return $"{gv} becomes {Names.A(SubjectNames[(int)it.Value])} {SubjectNames[(int)it.Value].ToLower()} of {rv}";
                 case DealKind.Annex: return $"{gv} is annexed by {rv}";
             }
             return it.Kind.ToString();
@@ -825,7 +825,7 @@ namespace IronFront.Core.Sim
             if (n.Faction != null && kind != SubjectKind.Autonomous) Diplomacy.LeaveFaction(g, tag);
             if (!g.Nations[overlord].Access.Contains(tag)) g.Nations[overlord].Access.Add(tag);
             if (!n.IntelShare.Contains(overlord)) n.IntelShare.Add(overlord);
-            GameLog.Add(g, $"{n.Name} becomes a {SubjectNames[(int)kind].ToLower()} of {Names.Nation(g, overlord)}.", LogKind.Diplo, n.Capital, tag, overlord);
+            GameLog.Add(g, $"{n.Name} becomes {Names.A(SubjectNames[(int)kind])} {SubjectNames[(int)kind].ToLower()} of {Names.Nation(g, overlord)}.", LogKind.Diplo, n.Capital, tag, overlord);
             g.Flags["mapDirty"] = 1;
         }
 

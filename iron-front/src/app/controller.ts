@@ -5,9 +5,11 @@ import { store, atWar, sameFaction, warAllies, provName, type ContextMenu, type 
 import { getSave, putSave } from './saves';
 import { FleetLayer } from '../render/fleets';
 import { AirLayer, MISSION_LABEL } from '../render/air';
-import { loadWorld, MAP_W, nearestCopy, pxToWorld, worldToPx, type MapData } from '../map/world';
+import { loadWorld, lonLatToPx, MAP_W, nearestCopy, pxToWorld, worldToPx, WORLD_W, WRAPS, type MapData } from '../map/world';
 import { MapRenderer } from '../render/MapRenderer';
 import { TownLayer } from '../render/towns';
+import { BridgeLayer } from '../render/bridges';
+import { ForestLayer } from '../render/trees';
 import { PLOT_PX, StructureLayer } from '../render/structures';
 import { WeatherFx } from '../render/weather';
 import { coastDistance, elevation } from '../render/ground';
@@ -18,7 +20,7 @@ import { loadModels } from '../render/models';
 import { initRoutes, route, routeFromPts, seat, setCustomShapes, slice } from '../render/routes';
 import { K, NET_COLORS, NET_WIDTH, networkLayer, networkMaterial } from '../render/network';
 import type { LineSpec } from '../render/lines';
-import { FLAG_ATTACK, FLAG_FAR, FLAG_FOG, FLAG_MOVE, FLAG_OUTDATED, FLAG_STRIPES, FLAG_SUBJECT, FLAG_UNKNOWN } from '../render/terrain';
+import { FLAG_ATTACK, FLAG_FAR, FLAG_FOG, FLAG_MOVE, FLAG_OUTDATED, FLAG_STRIPES, FLAG_UNKNOWN } from '../render/terrain';
 import { call, startEngine, tryCall } from '../engine';
 import type { BattleView, BuildOptionsView, Catalog, FleetView, ReachResult, RoadLink, RouteQuote, RoutePreview, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
 import { COMMAND_LABEL, cursorFor, type CommandKind } from '../ui/cursors';
@@ -26,6 +28,8 @@ import { fmtDate, money } from '../ui/fmt';
 
 let renderer: MapRenderer | null = null;
 let towns: TownLayer | null = null;
+let bridges: BridgeLayer | null = null;
+let forests: ForestLayer | null = null;
 let structures: StructureLayer | null = null;
 let weather: WeatherFx | null = null;
 if (import.meta.env.DEV) Object.assign(window as any, { __store: store, __focusPx: (x: number, y: number, h?: number) => focusPx(x, y, h), __act: (m: string, a: object) => act(m, a) }); // for the browser tests
@@ -75,7 +79,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   initRoutes(map);
   store.set({ loadingStage: 'Starting the engine' });
   await Promise.all([startEngine(), loadModels()]);
-  store.set({ loadingStage: 'Reading the almanacs of 1900' });
+  store.set({ loadingStage: 'Reading the almanacs of 1912' });
   store.cat = await call<Catalog>('init', { meta: map.metaJson });
   store.v = await call<View>('template');
   store.set({ loadingStage: 'Raising the mountains' });
@@ -83,6 +87,10 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   renderer = new MapRenderer(canvas, map);
   towns = new TownLayer(renderer, map);
   structures = new StructureLayer(renderer);
+  bridges = new BridgeLayer(map);
+  renderer.scene.add(bridges.group);
+  forests = new ForestLayer(map, renderer.terrain, renderer.quality);
+  renderer.scene.add(forests.group);
   weather = new WeatherFx(renderer, map, renderer.terrain);
   if (import.meta.env.DEV) (window as any).__weather = weather;
   towns.setCatalog(store.cat);
@@ -112,15 +120,22 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     air!.frame(t, h);
     towns!.frame(t, h, canvas.clientHeight, units!.figure);
     structures!.frame();
+    bridges!.frame(h);
+    forests!.frame(renderer!.rig.target.x, renderer!.rig.target.y, h);
     weather!.frame(dt, t);
     placeWaypoints();
     labels!.frame();
     names!.frame(h, towns!.scale);
+    clockOfDay(dt);
     netMat.uniforms.uPx.value = renderer!.pxWorld();
     netMat.uniforms.uTime.value = t;
     netMat.uniforms.uNear.value = THREE.MathUtils.clamp((60 - h) / 40, 0, 1);
     netMat.uniforms.uFocus.value = store.ui.roads.on ? 1 : 0;
-    if (store.ui.screen === 'menu') renderer!.rig.goalTarget.x += dt * 1.6;
+    if (store.ui.screen === 'menu') {
+      // behind the menu the camera drifts over the map (round the world, or back and forth over a regional map)
+      if (WRAPS) renderer!.rig.goalTarget.x += dt * 1.6;
+      else renderer!.rig.goalTarget.x = Math.sin(t * 0.03) * WORLD_W * 0.22;
+    }
   });
   bindInput(canvas);
   syncAll(true);
@@ -143,9 +158,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
   if (bench) (await import('./bench')).runBench(bench);
   const cam = params.get('cam')?.split(',').map(Number);
   if (cam && cam.length === 3) {
-    const px = ((cam[0] + 180) / 360) * map.width;
-    const yTop = 1.25 * Math.log(Math.tan(Math.PI / 4 + (0.4 * 80 * Math.PI) / 180));
-    const py = (yTop - 1.25 * Math.log(Math.tan(Math.PI / 4 + (0.4 * cam[1] * Math.PI) / 180))) * (map.width / (2 * Math.PI));
+    const [px, py] = lonLatToPx(cam[0], cam[1]);
     const [x, z] = pxToWorld(px, py);
     renderer.rig.jump(x, z, cam[2]);
   }
@@ -194,7 +207,7 @@ export async function newGame(tag: Tag, historical: boolean) {
   const def = store.cat?.nations.find((d) => d.tag === tag);
   store.v!.pending.unshift({
     id: -1, kind: 'Notice', title: `${n.name}, ${fmtDate(v.date)}`, pic: 'politics', subject: tag, news: false,
-    desc: `${def?.desc ?? ''}\n\nThe new century begins. Great powers race for industry, colonies and allies; in fourteen years the world may go to war. Guide ${n.name} through the age of empires and total war — the calendar does not stop in 1945.\n\nThe clock is paused. Press Space (or the play button) to let the days run, and choose a speed. Click a province to select the divisions in it; right-click to march or attack. Divisions travel only by road, rail and ferry; set them to march, rest or dig in from the army panel.`,
+    desc: `${def?.desc ?? ''}\n\nThe Republic begins. The great powers race for industry, colonies and allies; in two years the world may go to war. Guide ${n.name} through the age of empires and total war — the calendar does not stop in 1945.\n\nThe clock is paused. Press Space (or the play button) to let the days run, and choose a speed. Click a province to select the divisions in it; right-click to march or attack. Divisions travel only by road, rail and ferry; set them to march, rest or dig in from the army panel.`,
     options: [{ label: 'To work', tooltip: null }],
   });
   store.bump();
@@ -234,7 +247,7 @@ export async function toSelect() {
   store.v = await call<View>('template');
   store.set({ screen: 'select', panel: null, selectedProv: 0, selectedUnits: [] });
   syncAll(true);
-  previewNation(store.ui.pickNation ?? 'GER');
+  previewNation(store.ui.pickNation ?? 'CHI');
 }
 
 export async function saveGame(silent = false) {
@@ -513,7 +526,10 @@ export function selectUnits(ids: number[], formation?: number) {
   air?.setSelected(0);
   towns?.setSelected(0);
   const f = formation ?? store.v?.units.find((u) => u.id === ids[0])?.f ?? 0;
-  store.set({ selectedUnits: ids, armyFocus: { formation: f, division: 0, brigade: -1, battalion: -1 } });
+  // (as in HOI4, the selected troops' panel and a department window share the left of the screen: troops chosen on the
+  // map close the window)
+  const panel = ids.length && store.ui.panel && store.ui.panel !== 'roads' ? null : store.ui.panel;
+  store.set({ selectedUnits: ids, armyFocus: { formation: f, division: 0, brigade: -1, battalion: -1 }, panel });
   refreshReach();
   syncUnits();
 }
@@ -739,8 +755,30 @@ function stackContext(prov: number, ev: MouseEvent, f: number, owner: Tag) {
   const v = store.v;
   if (!v || !myReady().length) return;
   if (owner !== v.player) {
-    if (atWar(v.player!, owner)) orderTo(prov);
-    else store.toast(`Those are ${v.nations[owner]?.adj ?? owner} troops: we are not at war with them.`, 'bad');
+    if (!atWar(v.player!, owner)) { store.toast(`Those are ${v.nations[owner]?.adj ?? owner} troops: we are not at war with them.`, 'bad'); return; }
+    // an enemy force: attack the province it holds (HOI4), or go after the force itself wherever it goes
+    const theirs = v.units.filter((u) => u.prov === prov && u.owner === owner && (f <= 0 || u.f === f));
+    const lead = theirs.sort((a, b) => (b.str ?? 0) - (a.str ?? 0))[0];
+    const name = (f > 0 ? v.formations?.find((x) => x.id === f)?.name : null) ?? lead?.name ?? `the ${v.nations[owner]?.adj ?? owner} troops`;
+    const sel = myReady();
+    openMenu({
+      x: ev.clientX, y: ev.clientY,
+      title: `${v.nations[owner]?.name ?? owner} — ${name}`,
+      items: [
+        { label: `Attack ${provName(prov)}`, hint: 'Attack the province: the battle is fought from where our troops stand, and they march in once it is won', run: () => orderTo(prov) },
+        {
+          label: `Attack ${name}`, hint: 'Go after this force: attack it here, and if it falls back, pursue it and attack again until it is destroyed',
+          disabled: lead ? null : 'No division to target',
+          run: async () => {
+            const res = await tryCall<{ msg: string | null; view: Update }>('orderHunt', { units: sel.map((u) => u.id), target: lead!.id });
+            if (res.data?.view) applyUpdate(res.data.view, 400);
+            store.toast(res.ok ? res.data?.msg ?? 'Done.' : res.error ?? 'Cannot attack it.', res.ok ? 'info' : 'bad');
+            clearPreview();
+          },
+        },
+        { label: 'Cancel', hint: 'Give no order', run: () => undefined },
+      ],
+    });
     return;
   }
   const targetUnits = v.units.filter((u) => u.f === f && u.prov === prov).map((u) => u.id);
@@ -1303,6 +1341,34 @@ export function clearDraw() {
   syncMap();
 }
 
+// ---- the hour and the season -------------------------------------------------------------------------------------
+
+let dayKey = '';
+/** How far through the day the clock is (0 midnight … 1), at 120°E. */
+let dayPhase = 0.4;
+
+/**
+ * Day and night sweep over the map with the game clock, as in Hearts of Iron: the hours run through each day while time
+ * runs (frozen while paused). At the faster speeds, when a day flashes past in a fraction of a second, the night is
+ * drawn fainter and then not at all, so the map does not strobe.
+ */
+function clockOfDay(dt: number) {
+  if (!renderer) return;
+  const d = store.v?.date;
+  const key = d ? `${d.y}-${d.m}-${d.d ?? 1}` : '';
+  const sp = store.ui.screen === 'game' ? store.ui.clock.speed : 0;
+  if (key !== dayKey) {
+    if (dayKey && dayPhase > 0.5) dayPhase = 0;
+    dayKey = key;
+  } else if (sp > 0) dayPhase = Math.min(0.999, dayPhase + (dt * 1000) / SPEEDS[sp]);
+  renderer.hour = dayPhase * 24;
+  const len = sp > 0 ? SPEEDS[sp] : SPEEDS[1];
+  renderer.nightK = store.ui.screen === 'game' ? 0.9 * THREE.MathUtils.smoothstep(len, 250, 1200) : 0;
+  // midwinter in mid-January, high summer in mid-July
+  const month = d ? d.m - 1 + ((d.d ?? 15) - 1) / 30 : 0;
+  renderer.winter = Math.max(0, Math.cos(((month - 0.5) / 12) * Math.PI * 2));
+}
+
 // ---- network drawing ------------------------------------------------------------------------------------------
 
 /** Rebuild the network layer: road classes and railways, or in the traffic views the flows they carry. */
@@ -1357,6 +1423,7 @@ export async function syncRoads(force = false) {
   network = networkLayer(lines, netMat, 4);
   renderer.scene.add(network);
   renderer.showOnMinimap(network);
+  bridges?.update(roadLinks, (a, b) => route(a, b).pts);
   renderer.invalidate();
 }
 
@@ -1551,10 +1618,9 @@ export function syncMap() {
       else if (lv === 1) flags |= FLAG_OUTDATED;
       else if (lv === 2) flags |= FLAG_FOG;
     } else if (visible && !visible.has(id)) flags |= FLAG_FOG;
-    const ov = v.nations[owner]?.overlord;
-    if (ov && controller === owner && (mode === 'political' || mode === 'diplomatic')) flags |= FLAG_SUBJECT;
+    // (only occupied ground is striped, in the occupier's colour, as in HOI4: a subject's own land is plain)
     A[i + 3] = flags;
-    const cc = col(ov && controller === owner ? ov : controller);
+    const cc = col(controller);
     B[i] = cc[0];
     B[i + 1] = cc[1];
     B[i + 2] = cc[2];
@@ -1768,12 +1834,18 @@ function bindInput(canvas: HTMLCanvasElement) {
       if (e.key.toLowerCase() === 's') { e.preventDefault(); saveGame(); }
       return;
     }
+    // 1–5 set the game speed (as in HOI4, and as the clock's tooltips say); Shift+1–6 the map modes
     const modes: MapMode[] = ['political', 'diplomatic', 'industry', 'terrain', 'government', 'resources'];
-    const n = parseInt(e.key, 10);
-    if (n >= 1 && n <= modes.length) setMapMode(modes[n - 1]);
+    const n = e.code?.startsWith('Digit') ? parseInt(e.code.slice(5), 10) : parseInt(e.key, 10);
+    if (e.shiftKey && n >= 1 && n <= modes.length) { if (store.ui.roads.on) toggleRoads(false); setMapMode(modes[n - 1]); return; }
+    if (!e.shiftKey && n >= 1 && n <= 5) { setSpeed(n); return; }
     // the departments (letters, and F1–F6 as in other grand strategy games), the globe's registers, build mode
-    const panelKeys: Record<string, Panel> = { c: 'council', r: 'research', l: 'laws', i: 'spies', t: 'economy', p: 'diplomacy', F1: 'council', F2: 'research', F3: 'laws', F4: 'spies', F5: 'economy', F6: 'diplomacy' };
-    const dockKeys: Record<string, UIState['dock']> = { f: 'factions', g: 'land', n: 'sea', v: 'air', x: 'wars', m: 'modes' };
+    // (the keys the department buttons show in their tooltips: letters, and F1–F9 as in other grand strategy games)
+    const panelKeys: Record<string, Panel> = {
+      c: 'council', r: 'research', l: 'laws', i: 'spies', t: 'economy', p: 'diplomacy',
+      F1: 'government', F2: 'council', F3: 'laws', F4: 'research', F5: 'diplomacy', F6: 'spies', F7: 'trade', F8: 'military', F9: 'forces',
+    };
+    const dockKeys: Record<string, UIState['dock']> = { f: 'factions', g: 'land', n: 'sea', v: 'air', x: 'wars' };
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (store.ui.build) {
       if (k === 'r' || k === 'q' || k === 'e') { buildRot = (buildRot + (k === 'q' ? -45 : 45) + 360) % 360; if (lastHover) buildHover(lastHover.hit, lastHover.x, lastHover.y); return; }
@@ -1782,6 +1854,7 @@ function bindInput(canvas: HTMLCanvasElement) {
     }
     if (panelKeys[k] && !store.ui.build) { e.preventDefault(); store.set({ panel: store.ui.panel === panelKeys[k] ? null : panelKeys[k], profile: false }); }
     else if (dockKeys[k] && !store.ui.build) store.set({ dock: store.ui.dock === dockKeys[k] ? null : dockKeys[k] });
+    else if (k === 'm') setMapMode(modes[(modes.indexOf(store.ui.mapMode) + 1) % modes.length]);
     else if (k === 'b') enterBuildMode();
     else if (k === 'z' && myCommandable().length) stopSelected();
     else if (k === 'o') toggleRoads();

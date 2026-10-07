@@ -74,6 +74,9 @@ namespace IronFront.Core.Sim
         static readonly HashSet<string> Appointed = new HashSet<string>
         {
             "JAP", "AUH", "OTT", "CHI", "RUS", "PER", "SIA", "ETH", "AFG", "NEP", "SAU", "YEM", "ARA", "MON", "KOR", "MOR", "EGY", "OMA", "TIB", "IRQ",
+            // China's parties, cliques and client regimes: none of them answered to a ballot box before 1947
+            "KMT", "CCP", "ANH", "ZHI", "FNG", "SHX", "GXI", "YUN", "SZC", "GMJ", "MAC", "XNJ", "MAN", "MNG", "RNG", "ETR", "TUV",
+            "PHI", "BHU", "VNM", "NKO", "SKO", "BRM", "INS",
         };
 
         /// <summary>A government answerable to elections (the head and governing party come from the ballot box).</summary>

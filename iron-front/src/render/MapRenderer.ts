@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { WORLD_H, WORLD_W, worldToPx, wrapX, type MapData } from '../map/world';
+import { WORLD_H, WORLD_W, WRAPS, worldToPx, wrapX, type MapData } from '../map/world';
 import { groundAt, raycastGround } from './ground';
 import { Terrain } from './terrain';
 import { borderLayer, riverLayer } from './lines';
+import { CloudDeck } from './sky';
 
 export interface PickResult {
   prov: number;
@@ -14,6 +15,15 @@ export interface PickResult {
 export type Quality = 'low' | 'medium' | 'high';
 
 const QUALITY_KEY = 'iron-front:quality';
+const DAYNIGHT_KEY = 'iron-front:daynight';
+
+function savedDayNight() {
+  try {
+    return localStorage.getItem(DAYNIGHT_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 export function savedQuality(): Quality {
   try {
@@ -37,8 +47,9 @@ export function saveQuality(q: Quality) {
 /**
  * A map camera in the manner of Hearts of Iron: high over the world it looks straight down; coming down it tilts
  * towards the horizon so the land, cities and armies are seen at an angle. Zooming is quick and follows the cursor;
- * panning past the date line wraps around the world. The view is held inside the map: it never shows the world's
- * top or bottom edge, and it stops at a height where the land still reads.
+ * on a world map, panning past the date line wraps around. The view is held inside the map: it never shows the world's
+ * top or bottom edge (nor, on a regional map, its east and west edges), and it stops at a height where the land still
+ * reads (on a regional map, where the whole width of the map fits the screen).
  */
 export class CameraRig {
   target = new THREE.Vector2(0, 0);
@@ -46,10 +57,50 @@ export class CameraRig {
   height = 120;
   goalHeight = 120;
   readonly min = 2.8;
-  readonly max = 150;
+  /** The highest the camera goes: fixed on a world map, fitted to the map's width on a regional one (see fit). */
+  max = 150;
   private groundY = 0;
   aspect = 1.6;
+  private probe = new THREE.PerspectiveCamera();
   constructor(public camera: THREE.PerspectiveCamera) {}
+
+  /** Half the view's east–west extent on the ground at this height (its widest, along the far edge), with a margin. */
+  private halfWidth(h: number) {
+    const c = this.probe;
+    c.fov = this.camera.fov;
+    c.aspect = this.aspect;
+    c.near = 0.1;
+    c.far = 5000;
+    const t = this.tilt(h);
+    c.position.set(0, h * Math.cos(t), h * Math.sin(t));
+    c.lookAt(0, 0, 0);
+    c.updateMatrixWorld();
+    c.updateProjectionMatrix();
+    let half = 0;
+    const o = new THREE.Vector3(), d = new THREE.Vector3();
+    for (const [nx, ny] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+      o.set(nx, ny, -1).unproject(c);
+      d.set(nx, ny, 1).unproject(c).sub(o).normalize();
+      // (towards the horizon, only as far as the fog lets one see)
+      const k = Math.min(d.y < -1e-4 ? -o.y / d.y : Infinity, h * 6);
+      half = Math.max(half, Math.abs(o.x + d.x * k));
+    }
+    return half + 0.5;
+  }
+
+  /** On a regional map, the highest view still inside the map's width and height (after a resize). */
+  fit() {
+    if (WRAPS) return;
+    let lo = this.min, hi = 150;
+    for (let i = 0; i < 30; i++) {
+      const mid = (lo + hi) / 2;
+      const s = this.halfSpan(mid);
+      if (this.halfWidth(mid) * 2 <= WORLD_W && s.north + s.south <= WORLD_H) lo = mid;
+      else hi = mid;
+    }
+    this.max = Math.max(this.min * 4, lo);
+    this.clampGoal();
+  }
 
   tilt(h = this.height) {
     const t = (Math.log(h) - Math.log(this.min)) / (Math.log(this.max) - Math.log(this.min));
@@ -58,7 +109,7 @@ export class CameraRig {
 
   /** 0 close to the ground … 1 the strategic view. */
   far(h = this.height) {
-    return THREE.MathUtils.clamp((Math.log(h) - Math.log(14)) / (Math.log(150) - Math.log(14)), 0, 1);
+    return THREE.MathUtils.clamp((Math.log(h) - Math.log(14)) / (Math.log(Math.min(150, this.max)) - Math.log(14)), 0, 1);
   }
 
   /** Half the view's north–south extent on the ground (world units), with a margin. */
@@ -76,11 +127,16 @@ export class CameraRig {
     const s = this.halfSpan(this.goalHeight);
     const lo = -WORLD_H / 2 + s.north, hi = WORLD_H / 2 - s.south;
     this.goalTarget.y = lo < hi ? THREE.MathUtils.clamp(this.goalTarget.y, lo, hi) : (lo + hi) / 2;
+    if (!WRAPS) {
+      const w = this.halfWidth(this.goalHeight);
+      const west = -WORLD_W / 2 + w, east = WORLD_W / 2 - w;
+      this.goalTarget.x = west < east ? THREE.MathUtils.clamp(this.goalTarget.x, west, east) : 0;
+    }
   }
 
   /** Keep the camera on the central copy of the world (the neighbours are drawn either side). */
   private wrap() {
-    if (Math.abs(this.target.x) > WORLD_W / 2) {
+    if (WRAPS && Math.abs(this.target.x) > WORLD_W / 2) {
       const shift = wrapX(this.target.x) - this.target.x;
       this.target.x += shift;
       this.goalTarget.x += shift;
@@ -112,7 +168,7 @@ export class CameraRig {
   }
 
   flyTo(x: number, z: number, h?: number) {
-    this.goalTarget.set(x + Math.round((this.target.x - x) / WORLD_W) * WORLD_W, z);
+    this.goalTarget.set(WRAPS ? x + Math.round((this.target.x - x) / WORLD_W) * WORLD_W : x, z);
     if (h) this.goalHeight = h;
     this.clampGoal();
   }
@@ -136,6 +192,17 @@ export class MapRenderer {
   rivers: ReturnType<typeof riverLayer>;
   physical = false;
   quality: Quality;
+  /** The drifting cloud deck over the operational and strategic views. */
+  clouds: CloudDeck;
+  /** Local solar time at 120°E (hours), set by the game clock; how dark the night is drawn (0 = always day). */
+  hour = 10;
+  nightK = 0;
+  /** Whether day and night sweep over the map (a setting). */
+  dayNight = savedDayNight();
+  /** 0 high summer … 1 midwinter: snow on the northern plains and lower snow lines. */
+  winter = 0;
+  /** The wind the clouds drift on (world units a second) and how far they have come. */
+  private wind = new THREE.Vector2(0.55, 0.12);
   /** Frames per second over the last second (for the status bar). */
   fps = 60;
   /** Draw every frame regardless (the benchmark). */
@@ -155,7 +222,7 @@ export class MapRenderer {
   private maxDpr = 1;
   private frameTimes: number[] = [];
   private lastAdjust = 0;
-  /** The minimap: the map itself seen from high above, drawn into the globe's circle (bottom right). */
+  /** The minimap: the map itself seen from high above, drawn into the overview map's frame (bottom right). */
   private mini: null | {
     el: HTMLElement;
     rt: THREE.WebGLRenderTarget;
@@ -182,16 +249,17 @@ export class MapRenderer {
     this.renderer.toneMappingExposure = 1.1;
     this.renderer.shadowMap.enabled = this.quality === 'high';
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.scene.background = new THREE.Color('#0d1a24');
-    this.scene.fog = new THREE.Fog('#8fa2b0', 100, 600);
+    this.scene.background = new THREE.Color('#0a1218');
+    // a cool, dark haze towards the horizon (the war map's mood rather than a summer's day)
+    this.scene.fog = new THREE.Fog('#5d6b76', 100, 600);
 
     this.camera = new THREE.PerspectiveCamera(36, 1, 0.1, 2000);
     this.rig = new CameraRig(this.camera);
 
-    const hemi = new THREE.HemisphereLight(0xdfe8f2, 0x3a3326, 1.15);
+    const hemi = new THREE.HemisphereLight(0xcfdbe8, 0x2e2a22, 1.1);
     this.scene.add(hemi);
     this.miniShow.add(hemi);
-    this.sun = new THREE.DirectionalLight(0xfff0dc, 2.4);
+    this.sun = new THREE.DirectionalLight(0xffeedb, 2.55);
     this.sun.castShadow = this.quality === 'high';
     this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.bias = -0.0004;
@@ -204,6 +272,8 @@ export class MapRenderer {
     this.scene.add(this.rivers.group);
     this.borders = borderLayer(map, this.terrain.provB);
     this.scene.add(this.borders.group);
+    this.clouds = new CloudDeck(this.terrain);
+    this.scene.add(this.clouds.mesh);
     for (const o of [this.sun, this.sun.target, this.terrain.group, this.rivers.group, this.borders.group]) this.miniShow.add(o);
 
     this.rig.apply();
@@ -245,6 +315,7 @@ export class MapRenderer {
     this.camera.aspect = w / h;
     this.rig.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.rig.fit();
     this.invalidate();
   }
 
@@ -283,6 +354,16 @@ export class MapRenderer {
 
   setHover(id: number) {
     this.terrain.uniforms.uHover.value = id;
+    this.invalidate();
+  }
+
+  setDayNight(on: boolean) {
+    this.dayNight = on;
+    try {
+      localStorage.setItem(DAYNIGHT_KEY, on ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
     this.invalidate();
   }
 
@@ -329,8 +410,6 @@ export class MapRenderer {
           uniform sampler2D tMap;
           varying vec2 vUv;
           void main() {
-            vec2 d = vUv - 0.5;
-            if (dot(d, d) > 0.25) discard;
             gl_FragColor = texture2D(tMap, vUv);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -380,8 +459,9 @@ export class MapRenderer {
     m.cx = this.rig.target.x;
     m.cz = this.rig.target.y;
     m.span = THREE.MathUtils.clamp(this.rig.height * 4.5, 18, WORLD_H * 0.95);
-    // (kept off the ends of the world, north and south)
+    // (kept off the ends of the world, north and south, and on a regional map east and west)
     m.cz = THREE.MathUtils.clamp(m.cz, -WORLD_H / 2 + m.span / 2, WORLD_H / 2 - m.span / 2);
+    if (!WRAPS) m.cx = WORLD_W > m.span ? THREE.MathUtils.clamp(m.cx, -WORLD_W / 2 + m.span / 2, WORLD_W / 2 - m.span / 2) : 0;
     const sig = `${m.cx.toFixed(2)}:${m.cz.toFixed(2)}:${m.span.toFixed(2)}`;
     if (sig !== m.sig || now - m.at > 4000) {
       m.sig = sig;
@@ -470,6 +550,14 @@ export class MapRenderer {
       const s = far * far * (3 - 2 * far);
       const pol = THREE.MathUtils.lerp(0.06, 0.8, s);
       this.terrain.frame(t, far, pxw, this.terrain.uniforms.uSelected.value, this.terrain.uniforms.uHover.value, this.physical, pol);
+      // the sky: clouds drifting on the wind (and their shadows), the hour of the day, the season
+      const tu = this.terrain.uniforms;
+      (tu.uWind.value as THREE.Vector2).addScaledVector(this.wind, dt);
+      tu.uCloudShadow.value = THREE.MathUtils.lerp(0.1, 0.26, far);
+      tu.uHour.value = this.hour;
+      tu.uNightK.value = this.dayNight ? this.nightK : 0;
+      tu.uWinter.value = this.winter;
+      this.clouds.frame(this.rig.target.x, this.rig.target.y, h, WORLD_W, WORLD_H);
       this.terrain.updateLod(this.camera, this.canvas.clientHeight || window.innerHeight);
       for (const m of [this.borders.material, this.rivers.material]) {
         m.uniforms.uPx.value = pxw;

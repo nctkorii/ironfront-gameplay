@@ -138,7 +138,7 @@ export function ProvincePanel() {
                   class="act unit"
                   disabled={!!b.err}
                   onClick={() => act('build', { kind: b.id, prov: id }, `${b.name}: assembling from the reserves (${fmtSpan(b.days)}).`)}
-                  data-tip={`${b.name}\n${ud?.desc ?? ''}\nCost ${money(b.cost)} · ${men(b.men)} men · assembles in ${fmtSpan(b.days)}${b.industrial ? ' (vehicles from the factories)' : ''}${ud ? `\nAttack ${ud.atk} · Defence ${ud.def} · ${ud.speed} km/day` : ''}${b.err ? `\n⚠ ${b.err}` : ''}`}
+                  data-tip={`${b.name}\n${ud?.desc ?? ''}\nCost ${money(b.cost)} · ${men(b.men)} men · assembles in ${fmtSpan(b.days)}${b.industrial ? ' (vehicles from the factories)' : ''}${ud ? `\nSoft attack ${ud.soft ?? ud.atk} · hard attack ${ud.hard ?? 0} · defense ${ud.defense ?? ud.def} · breakthrough ${ud.breakthrough ?? 0}\nOrganisation ${ud.org ?? 0} · HP ${ud.hp ?? 0} · armour ${ud.armor ?? 0} · piercing ${ud.piercing ?? 0} · width ${ud.width ?? 0} · ${ud.speed} km/day` : ''}${b.err ? `\n⚠ ${b.err}` : ''}`}
                 >
                   <span class="act-nato" dangerouslySetInnerHTML={{ __html: natoSvg(b.id) }} />
                   <span class="act-name">{b.name}</span>

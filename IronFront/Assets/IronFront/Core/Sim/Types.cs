@@ -130,8 +130,17 @@ namespace IronFront.Core.Sim
         public double Prep;
         /// <summary>Days spent digging towards the next entrenchment level.</summary>
         public double Dig;
-        /// <summary>The battle this division is fighting in (0 = none).</summary>
+        /// <summary>The battle this division is attacking in (0 = none).</summary>
         public int Battle;
+        /// <summary>The battle this division is defending in today (0 = none): no organisation comes back meanwhile.</summary>
+        public int Defending;
+        /// <summary>Falling back along its road after a failed attack (walking back to <see cref="Prov"/>).</summary>
+        public bool Back;
+        /// <summary>
+        /// Where on its road the division stood when it joined the attack (km): it is drawn there while the battle lasts,
+        /// as the attack's progress (<see cref="EdgeKm"/>) builds towards the province (HOI4's attack arrow).
+        /// </summary>
+        public double HoldKm;
         /// <summary>The general commanding this division (and the troops fighting beside it), if any.</summary>
         public string General;
         /// <summary>Last province reached.</summary>
@@ -227,6 +236,8 @@ namespace IronFront.Core.Sim
         public int Days;
         /// <summary>An assault from the sea, or across a river.</summary>
         public bool Amphibious, River;
+        /// <summary>The divisions fighting in the front line (the rest wait in reserve), by side.</summary>
+        public List<int> FrontA = new List<int>(), FrontD = new List<int>();
         /// <summary>Last day's modifiers, for the battle panel.</summary>
         public List<string> Notes = new List<string>();
     }

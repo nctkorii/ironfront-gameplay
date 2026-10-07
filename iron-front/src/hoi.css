@@ -1,0 +1,267 @@
+/* The command interface laid out after Hearts of Iron IV (see Command.tsx): a bar across the top with the flag, the
+   national figures and the clock; the department buttons under the flag; the outliner down the right; the map modes
+   bottom right; the department windows opening down the left. The materials are our own: steel-grey plates with a
+   bevelled edge, square buttons, white condensed capitals, green and red figures. Loaded after styles.css and hud.css,
+   so it restyles the shared pieces (plates, buttons, dossiers, tooltips, counters) as well as laying out the new ones. */
+
+:root {
+  --panel: #262b2f;
+  --panel-2: #2e3438;
+  --panel-3: #3a4146;
+  --edge: #464e53;
+  --edge-2: #5a6368;
+  --brass: #c9b37c;
+  --brass-2: #ead9a6;
+  --brass-dim: rgba(201, 179, 124, 0.35);
+  --text: #e9e5da;
+  --muted: #9ea4a6;
+  --ok: #8cc65a;
+  --warn: #e0b247;
+  --alarm: #e2584a;
+  --plate: linear-gradient(180deg, #31373b 0%, #262b2e 55%, #1f2326 100%);
+  --plate-title: linear-gradient(180deg, #474f54 0%, #343a3e 48%, #2a2f33 52%, #30363a 100%);
+  --bevel: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  --hoi-line: #0b0d0e;
+  --stencil: 'DIN Condensed', 'Bahnschrift SemiBold Condensed', 'Bahnschrift', 'Arial Narrow', 'Roboto Condensed', sans-serif;
+  --ui: 'Segoe UI', 'Helvetica Neue', 'Avenir Next', system-ui, -apple-system, sans-serif;
+}
+
+/* ---- the plate: every window and card ---------------------------------------------------------------------------- */
+.cmd-plate,
+.card-panel,
+.dossier {
+  background: var(--plate) !important;
+  border: 1px solid var(--hoi-line) !important;
+  border-radius: 1px !important;
+  box-shadow: var(--bevel), 0 8px 28px rgba(0, 0, 0, 0.65) !important;
+  color: var(--text);
+}
+.cmd-plate::before { display: none; }
+
+/* ---- the square button ----------------------------------------------------------------------------------------- */
+.sq {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--hoi-line);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #555e64 0%, #3b4247 50%, #30363a 51%, #3a4146 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 2px 5px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  transition: filter 0.12s, transform 0.08s, box-shadow 0.12s;
+}
+.sq-face { position: absolute; inset: 0; display: grid; place-items: center; color: var(--tone, #e6e1d2); filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.7)); }
+.sq:hover { filter: brightness(1.22); }
+.sq:active { transform: translateY(1px); }
+.sq.on {
+  background: linear-gradient(180deg, #7b6c43 0%, #5b4f2f 50%, #4a4026 51%, #5a4e2e 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 240, 200, 0.25), 0 0 0 1px rgba(234, 217, 166, 0.55), 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+.sq.on .sq-face { color: #fff4d2; }
+.sq:disabled { filter: grayscale(0.8) brightness(0.6); cursor: not-allowed; }
+.sq-badge {
+  position: absolute; top: -5px; right: -5px;
+  min-width: 17px; height: 17px; padding: 0 4px;
+  border-radius: 2px; border: 1px solid #000;
+  background: linear-gradient(#e2584a, #a8342a);
+  color: #fff; font: 700 11px/15px var(--ui); text-align: center;
+  animation: pop 0.3s var(--ease-spring);
+}
+
+/* ---- across the top: the bar, the flag, the figures, the departments ----------------------------------------------- */
+.hoi-topbar {
+  position: absolute; left: 0; right: 0; top: 0; height: 40px; z-index: 19;
+  background: linear-gradient(180deg, #3a4146 0%, #2a2f33 55%, #202427 100%);
+  border-bottom: 1px solid var(--hoi-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 3px 10px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+.hoi-tl { position: absolute; left: 0; top: 0; z-index: 20; pointer-events: none; }
+.hoi-tl > * { pointer-events: auto; }
+.hoi-flag {
+  position: absolute; left: 8px; top: 4px;
+  width: 132px; height: 92px; padding: 4px;
+  border: 1px solid var(--hoi-line); border-radius: 1px;
+  background: linear-gradient(180deg, #5a6368, #2c3236);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 6px 16px rgba(0, 0, 0, 0.7);
+  cursor: pointer;
+}
+.hoi-flag img { display: block; width: 122px; height: 66px; object-fit: cover; border: 1px solid #000; }
+.hoi-flag-name {
+  display: block; margin-top: 3px; height: 14px; overflow: hidden;
+  font: 600 11px/14px var(--stencil); letter-spacing: 0.08em; text-transform: uppercase; color: #f0ebdc;
+  white-space: nowrap; text-overflow: ellipsis; text-align: center;
+}
+.hoi-flag:hover { filter: brightness(1.12); }
+.hoi-res { position: absolute; left: 148px; top: 0; height: 40px; display: flex; align-items: stretch; }
+.hr {
+  display: flex; align-items: center; gap: 6px; padding: 0 11px;
+  border: none; border-right: 1px solid rgba(0, 0, 0, 0.45); box-shadow: 1px 0 0 rgba(255, 255, 255, 0.05);
+  background: none; color: #d8d2c0; cursor: pointer;
+}
+.hr:hover { background: rgba(255, 255, 255, 0.07); }
+.hr b { font: 600 14px var(--ui); color: #f4f0e4; text-shadow: 0 1px 1px #000; }
+.hr i { font: 600 11px var(--ui); font-style: normal; color: var(--ok); }
+.hr i.neg { color: var(--alarm); }
+.hr.bad b { color: var(--alarm); animation: throb 1.6s ease-in-out infinite; }
+.hoi-menu { position: absolute; left: 148px; top: 48px; display: flex; gap: 4px; }
+
+/* the clock at the right end of the bar */
+.hoi-tr { position: absolute; right: 8px; top: 3px; z-index: 21; display: flex; align-items: center; gap: 6px; }
+.hoi-clock {
+  display: flex; align-items: stretch; height: 34px;
+  border: 1px solid var(--hoi-line); border-radius: 1px;
+  background: linear-gradient(180deg, #1c2023, #121517);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+.hoi-clock.war { box-shadow: inset 0 0 0 1px rgba(226, 88, 74, 0.55), 0 2px 6px rgba(0, 0, 0, 0.5); }
+.hc-face { display: flex; flex-direction: column; justify-content: center; min-width: 170px; padding: 0 12px; border: none; background: none; text-align: left; cursor: pointer; }
+.hc-day { font: 600 16px/1 var(--stencil); letter-spacing: 0.06em; text-transform: uppercase; color: #f4f0e4; }
+.hc-state { margin-top: 2px; font: 600 10px var(--ui); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.hoi-clock.paused .hc-state { color: var(--warn); }
+.hc-speeds { display: flex; align-items: center; gap: 3px; padding: 0 8px; border-left: 1px solid rgba(255, 255, 255, 0.07); }
+.hc-speeds .pip { width: 8px; height: 16px; padding: 0; border: 1px solid #000; border-radius: 1px; background: #3a4146; cursor: pointer; }
+.hc-speeds .pip.lit { background: linear-gradient(#8fd35f, #4f8a2c); }
+.hc-speeds .pip.cur { box-shadow: 0 0 6px rgba(140, 198, 90, 0.8); }
+.hoi-clock.paused .hc-speeds .pip.lit { background: linear-gradient(#d9c27e, #8a7638); }
+.hc-step { width: 18px; height: 18px; padding: 0; border: 1px solid #000; border-radius: 1px; background: linear-gradient(#4a5257, #2f3539); color: #e6e1d2; font: 700 13px/14px var(--ui); cursor: pointer; }
+.hc-step:hover { filter: brightness(1.25); }
+.hoi-tr .sysmenu { top: 44px; right: 0; }
+
+/* ---- alerts and decisions, under the bar ------------------------------------------------------------------------- */
+.hoi-alerts { position: absolute; top: 46px; left: 50%; transform: translateX(-50%); z-index: 18; display: flex; gap: 6px; }
+.hoi-alerts .note-tok { position: relative; animation: token-in 0.35s var(--ease-spring) backwards; }
+.hoi-alerts .sq { border-color: #000; }
+.hoi-alerts .sq-face { color: #fff; }
+.hoi-alerts .sq::before { content: ''; position: absolute; inset: 2px; border-radius: 1px; background: var(--tone, #5a6368); opacity: 0.55; }
+.hoi-alerts .note-tok.decide .sq::after { content: ''; position: absolute; inset: -3px; border: 2px solid var(--tone, #e0b247); border-radius: 2px; animation: beckon 1.6s ease-out infinite; }
+.hoi-alerts .note-card { left: 50%; top: 42px; transform: translateX(-50%); }
+.hoi-alerts .note-more { width: auto; align-self: center; padding: 0 6px; }
+
+/* ---- down the right: the outliner -------------------------------------------------------------------------------- */
+.hoi-outliner {
+  position: absolute; right: 8px; top: 48px; z-index: 13; width: 286px;
+  max-height: calc(100vh - 340px); display: flex; flex-direction: column;
+  background: var(--plate); border: 1px solid var(--hoi-line); border-radius: 1px;
+  box-shadow: var(--bevel), 0 8px 22px rgba(0, 0, 0, 0.6);
+  animation: drop-in 0.4s var(--ease-out);
+}
+.hoi-outliner.hidden { width: auto; }
+.ol-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 26px; padding: 0 6px 0 10px; background: var(--plate-title); border-bottom: 1px solid var(--hoi-line); font: 600 13px var(--stencil); letter-spacing: 0.12em; text-transform: uppercase; color: #f0ebdc; }
+.ol-head button { border: none; background: none; color: var(--muted); cursor: pointer; padding: 2px; }
+.ol-head button:hover { color: #fff; }
+.ol-body { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--edge-2) transparent; padding: 3px; }
+.ol-sec { margin-bottom: 3px; }
+.ol-sec-head { display: flex; align-items: center; gap: 7px; width: 100%; height: 24px; padding: 0 8px; border: 1px solid #000; border-radius: 1px; background: linear-gradient(180deg, #3e464b, #2c3236); color: #e6e1d2; font: 600 12px var(--ui); letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; text-align: left; }
+.ol-sec-head span { flex: 1; }
+.ol-sec-head:hover { filter: brightness(1.15); }
+.ol-sec-body { display: grid; gap: 2px; padding: 2px 0 0; }
+.ol-sec-body .dk-row { height: 32px; border-color: #15181a; background: rgba(20, 23, 25, 0.85); animation: none; }
+.ol-sec-body .dk-row:hover { border-color: var(--brass); background: rgba(70, 64, 46, 0.6); transform: none; }
+.ol-sec-body .dk-empty { padding: 6px 8px; font-size: 12px; }
+
+/* ---- bottom right: the map modes over the overview map ---------------------------------------------------------- */
+.hoi-br { position: absolute; right: 8px; bottom: 8px; z-index: 17; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.hoi-mapbar { display: flex; gap: 3px; padding: 4px; background: var(--plate); border: 1px solid var(--hoi-line); box-shadow: var(--bevel), 0 4px 14px rgba(0, 0, 0, 0.55); }
+.hoi-mini { position: relative; width: 196px; height: 196px; border: 1px solid var(--hoi-line); box-shadow: 0 0 0 3px #3a4146, 0 0 0 4px #000, 0 6px 18px rgba(0, 0, 0, 0.6); background: transparent; }
+.hoi-mini canvas { width: 196px; height: 196px; display: block; cursor: crosshair; }
+
+/* ---- the department windows open down the left, under the department buttons ---------------------------------- */
+/* (the panels are solid steel plate: the older canvas texture is replaced by the plate, never by nothing — a panel the map
+   shows through is unreadable) */
+.dossier { top: 98px !important; left: 8px !important; bottom: 8px !important; border-top: 1px solid var(--hoi-line) !important; background: var(--plate) !important; background-color: #262b2e !important; }
+.dossier-head { padding: 7px 10px 7px; border-bottom: 1px solid var(--hoi-line); background: var(--plate-title); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+.dh-icon { width: 30px; height: 30px; border-radius: 1px; border: 1px solid #000; background: linear-gradient(#4a5257, #2a3034); color: #f0ebdc; }
+.dh-title { font: 600 19px/1 var(--stencil); letter-spacing: 0.1em; color: #f4f0e4; text-shadow: 0 1px 1px #000; }
+.dh-sub { color: #b6bbbd; }
+.section-title { color: #ead9a6; border-bottom: 1px solid #44494c; font-size: 14px; }
+.dossier-body { padding: 10px 12px 14px; }
+.negotiation { top: 98px !important; }
+.dossier:has(.rt-wrap) { top: 98px !important; }
+
+/* buttons and cards inside the windows */
+.btn { border: 1px solid #000; border-radius: 1px; background: linear-gradient(180deg, #555e64 0%, #3b4247 50%, #30363a 51%, #3a4146 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 3px rgba(0, 0, 0, 0.5); font-size: 14px; }
+.btn:hover:not(:disabled) { border-color: #000; filter: brightness(1.2); }
+.btn.primary { background: linear-gradient(180deg, #8a7a48 0%, #65582f 50%, #574b27 51%, #66592f 100%); border-color: #000; color: #fff4d2; text-shadow: 0 1px 1px #000; }
+.btn.danger { background: linear-gradient(180deg, #a04234 0%, #7a2e24 50%, #66251d 51%, #752c22 100%); border-color: #000; }
+
+/* tooltips: a dark glass box with a thin steel edge */
+.tooltip, .hover-preview { border: 1px solid #5b6368; border-radius: 1px; background: rgba(16, 19, 21, 0.96); box-shadow: inset 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, 0.7); color: #e9e5da; }
+.tt-head, .hover-preview b { color: #ead9a6; }
+
+/* the state of the nation report, the system menu, notes */
+.sysmenu button:hover, .nr-link:hover { background: rgba(201, 179, 124, 0.16); }
+.nr-link { border: 1px solid #000; border-radius: 1px; background: linear-gradient(180deg, #4a5257, #2a3034); color: #f0ebdc; }
+
+/* ---- the province card (bottom left) and the army panel (bottom) ---------------------------------------------- */
+.city { left: 8px; bottom: 8px; }
+.city-card { border-top: none; }
+.cc-name { color: #f4f0e4; text-shadow: 0 1px 1px #000; }
+.cc-stat { border: 1px solid #15181a; border-radius: 1px; background: rgba(12, 14, 16, 0.75); color: #c9b37c; }
+.or-go { border: 1px solid #000; border-radius: 1px; background: linear-gradient(180deg, #555e64 0%, #3b4247 50%, #30363a 51%, #3a4146 100%); color: #f0ebdc; }
+.or-pick { border-radius: 1px; background: #d9d3bf; }
+.selection-dock { top: 48px; bottom: 300px; right: 302px; }
+.army-panel { left: 50%; transform: translateX(-50%); width: min(1040px, calc(100vw - 560px)); }
+
+/* ---- on the map: the unit counters ------------------------------------------------------------------------------- */
+.counter {
+  height: 22px;
+  border: 1px solid #000;
+  border-left: 4px solid var(--nation);
+  border-radius: 1px;
+  background: linear-gradient(180deg, #4a5257 0%, #353c40 50%, #2a3034 51%, #30363a 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 5px rgba(0, 0, 0, 0.7);
+}
+.counter.mine { background: linear-gradient(180deg, #56605a 0%, #3e4842 50%, #333c37 51%, #3a443e 100%); }
+.counter.enemy { background: linear-gradient(180deg, #6a3a33 0%, #4e2a24 50%, #42221d 51%, #4c2822 100%); }
+.counter.selected { box-shadow: 0 0 0 2px #8fd35f, 0 0 10px rgba(143, 211, 95, 0.6); }
+.c-name { font-family: var(--stencil); color: #f4f0e4; text-shadow: 0 1px 1px #000; }
+.c-bar { height: 3px; background: rgba(0, 0, 0, 0.75); }
+
+/* the build tray and banner */
+.build-banner, .build-tray { border-radius: 1px; }
+.bt-tab { border: 1px solid #000; border-radius: 1px; background: linear-gradient(180deg, #4a5257, #2a3034); color: #c9cdcf; }
+.bt-tab.on { background: linear-gradient(180deg, #7b6c43, #4a4026); color: #fff4d2; }
+.bt-card { border: 1px solid #000; border-radius: 1px; background: linear-gradient(180deg, #353c40, #22272a); }
+.bt-card.on { background: linear-gradient(180deg, #5b4f2f, #2e2817); }
+
+/* the research tree in steel rather than olive */
+.rt-wrap { background: #15191b !important; border-color: #000 !important; }
+
+/* ---- smaller screens: the figures thin out, the outliner drops below the department buttons -------------------- */
+@media (max-width: 1360px) {
+  /* (dropped below the department buttons, it must also stop short of the overview map and the map modes) */
+  .hoi-outliner { top: 96px; width: 250px; max-height: calc(100vh - 364px); }
+  .hr { padding: 0 8px; }
+  .hr i { display: none; }
+}
+@media (max-width: 1100px) {
+  .hoi-res .hr:nth-child(n + 6) { display: none; }
+  .hoi-menu .sq { width: 32px !important; height: 32px !important; }
+  .hoi-outliner { width: 220px; max-height: calc(100vh - 330px); }
+  .hoi-mini, .hoi-mini canvas { width: 150px; height: 150px; }
+  .hc-face { min-width: 130px; }
+}
+
+/* the older round controls elsewhere in the interface (the army panel, the province card) squared off to match */
+.round { border-radius: 2px !important; border: 1px solid #000 !important; background: linear-gradient(180deg, #555e64 0%, #3b4247 50%, #30363a 51%, #3a4146 100%) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 5px rgba(0, 0, 0, 0.55) !important; }
+.round:hover { transform: none !important; filter: brightness(1.2); }
+.round-face { inset: 0 !important; border: none !important; border-radius: 1px !important; background: none !important; color: var(--tone, #e6e1d2) !important; }
+.round.on { background: linear-gradient(180deg, #7b6c43 0%, #5b4f2f 50%, #4a4026 51%, #5a4e2e 100%) !important; }
+.round.on .round-face { color: #fff4d2 !important; }
+.round-badge { border-radius: 2px !important; }
+
+/* the town card's notes run to two lines rather than being cut off ("Seen 1 day ago · town not surveyed") */
+.cmd-plate.order .or-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; text-align: center; }
+
+/* the army panel sits between the town card (bottom left) and the overview map (bottom right), never over them, and
+   grows upwards as far as it needs; when the screen is short its body scrolls rather than spilling over its hint */
+.army-panel, .army-panel.foreign {
+  left: 316px; right: 312px; width: auto; max-width: 1040px; min-width: 0; margin: 0 auto; transform: none;
+  max-height: min(64vh, calc(100vh - 110px));
+}
+.army-panel .ap-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.army-panel .ap-staff { flex: none; }
+@media (max-width: 1100px) { .army-panel, .army-panel.foreign { right: 262px; } }
+/* a section's title stays on one line in the narrower outliner */
+.ol-sec-head > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -50,6 +50,7 @@ export function App() {
   return (
     <div class={`app screen-${screen} ${s.ui.roads.build ? 'building' : ''} ${s.ui.build ? 'build-mode' : ''}`}>
       <canvas ref={canvas} class="map-canvas" />
+      <div class="map-vignette" aria-hidden="true" />
       <div ref={overlay} class={`overlay ${screen === 'game' ? '' : 'hide-units'}`} />
       {screen === 'loading' && <Loading />}
       {screen === 'menu' && <MainMenu />}
@@ -68,7 +69,8 @@ export function App() {
                 <Guard key={'fleet:' + s.ui.selectedFleet} name="fleet"><FleetPanel /></Guard>
                 <Guard key={'wing:' + s.ui.selectedWing} name="air wing"><WingPanel /></Guard>
               </div>
-              {s.ui.selectedUnits.length > 0 && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
+              {/* (a department window opened over the selection puts the troops' panel away until it is closed) */}
+              {s.ui.selectedUnits.length > 0 && !s.ui.panel && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
               <Guard name="report"><NationReport /></Guard>
             </>
           ) : (

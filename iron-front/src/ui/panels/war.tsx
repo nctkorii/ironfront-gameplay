@@ -37,7 +37,7 @@ export function MilitaryPanel() {
         class="build-card"
         disabled={!!b.err}
         onClick={() => act('build', { kind: b.id }, `${b.name}: ${b.kind === 'land' ? 'assembling from the reserves' : 'laid down'} (${fmtSpan(b.days)}).`)}
-        data-tip={`${b.name}\n${desc}\nCost ${money(b.cost)}${b.men ? ` · ${men(b.men)} men` : ''} · ${fmtSpan(b.days)}${b.industrial ? '\nBuilt in the factories: slower if industry is overstretched' : ''}${ud ? `\nAttack ${ud.atk} · Defence ${ud.def} · ${ud.speed} km/day` : ''}${b.err ? `\n⚠ ${b.err}` : ''}`}
+        data-tip={`${b.name}\n${desc}\nCost ${money(b.cost)}${b.men ? ` · ${men(b.men)} men` : ''} · ${fmtSpan(b.days)}${b.industrial ? '\nBuilt in the factories: slower if industry is overstretched' : ''}${ud ? `\nSoft attack ${ud.soft ?? ud.atk} · hard attack ${ud.hard ?? 0} · defense ${ud.defense ?? ud.def} · breakthrough ${ud.breakthrough ?? 0}\nOrganisation ${ud.org ?? 0} · HP ${ud.hp ?? 0} · armour ${ud.armor ?? 0} · piercing ${ud.piercing ?? 0} · width ${ud.width ?? 0} · ${ud.speed} km/day` : ''}${b.err ? `\n⚠ ${b.err}` : ''}`}
       >
         {b.kind === 'land' ? <span class="bc-nato" dangerouslySetInnerHTML={{ __html: natoSvg(b.id) }} /> : <Icon name={b.kind === 'ship' ? 'ship' : 'air'} size={20} />}
         <span class="bc-name">{b.name}</span>

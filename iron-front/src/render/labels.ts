@@ -5,6 +5,10 @@ import type { MapData } from '../map/world';
 import { nearestCopy, pxToWorld, WORLD_PER_PX } from '../map/world';
 import type { MapRenderer } from './MapRenderer';
 import { groundAt } from './ground';
+import { tr as translate, zh } from '../i18n';
+
+/** A label's width per character, in font sizes (letters with their spacing; Chinese characters are square). */
+const CHAR_W = zh ? 1.4 : 0.72;
 
 interface Label {
   mesh: THREE.Mesh;
@@ -77,8 +81,8 @@ export class LabelLayer {
       if (angle < -Math.PI / 2) angle += Math.PI;
       angle = THREE.MathUtils.clamp(angle, -0.6, 0.6);
       const lenPx = Math.min(Math.sqrt(l1) * 3.2, Math.sqrt(area) * 1.6);
-      const name = (v.nations[o]?.name ?? o).toUpperCase();
-      const fontPx = THREE.MathUtils.clamp(lenPx / (name.length * 0.72), 5, 160);
+      const name = zh ? translate(v.nations[o]?.name ?? o) : (v.nations[o]?.name ?? o).toUpperCase();
+      const fontPx = THREE.MathUtils.clamp(lenPx / (name.length * CHAR_W), 5, 160);
       let best = cluster[0], bd = Infinity;
       for (const id of cluster) {
         const d = (ux(geo[id]!.cx) - mx) ** 2 + (geo[id]!.cy - my) ** 2;
@@ -99,7 +103,7 @@ export class LabelLayer {
     const W = this.map.width, H = this.map.height, ids = this.map.ids;
     const ax = Math.cos(angle), ay = Math.sin(angle);
     for (let f = fontPx; f >= 5; f *= 0.85) {
-      const half = (name.length * 0.72 * f) / 2, hh = f * 0.35;
+      const half = (name.length * CHAR_W * f) / 2, hh = f * 0.35;
       let hit = 0, n = 0;
       for (let i = 0; i <= 12; i++) {
         const t = -half + (2 * half * i) / 12;
@@ -119,9 +123,12 @@ export class LabelLayer {
     const cv = document.createElement('canvas');
     const fontSize = 64;
     const ctx = cv.getContext('2d')!;
-    const font = `500 ${fontSize}px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif`;
+    const font = zh
+      ? `600 ${fontSize}px "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif`
+      : `500 ${fontSize}px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif`;
     ctx.font = font;
-    const spacing = fontSize * 0.22;
+    // Chinese characters stand further apart on the map, as on a printed atlas
+    const spacing = fontSize * (zh ? 0.42 : 0.22);
     const w = Math.ceil(ctx.measureText(text).width + spacing * text.length + 20);
     cv.width = w;
     cv.height = fontSize + 24;

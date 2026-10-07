@@ -32,12 +32,16 @@ namespace IronFront.Tools
                     foreach (var c in Json.Arr(line))
                     {
                         var ll = Json.Arr(c);
-                        Projection.Project(Json.Num(ll[0]), Json.Num(ll[1]), out double x, out double y);
-                        if (!double.IsNaN(lastX) && Math.Abs(x - lastX) > W / 2)
+                        double lon = Json.Num(ll[0]), lat = Json.Num(ll[1]);
+                        Projection.Project(lon, lat, out double x, out double y);
+                        // a regional map keeps only what lies inside its frame (a line leaving it is cut there)
+                        bool outside = !Projection.Wraps && !Projection.Inside(lon, lat);
+                        if (outside || (!double.IsNaN(lastX) && Math.Abs(x - lastX) > W / 2))
                         {
                             if (pts.Count >= 4) o.Add(new Dictionary<string, object> { ["name"] = name, ["rank"] = rank, ["pts"] = pts });
                             pts = new List<object>();
                         }
+                        if (outside) { lastX = double.NaN; continue; }
                         pts.Add(Math.Round(x, 1));
                         pts.Add(Math.Round(y, 1));
                         lastX = x;

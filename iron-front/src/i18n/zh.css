@@ -1,0 +1,16 @@
+/* Chinese: the same faces for Latin text and numbers, then the system's Chinese fonts for the characters (no fonts are
+   downloaded). Capitals and wide tracking mean nothing to Chinese characters, so headings keep only a little spacing. */
+:root.lang-zh {
+  --cjk-sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei';
+  --cjk-serif: 'Songti SC', 'STSong', 'SimSun', 'Noto Serif CJK SC', 'Source Han Serif SC';
+  --stencil: 'DIN Condensed', 'Bahnschrift SemiBold Condensed', 'Bahnschrift', var(--cjk-sans), sans-serif;
+  --ui: 'Avenir Next', 'Segoe UI', var(--cjk-sans), system-ui, sans-serif;
+  --type: 'American Typewriter', 'Courier Prime', var(--cjk-serif), serif;
+  --serif: 'Baskerville', 'Georgia', var(--cjk-serif), serif;
+}
+.lang-zh body { letter-spacing: 0.02em; line-break: strict; word-break: normal; overflow-wrap: anywhere; }
+.lang-zh [class] { text-transform: none; }
+/* the language switch on the poster */
+.poster .lang-switch { justify-content: center; margin: 14px auto 0; width: max-content; }
+/* the top bar's figures (万 and 亿 make them a character longer): keep each on one line */
+.lang-zh .hr b, .lang-zh .hr i { white-space: nowrap; }

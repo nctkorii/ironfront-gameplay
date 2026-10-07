@@ -14,7 +14,7 @@ import { TOWN_SCALE } from './towns';
 import type { MapRenderer } from './MapRenderer';
 
 function tint(g: THREE.BufferGeometry, hex: string) {
-  const c = new THREE.Color(hex).convertSRGBToLinear();
+  const c = new THREE.Color(hex);
   const geo = g.index ? g.toNonIndexed() : g;
   const n = geo.getAttribute('position').count;
   const col = new Float32Array(n * 3);

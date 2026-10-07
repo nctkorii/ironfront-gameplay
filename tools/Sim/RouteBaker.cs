@@ -7,7 +7,8 @@ namespace IronFront.Tools
     /// <summary>
     /// Surveys a road route between the seats of every pair of neighbouring provinces: the cheapest way over the real
     /// relief (gradients and altitude cost dearly, water is impassable, straying into a third province costs a little),
-    /// then simplified and smoothed into the gentle curves of a real road. Straits get a straight ferry line.
+    /// then simplified and smoothed into the gentle curves of a real road. Straits get a ferry line that keeps to the water
+    /// (from each seat down to its shore, then across).
     /// Routes are map-pixel polylines from the lower province id to the higher.
     /// </summary>
     public static class RouteBaker
@@ -32,10 +33,7 @@ namespace IronFront.Tools
                 {
                     if (!seen.Add(MapData.PairKey(i, st))) continue;
                     int a = Math.Min(i, st), b = Math.Max(i, st);
-                    var pa = map.Provinces[a];
-                    var pb = map.Provinces[b];
-                    float bx = pb.SeedX + (float)Math.Round((pa.SeedX - pb.SeedX) / W) * W;
-                    list.Add((a, b, new[] { pa.SeedX, pa.SeedY, bx, pb.SeedY }));
+                    list.Add((a, b, Ferry(map, a, b, heap)));
                 }
             }
             return list;
@@ -58,7 +56,7 @@ namespace IronFront.Tools
             var pa = map.Provinces[a];
             var pb = map.Provinces[b];
             int W = map.Width;
-            float ax = pa.SeedX, bx = pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W;
+            float ax = pa.SeedX, bx = Projection.Wraps ? pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W : pb.SeedX;
             float dist = MathF.Sqrt((bx - ax) * (bx - ax) + (pb.SeedY - pa.SeedY) * (pb.SeedY - pa.SeedY));
             foreach (var (k, extra) in new[] { (0.45f, 10), (1.2f, 40), (3f, 120) })
             {
@@ -72,7 +70,7 @@ namespace IronFront.Tools
         static bool OpenWater(MapData map, int x, int y)
         {
             int W = map.Width, H = map.Height;
-            bool Land(int px, int py) => py >= 0 && py < H && map.Ids[py * W + ((px % W) + W) % W] != 0;
+            bool Land(int px, int py) => py >= 0 && py < H && Projection.Col(px, W) >= 0 && map.Ids[py * W + Projection.Col(px, W)] != 0;
             if (Land(x, y)) return false;
             return !(Land(x - 1, y) && Land(x + 1, y) || Land(x, y - 1) && Land(x, y + 1) || Land(x - 1, y - 1) && Land(x + 1, y + 1) || Land(x - 1, y + 1) && Land(x + 1, y - 1));
         }
@@ -108,13 +106,13 @@ namespace IronFront.Tools
             var pa = map.Provinces[a];
             var pb = map.Provinces[b];
             float ax = pa.SeedX, ay = pa.SeedY;
-            // unwrap b next to a across the date line
-            float bx = pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W, by = pb.SeedY;
+            // unwrap b next to a across the date line (on a world map)
+            float bx = Projection.Wraps ? pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W : pb.SeedX, by = pb.SeedY;
             int x0 = (int)Math.Floor(Math.Min(ax, bx)) - margin, x1 = (int)Math.Ceiling(Math.Max(ax, bx)) + margin;
             int y0 = Math.Max(0, (int)Math.Floor(Math.Min(ay, by)) - margin), y1 = Math.Min(H - 1, (int)Math.Ceiling(Math.Max(ay, by)) + margin);
             int gw = x1 - x0 + 1, gh = y1 - y0 + 1;
             if (gw <= 2 || gh <= 2) return new[] { ax, ay, bx, by };
-            if (gw * gh > 2_500_000) return null;
+            if (gw * gh > 9_000_000) return null;
             int Idx(int x, int y) => (y - y0) * gw + (x - x0);
             int sx = (int)Math.Round(ax), sy = (int)Math.Round(ay), tx = (int)Math.Round(bx), ty = (int)Math.Round(by);
             var cost = new float[gw * gh];
@@ -122,11 +120,13 @@ namespace IronFront.Tools
             for (int k = 0; k < cost.Length; k++) { cost[k] = float.MaxValue; from[k] = -1; }
             // per-cell traversal cost
             var cell = new float[gw * gh];
-            float metresPerPx = 9780f; // at the equator; roads only compare gradients locally, so a constant is fine
+            // metres per pixel at the equator; roads only compare gradients locally, so a constant is fine
+            float metresPerPx = (float)(40075000.0 * (Projection.LonEast - Projection.LonWest) / 360 / Projection.W);
             for (int y = y0; y <= y1; y++)
                 for (int x = x0; x <= x1; x++)
                 {
-                    int mx = ((x % W) + W) % W;
+                    int mx = Projection.Col(x, W);
+                    if (mx < 0) { cell[Idx(x, y)] = float.MaxValue; continue; }
                     int id = map.Ids[y * W + mx];
                     if (id == 0)
                     {
@@ -186,6 +186,79 @@ namespace IronFront.Tools
             var smooth = Chaikin(Chaikin(simple));
             // the rounded road must still keep to the shore; else the plainer survey, else the raw one
             if (!Dry(map, smooth)) smooth = Dry(map, simple) ? simple : pts;
+            var o = new float[smooth.Count * 2];
+            for (int k = 0; k < smooth.Count; k++) { o[k * 2] = (float)Math.Round(smooth[k].x, 1); o[k * 2 + 1] = (float)Math.Round(smooth[k].y, 1); }
+            return o;
+        }
+
+        /// <summary>
+        /// A ferry crossing: the cheapest way from seat to seat where water costs little and land a great deal (so the line
+        /// runs down to the nearest shore and across the strait, never over a peninsula), simplified and rounded.
+        /// </summary>
+        static float[] Ferry(MapData map, int a, int b, MinHeap heap)
+        {
+            int W = map.Width, H = map.Height;
+            var pa = map.Provinces[a];
+            var pb = map.Provinces[b];
+            float ax = pa.SeedX, ay = pa.SeedY;
+            float bx = Projection.Wraps ? pb.SeedX + (float)Math.Round((ax - pb.SeedX) / W) * W : pb.SeedX, by = pb.SeedY;
+            var straight = new[] { ax, ay, bx, by };
+            float dist = MathF.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+            // on a grid two pixels to the cell
+            const int S = 2;
+            int margin = (int)Math.Max(30, dist * 0.6f);
+            int x0 = (int)Math.Floor(Math.Min(ax, bx)) - margin, x1 = (int)Math.Ceiling(Math.Max(ax, bx)) + margin;
+            int y0 = Math.Max(0, (int)Math.Floor(Math.Min(ay, by)) - margin), y1 = Math.Min(H - 1, (int)Math.Ceiling(Math.Max(ay, by)) + margin);
+            int gw = (x1 - x0) / S + 1, gh = (y1 - y0) / S + 1;
+            if (gw * gh > 4_000_000 || gw < 2 || gh < 2) return straight;
+            var cost = new float[gw * gh];
+            var from = new int[gw * gh];
+            var cell = new float[gw * gh];
+            for (int j = 0; j < gh; j++)
+                for (int i = 0; i < gw; i++)
+                {
+                    int x = Projection.Col(x0 + i * S, W), y = y0 + j * S;
+                    int k = j * gw + i;
+                    cost[k] = float.MaxValue; from[k] = -1;
+                    if (x < 0 || y >= H) { cell[k] = float.MaxValue; continue; }
+                    cell[k] = map.Ids[y * W + x] == 0 ? 1 : 25;
+                }
+            int Cx(float px) => Math.Clamp((int)Math.Round((px - x0) / S), 0, gw - 1);
+            int Cy(float py) => Math.Clamp((int)Math.Round((py - y0) / S), 0, gh - 1);
+            int s0 = Cy(ay) * gw + Cx(ax), t0 = Cy(by) * gw + Cx(bx);
+            int tx = t0 % gw, ty = t0 / gw;
+            float Heur(int i, int j) => MathF.Sqrt((i - tx) * (i - tx) + (j - ty) * (j - ty));
+            heap.Clear();
+            cost[s0] = 0;
+            heap.Push(s0, Heur(s0 % gw, s0 / gw));
+            int[] DX = { 1, -1, 0, 0, 1, 1, -1, -1 }, DY = { 0, 0, 1, -1, 1, -1, 1, -1 };
+            float[] DL = { 1, 1, 1, 1, 1.4142f, 1.4142f, 1.4142f, 1.4142f };
+            bool found = false;
+            while (heap.Count > 0)
+            {
+                int cur = heap.Pop();
+                if (cur == t0) { found = true; break; }
+                int ci = cur % gw, cj = cur / gw;
+                for (int k = 0; k < 8; k++)
+                {
+                    int ni = ci + DX[k], nj = cj + DY[k];
+                    if (ni < 0 || nj < 0 || ni >= gw || nj >= gh) continue;
+                    int nk = nj * gw + ni;
+                    if (cell[nk] == float.MaxValue) continue;
+                    float nc = cost[cur] + DL[k] * (cell[nk] + cell[cur]) * 0.5f;
+                    if (nc >= cost[nk]) continue;
+                    cost[nk] = nc;
+                    from[nk] = cur;
+                    heap.Push(nk, nc + Heur(ni, nj));
+                }
+            }
+            if (!found) return straight;
+            var pts = new List<(float x, float y)>();
+            for (int c = t0; c >= 0; c = from[c]) pts.Add((x0 + (c % gw) * S + 0.5f, y0 + (c / gw) * S + 0.5f));
+            pts.Reverse();
+            pts[0] = (ax, ay);
+            pts[pts.Count - 1] = (bx, by);
+            var smooth = Chaikin(Chaikin(Simplify(pts, 1.2f)));
             var o = new float[smooth.Count * 2];
             for (int k = 0; k < smooth.Count; k++) { o[k * 2] = (float)Math.Round(smooth[k].x, 1); o[k * 2 + 1] = (float)Math.Round(smooth[k].y, 1); }
             return o;

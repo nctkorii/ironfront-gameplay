@@ -56,11 +56,11 @@ namespace IronFront.Tools
             var meta = new StreamReader(gz).ReadToEnd();
             Call("init", "{\"meta\":" + Esc(meta) + "}");
             Call("template");
-            var v = Data(Call("newGame", "{\"tag\":\"GER\",\"historical\":true}"));
+            var v = Data(Call("newGame", "{\"tag\":\"CHI\",\"historical\":true}"));
             Call("view");
             Call("province", "{\"id\":1}");
-            Call("nation", "{\"tag\":\"FRA\"}");
-            var mine = Json.Arr(v["units"]).Select(Json.Obj).Where(u => (string)u["owner"] == "GER").ToList();
+            Call("nation", "{\"tag\":\"JAP\"}");
+            var mine = Json.Arr(v["units"]).Select(Json.Obj).Where(u => (string)u["owner"] == "CHI").ToList();
             Console.WriteLine($"    visible divisions: {Json.Arr(v["units"]).Count} ({mine.Count} ours, {Json.Arr(v["units"]).Count - mine.Count} foreign)");
             Console.WriteLine($"    first: {mine[0]["name"]} in province {mine[0]["prov"]}");
             var units = mine.Select(u => (int)Json.Num(u["id"])).Take(3).ToList();
@@ -72,7 +72,7 @@ namespace IronFront.Tools
             Console.WriteLine($"    order: {mv["msg"]}");
             Call("stance", "{\"units\":" + Ids(mine.Skip(5).Take(2).Select(u => (int)Json.Num(u["id"]))) + ",\"stance\":\"Entrench\"}");
             Call("build", "{\"kind\":\"inf\"}");
-            Call("diplo", "{\"target\":\"FRA\",\"action\":\"Improve\"}");
+            Call("diplo", "{\"target\":\"JAP\",\"action\":\"Improve\"}");
             Call("roadQuote", "{\"from\":1,\"to\":2,\"level\":2,\"rail\":false}");
             var lv = Data(Call("leaders"));
             var cab = Json.Obj(lv["cabinet"]);
@@ -93,14 +93,14 @@ namespace IronFront.Tools
             Console.WriteLine($"    {moved["name"]}: prov {moved["prov"]} next {moved["next"]} prog {moved["prog"]} stance {moved["stance"]} general {moved["general"]}");
             Console.WriteLine($"    date {Json.Obj(v["date"])["d"]}/{Json.Obj(v["date"])["m"]}/{Json.Obj(v["date"])["y"]}; production {Json.Arr(Json.Obj(v["me"])["production"]).Count} items; visible divisions {Json.Arr(v["units"]).Count}");
 
-            // war: declare on France and attack across the border
-            var dv = Data(Call("diplo", "{\"target\":\"FRA\",\"action\":\"War\"}"));
+            // war: declare on Mongolia and attack across the border
+            var dv = Data(Call("diplo", "{\"target\":\"MON\",\"action\":\"War\"}"));
             Console.WriteLine($"    war: {dv["msg"]}");
             v = Data(Call("view"));
             ResolveAll(v);
-            var r2 = Data(Call("reach", "{\"units\":" + Ids(Json.Arr(v["units"]).Select(Json.Obj).Where(u => (string)u["owner"] == "GER").Select(u => (int)Json.Num(u["id"])).Take(1)) + "}"));
-            // find a stack on the French border
-            var ger = Json.Arr(v["units"]).Select(Json.Obj).Where(u => (string)u["owner"] == "GER").ToList();
+            var r2 = Data(Call("reach", "{\"units\":" + Ids(Json.Arr(v["units"]).Select(Json.Obj).Where(u => (string)u["owner"] == "CHI").Select(u => (int)Json.Num(u["id"])).Take(1)) + "}"));
+            // find a stack on the Mongolian border
+            var ger = Json.Arr(v["units"]).Select(Json.Obj).Where(u => (string)u["owner"] == "CHI").ToList();
             int attacked = 0;
             foreach (var stack in ger.GroupBy(u => (int)Json.Num(u["prov"])))
             {

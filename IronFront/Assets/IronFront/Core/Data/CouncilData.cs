@@ -154,11 +154,68 @@ namespace IronFront.Core.Data
                     if (y >= 1908) o.Add(B("General Assembly", "Assembly", BodyRule.Majority, 275, desc: "Restored by the Young Turk revolution of 1908."));
                     return o;
                 case "CHI" when n.Gov == Gov.AbsoluteMonarchy:
+                {
+                    var q = new List<BodyDef>
+                    {
+                        B("The Throne", "Throne", BodyRule.Decide, proposes: true,
+                            desc: y >= 1915 ? "The Hongxian Emperor, Yuan Shikai." : y >= 1909 ? "The child Xuantong Emperor; his father Prince Chun rules as regent." : "The Guangxu Emperor, a prisoner of the Empress Dowager Cixi since 1898."),
+                        B(y >= 1911 ? "Imperial Cabinet" : "Grand Council", y >= 1911 ? "Cabinet" : "Council", BodyRule.Advise, conBias: 0.3, desc: "The Manchu princes and the senior Han officials."),
+                        B("Governors-General", "Viceroys", BodyRule.Advise, desc: "The great regional viceroys command their own armies and collect their own taxes."),
+                    };
+                    if (y >= 1909 && y < 1915) q.Add(B("Provincial Assemblies", "Assemblies", BodyRule.Advise, 1643, desc: "Gentry and merchants elected on a narrow franchise; they petition for a parliament."));
+                    if (y >= 1910 && y < 1915) q.Add(B("National Assembly (Zizhengyuan)", "Zizhengyuan", BodyRule.Majority, 200, conBias: 0.15, desc: "Half appointed by the throne, half chosen by the provincial assemblies."));
+                    return q;
+                }
+                case "CHI" when n.Gov == Gov.Republic:
+                    if (y < 1914)
+                        return new List<BodyDef>
+                        {
+                            B("The President", "President", BodyRule.Veto, proposes: true, desc: "Yuan Shikai, with the Beiyang Army behind him."),
+                            B("State Council", "Cabinet", BodyRule.Advise, desc: "The premier and the ministers, appointed by the president."),
+                            B("House of Representatives", "House", BodyRule.Majority, 596, partyBias: 0.1, desc: "Elected in the winter of 1912–13; the Kuomintang won the most seats."),
+                            B("Senate", "Senate", BodyRule.Majority, 274, conBias: 0.1, desc: "Chosen by the provincial assemblies."),
+                        };
                     return new List<BodyDef>
                     {
-                        B("The Throne", "Throne", BodyRule.Decide, proposes: true, desc: "The Guangxu Emperor, dominated by the Empress Dowager."),
-                        B("Grand Council", "Council", BodyRule.Advise, conBias: 0.3, desc: "The Manchu grandees and senior officials."),
-                        B("Provincial Governors-General", "Viceroys", BodyRule.Advise, desc: "The great regional viceroys command their own armies."),
+                        B("The President", "President", BodyRule.Decide, proposes: true, desc: "The head of the Peking government — and the general who controls the capital."),
+                        B("Cabinet", "Cabinet", BodyRule.Advise, desc: "Premiers came and went with the warlords who backed them."),
+                        B("Military Governors", "Dujun", BodyRule.Advise, desc: "The provinces' military governors obey Peking when it suits them."),
+                    };
+                case "KMT":
+                    return new List<BodyDef>
+                    {
+                        B("The Leader", "Leader", BodyRule.Advise, proposes: true, desc: y < 1925 ? "Sun Yat-sen, the Father of the Nation." : y < 1928 ? "Collective leadership after Sun's death; Chiang Kai-shek commands the army." : "Chiang Kai-shek, chairman of the National Government and the Military Affairs Commission."),
+                        B("Central Executive Committee", "CEC", BodyRule.Majority, y < 1926 ? 24 : y < 1935 ? 36 : 120, partyBias: 0.6, desc: "The party's governing body under political tutelage."),
+                        B("Military Affairs Commission", "MAC", BodyRule.Advise, desc: "The generals — Whampoa men and the provincial commanders who joined the revolution."),
+                        y >= 1928 ? B("Legislative Yuan", "Yuan", BodyRule.Majority, y < 1933 ? 49 : y < 1948 ? 89 : 773, partyBias: 0.5, desc: "One of the five branches of Sun Yat-sen's constitution; appointed until the 1947 elections.")
+                                  : B("Provincial Party Branches", "Branches", BodyRule.Advise, desc: "The party's organisers in the provinces, left and right."),
+                    };
+                case "ANH": case "ZHI": case "FNG": case "SHX": case "GXI": case "YUN": case "SZC": case "GMJ": case "MAC": case "XNJ":
+                    return new List<BodyDef>
+                    {
+                        B("The Commander", "Marshal", BodyRule.Decide, proposes: true, desc: "The general who rules the province and pays the army."),
+                        B("Staff and Subordinate Generals", "Generals", BodyRule.Advise, desc: "Divisional commanders whose loyalty must be bought — and can be bought by others."),
+                        B("Provincial Assembly and Gentry", "Gentry", BodyRule.Advise, conBias: 0.2, desc: "Merchants, landlords and the assembly men who supply the taxes."),
+                    };
+                case "MAN":
+                    return new List<BodyDef>
+                    {
+                        B("Kwantung Army Command", "Kwantung Army", BodyRule.Decide, proposes: true, desc: "The commander of the Kwantung Army is also Japan's ambassador; his staff decide everything."),
+                        B("The Emperor", "Emperor", BodyRule.Advise, desc: "Puyi reigns; he does not rule."),
+                        B("State Council", "Council", BodyRule.Advise, desc: "Chinese ministers with Japanese vice-ministers beside them."),
+                    };
+                case "MNG": case "RNG":
+                    return new List<BodyDef>
+                    {
+                        B("Japanese Advisers", "Advisers", BodyRule.Decide, proposes: true, desc: "Nothing is done without the consent of the Japanese military advisers."),
+                        B("The Government", "Government", BodyRule.Advise, desc: "Collaborators, idealists and opportunists."),
+                    };
+                case "TIB":
+                    return new List<BodyDef>
+                    {
+                        B("The Dalai Lama", "Dalai Lama", BodyRule.Decide, proposes: true, desc: "Spiritual and temporal ruler of Tibet."),
+                        B("Kashag", "Kashag", BodyRule.Advise, conBias: 0.3, desc: "The council of ministers, monks and aristocrats."),
+                        B("Tsongdu", "Tsongdu", BodyRule.Advise, conBias: 0.4, desc: "The assembly of the great monasteries and the nobility."),
                     };
             }
             // by form of government
@@ -215,6 +272,12 @@ namespace IronFront.Core.Data
             ("FRA", "President Gaston Doumergue", 1924, 1930), ("FRA", "President Albert Lebrun", 1932, 1940), ("CHI", "The Guangxu Emperor", 1875, 1907), ("CHI", "The Xuantong Emperor", 1908, 1911),
             ("SPA", "King Alfonso XIII", 1886, 1930), ("SWE", "King Oscar II", 1872, 1906), ("SWE", "King Gustaf V", 1907, 1950), ("HOL", "Queen Wilhelmina", 1890, 1948),
             ("BEL", "King Leopold II", 1865, 1909), ("BEL", "King Albert I", 1909, 1933), ("DEN", "King Christian IX", 1863, 1905), ("POR", "King Carlos I", 1889, 1907),
+            ("CHI", "President Yuan Shikai", 1912, 1915), ("CHI", "The Hongxian Emperor", 1916, 1916), ("CHI", "President Li Yuanhong", 1917, 1917), ("CHI", "President Feng Guozhang", 1918, 1918),
+            ("CHI", "President Xu Shichang", 1919, 1922), ("CHI", "President Cao Kun", 1923, 1924), ("CHI", "Chief Executive Duan Qirui", 1925, 1926), ("CHI", "Generalissimo Zhang Zuolin", 1927, 1928),
+            ("KMT", "Sun Yat-sen", 1911, 1925), ("KMT", "Wang Jingwei", 1926, 1927), ("KMT", "Chiang Kai-shek", 1928, 1931), ("KMT", "Lin Sen", 1932, 1943), ("KMT", "Chiang Kai-shek", 1944, 1975),
+            ("CCP", "Mao Zedong", 1935, 1976), ("MAN", "Emperor Puyi", 1932, 1945), ("KOR", "Emperor Gojong", 1897, 1907), ("KOR", "Emperor Sunjong", 1908, 1910),
+            ("SIA", "King Chulalongkorn", 1868, 1910), ("SIA", "King Vajiravudh", 1911, 1925), ("SIA", "King Prajadhipok", 1926, 1935), ("SIA", "King Ananda Mahidol", 1936, 1946),
+            ("TIB", "The 13th Dalai Lama", 1912, 1933), ("MON", "The Bogd Khan", 1911, 1924),
         };
 
         /// <summary>The monarch or president of a nation in a year (null if unknown).</summary>

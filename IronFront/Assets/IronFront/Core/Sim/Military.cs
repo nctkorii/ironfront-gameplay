@@ -8,6 +8,8 @@ namespace IronFront.Core.Sim
     public sealed class CombatPreview
     {
         public double Atk, Def, Ratio, Terrain;
+        /// <summary>Hours the first line to give way should hold.</summary>
+        public double Hours;
         public int Fort, Entrench;
         public List<string> Notes = new List<string>();
     }
@@ -43,53 +45,31 @@ namespace IronFront.Core.Sim
             return 1 + (n.HasTech("machine_guns") ? 1 : 0) + (n.HasTech("trench_warfare") ? 1 : 0);
         }
 
-        // ---- combat ------------------------------------------------------------------------------
+        // ---- combat (Hearts of Iron IV's land battle) ---------------------------------------------------------------------
+        //
+        // A battle is fought hour by hour. Each division in the front line spends its attacks (soft attack against soft
+        // targets, hard attack against armour) on an enemy in the front line; every attack the target can absorb (its
+        // defense when it defends, its breakthrough when it attacks) hits one time in ten, every attack beyond that four
+        // times in ten. A hit costs organisation (d4 × 0.053) and strength (d2 × 0.06 HP), halved against armour the
+        // attacker cannot pierce. A division whose organisation is gone breaks: a defender retreats to a friendly
+        // province next door, or is destroyed if there is none; an attacker gives up the attack. The battle is won when
+        // no defender is left standing. Terrain, rivers, forts, the weather and the air fight on the defender's side by
+        // blunting the attacks; entrenchment by sparing the defenders. Organisation only comes back out of battle.
+
+        /// <summary>Organisation and HP lost per hit (HOI4: a d4 × 0.053 and a d2 × 0.06).</summary>
+        public const double OrgPerHit = 2.5 * 0.053, HpPerHit = 1.5 * 0.06;
+        /// <summary>Chance that an attack hits while the target still has defense (or breakthrough) to absorb it, and after.</summary>
+        public const double HitAbsorbed = 0.1, HitOpen = 0.4;
+        /// <summary>Organisation (%) a division needs before it can open an attack.</summary>
+        public const double MinAttackOrg = 30;
+        /// <summary>Chance an hour that a division waiting in reserve joins the front line where there is room.</summary>
+        public const double ReserveJoin = 0.2;
 
         /// <summary>A great city: street fighting favours the defender and swallows armour.</summary>
         public static bool Urban(Province p) => p.Pop >= 1.2e6 && p.Dev >= 6 || p.Vp >= 15;
 
-        /// <summary>Cohesion and supply scale what a division can do in battle.</summary>
-        static double Readiness(Unit u) => (0.35 + 0.65 * Math.Max(0, u.Org) / 100) * (0.55 + 0.45 * Math.Max(0, Math.Min(1, u.Supply)));
-
-        static double UnitAttack(GameState g, Unit u, Province target, bool amphibious, bool strait, bool river, List<string> defTags)
-        {
-            var d = UnitData.Land[u.Type];
-            var m = ModsCalc.Get(g, u.Owner);
-            double v = d.Atk * (u.Str / 100) * (1 + m.Atk + m.AtkOf(u.Type)) * (1 + 0.25 * u.Exp) * Readiness(u);
-            if (d.Motor && g.Nations[u.Owner].GetFlag("oilShortage") > 0) v *= 0.5;
-            if (u.Type == UnitType.Cav && defTags.Any(t => g.Nations[t].HasTech("machine_guns"))) v *= 0.55;
-            if (u.Type == UnitType.Art) v *= 1 + target.Fort * 0.1;
-            if (d.Motor && (target.Terrain == 'M' || target.Terrain == 'J' || target.Terrain == 'S')) v *= 0.6;
-            if (d.Motor && Urban(target)) v *= 0.7;
-            if (amphibious) v *= Math.Min(0.9, 0.5 * (1 + m.Amphibious)) * (target.Port >= 2 ? 0.85 : 1);
-            else if (strait) v *= 0.75;
-            else if (river) v *= g.Nations[u.Owner].HasTech("assault_engineers") ? 0.88 : 0.75;
-            v *= Weather.Attack((Wx)target.Wx);
-            v *= 1 + Formations.CommandBonus(g, u, true);
-            v *= StanceAttack(u.Stance);
-            return v;
-        }
-
-        static double UnitDefense(GameState g, Unit u, Province p, int entrenchLevels)
-        {
-            var d = UnitData.Land[u.Type];
-            var m = ModsCalc.Get(g, u.Owner);
-            double v = d.Def * (u.Str / 100) * (1 + m.Def + m.DefOf(u.Type)) * (1 + 0.25 * u.Exp) * Readiness(u);
-            if (d.Motor && g.Nations[u.Owner].GetFlag("oilShortage") > 0) v *= 0.5;
-            v *= UnitData.TerrainDef[p.Terrain];
-            v *= 1 + p.Fort * 0.15;
-            if (Urban(p)) v *= 1.25;
-            if (u.InCity) v *= 1.1 + p.Fort * 0.05;
-            int ent = Math.Max(0, Math.Min(u.Entrench, entrenchLevels));
-            v *= 1 + ent * (0.15 + m.Entrench);
-            // caught in column on the march, surprised in camp, or dug in and waiting
-            if (u.Stance == Stance.March && u.Path.Count > 0) v *= 0.8;
-            else if (u.Stance == Stance.Encamp) v *= 0.9;
-            else if (u.Stance == Stance.Entrench) v *= 1.1;
-            else v *= StanceDefence(u.Stance);
-            v *= 1 + Formations.CommandBonus(g, u, false);
-            return v;
-        }
+        /// <summary>A division that can still fight (has organisation left, and is on land).</summary>
+        public static bool Able(Unit u) => u.Org >= 1 && u.Transit == null && u.Str > 0;
 
         /// <summary>What a posture costs or gives in attack: scouting and fast marches leave the troops ill-prepared to assault.</summary>
         public static double StanceAttack(Stance s) => s == Stance.Recon ? 0.8 : s == Stance.ForcedMarch ? 0.9 : s == Stance.Redeploy ? 0.7 : 1;
@@ -100,69 +80,279 @@ namespace IronFront.Core.Sim
         /// <summary>Postures in which a force is on the move (an order to march keeps them).</summary>
         public static bool Moving(Stance s) => s == Stance.March || s == Stance.ForcedMarch || s == Stance.Redeploy || s == Stance.Recon;
 
-        static double WidthSum(List<double> vals)
+        /// <summary>The ground a battle is fought over, for the day.</summary>
+        sealed class Field
         {
-            vals.Sort((a, b) => b.CompareTo(a));
-            double s = 0;
-            for (int i = 0; i < vals.Count; i++) s += i < CombatWidth ? vals[i] : vals[i] * 0.4;
-            return s;
+            public Province P;
+            public List<string> AtkTags, DefTags;
+            public double Air, CasA, CasD, NavA, NavD, Width;
+            public int Directions, EntrenchLevels;
+            public bool Encircled;
         }
 
+        /// <summary>One division's fighting values in a battle, for the day (strength scales them hour by hour).</summary>
+        sealed class Fighter
+        {
+            public Unit U;
+            public LandUnitDef D;
+            public bool Attacking;
+            public double Soft, Hard, Def, Bt, Taken = 1;
+            public double Str => Math.Max(0, U.Str) / 100;
+            /// <summary>Attacks an hour against a target (soft attack against its soft part, hard against its armour).</summary>
+            public double AttacksOn(Fighter t) => (Soft * (1 - t.D.Hardness) + Hard * t.D.Hardness) * Str;
+            /// <summary>Attacks it can absorb in an hour: defense when defending, breakthrough when attacking.</summary>
+            public double Absorbs => (Attacking ? Bt : Def) * Str;
+        }
+
+        static Field Ground(GameState g, List<Unit> attackers, List<Unit> defenders, int target)
+        {
+            var p = g.Provinces[target];
+            string tag = attackers[0].Owner;
+            var f = new Field
+            {
+                P = p,
+                AtkTags = attackers.Select(u => u.Owner).Distinct().ToList(),
+                DefTags = defenders.Select(u => u.Owner).Distinct().ToList(),
+            };
+            // attacking from several sides widens the front (by half again for each extra direction, up to double)
+            f.Directions = attackers.Where(u => u.Transit == null).Select(u => u.Prov).Distinct().Count() + (attackers.Any(u => u.Transit != null) ? 1 : 0);
+            double w = UnitData.CombatWidth.TryGetValue(p.Terrain, out var cw) ? cw : 80;
+            if (Urban(p)) w = 96;
+            f.Width = w * (1 + 0.5 * Math.Min(2, Math.Max(0, f.Directions - 1)));
+            var mA = ModsCalc.Get(g, tag);
+            double breakthrough = mA.Breakthrough + (attackers.Any(u => u.Type == UnitType.Tank) ? 1 : 0);
+            f.EntrenchLevels = Math.Max(0, (int)(3 - breakthrough));
+            f.Air = Air.Superiority(g, target, f.AtkTags, f.DefTags);
+            f.CasA = Air.Support(g, target, f.AtkTags, f.Air);
+            f.CasD = Air.Support(g, target, f.DefTags, -f.Air);
+            f.NavA = Naval.Bombardment(g, target, f.AtkTags);
+            f.NavD = Naval.Bombardment(g, target, f.DefTags);
+            // nowhere to fall back to: the defenders fight on encircled (and will be destroyed if they break)
+            f.Encircled = defenders.Count > 0 && f.DefTags.All(t => FindRetreat(g, t, target, tag) < 0);
+            return f;
+        }
+
+        static Fighter Make(GameState g, Unit u, Field f, bool attacking)
+        {
+            var d = UnitData.Land[u.Type];
+            var m = ModsCalc.Get(g, u.Owner);
+            var p = f.P;
+            // experience (green to veteran), supply and the general's skill weigh on everything a division does
+            double common = (0.85 + 0.5 * u.Exp) * (0.5 + 0.5 * Math.Max(0, Math.Min(1, u.Supply))) * (1 + Formations.CommandBonus(g, u, attacking));
+            if (d.Motor && g.Nations[u.Owner].GetFlag("oilShortage") > 0) common *= 0.5;
+            double atk = (1 + m.Atk + m.AtkOf(u.Type)) * common * Weather.Attack((Wx)p.Wx);
+            double def = (1 + m.Def + m.DefOf(u.Type)) * common;
+            var enemyTags = attacking ? f.DefTags : f.AtkTags;
+            if (u.Type == UnitType.Cav && enemyTags.Any(t => g.Nations.TryGetValue(t, out var en) && en.HasTech("machine_guns"))) atk *= 0.7;
+            if (d.Motor && (p.Terrain == 'M' || p.Terrain == 'J' || p.Terrain == 'S')) atk *= 0.6;
+            if (d.Motor && Urban(p)) atk *= 0.7;
+            var x = new Fighter { U = u, D = d, Attacking = attacking };
+            if (attacking)
+            {
+                atk *= StanceAttack(u.Stance);
+                // the ground fights for the defender: rough terrain, the forts (a level fewer for each extra direction of
+                // attack, but never the last), street fighting
+                atk /= UnitData.TerrainDef[p.Terrain];
+                int fort = p.Fort > 0 ? Math.Max(1, p.Fort - Math.Max(0, f.Directions - 1)) : 0;
+                atk *= Math.Max(0.25, 1 - 0.15 * fort);
+                if (u.Type == UnitType.Art) atk *= 1 + p.Fort * 0.1;
+                if (Urban(p)) atk *= 0.8;
+                // across a river, a strait, or from the sea
+                if (u.Transit != null) atk *= Math.Min(0.9, 0.5 * (1 + m.Amphibious)) * (p.Port >= 2 ? 0.85 : 1);
+                else
+                {
+                    var e = Roads.Edge(g, u.Prov, p.Id);
+                    if (e != null && e.Ferry) atk *= 0.6;
+                    else if (e != null && e.River) atk *= g.Nations[u.Owner].HasTech("assault_engineers") ? 0.85 : 0.7;
+                }
+                atk *= (1 + 0.25 * f.Air) * (1 + f.CasA) * (1 + f.NavA);
+                def *= StanceDefence(u.Stance);
+            }
+            else
+            {
+                atk *= (1 - 0.25 * f.Air) * (1 + f.CasD) * (1 + f.NavD * 0.5);
+                // caught in column on the march, surprised in camp, or dug in and waiting
+                if (u.Stance == Stance.March && u.Path.Count > 0) def *= 0.8;
+                else if (u.Stance == Stance.Encamp) def *= 0.9;
+                else if (u.Stance == Stance.Entrench) def *= 1.1;
+                else def *= StanceDefence(u.Stance);
+                if (u.InCity) def *= 1.1 + p.Fort * 0.05;
+                if (f.Encircled) { atk *= 0.7; def *= 0.7; }
+                // entrenchment spares the defenders (what the attackers' breakthrough has not undone)
+                int ent = Math.Max(0, Math.Min(u.Entrench, f.EntrenchLevels));
+                x.Taken = Math.Max(0.5, 1 - ent * (0.1 + m.Entrench * 0.3));
+            }
+            x.Soft = d.SoftAtk * atk;
+            x.Hard = d.HardAtk * atk;
+            x.Def = d.Defense * def;
+            x.Bt = d.Breakthrough * def * (1 + m.Breakthrough * 0.5);
+            return x;
+        }
+
+        /// <summary>Guns need a screen: artillery with no infantry, cavalry or armour beside it fights at a fraction of its power.</summary>
+        static void Screen(List<Fighter> side)
+        {
+            if (side.Count == 0 || side.Any(x => x.U.Type != UnitType.Art)) return;
+            foreach (var x in side) { x.Soft *= 0.35; x.Hard *= 0.35; x.Def *= 0.6; x.Bt *= 0.6; }
+        }
+
+        /// <summary>Fill one side's front line up to the frontage: those already fighting stay, reserves come up.</summary>
+        static void Front(GameState g, List<Fighter> side, List<int> front, double width, bool opening)
+        {
+            front.RemoveAll(id => !side.Any(x => x.U.Id == id));
+            double used = side.Where(x => front.Contains(x.U.Id)).Sum(x => x.D.Width);
+            foreach (var x in side.Where(x => !front.Contains(x.U.Id)).OrderByDescending(x => x.U.Org * x.Str))
+            {
+                if (used + x.D.Width > width && front.Count > 0) continue;
+                if (!opening && Rand.Next(g) > ReserveJoin) continue;
+                front.Add(x.U.Id);
+                used += x.D.Width;
+            }
+        }
+
+        /// <summary>An hour of fire: each side's front line spends its attacks on the other's.</summary>
+        static void Exchange(GameState g, List<Fighter> shooters, List<Fighter> targets, Dictionary<Fighter, double[]> dmg)
+        {
+            if (shooters.Count == 0 || targets.Count == 0) return;
+            var incoming = new Dictionary<Fighter, List<(Fighter src, double n)>>();
+            foreach (var s in shooters)
+            {
+                // a target among the enemy's front line, the disorganised a little more often
+                double tot = 0;
+                foreach (var t in targets) tot += 1 - 0.25 * Math.Min(100, t.U.Org) / 100;
+                double r = Rand.Next(g) * tot;
+                var pick = targets[targets.Count - 1];
+                foreach (var t in targets) { r -= 1 - 0.25 * Math.Min(100, t.U.Org) / 100; if (r <= 0) { pick = t; break; } }
+                if (!incoming.TryGetValue(pick, out var l)) incoming[pick] = l = new List<(Fighter, double)>();
+                l.Add((s, s.AttacksOn(pick)));
+            }
+            foreach (var kv in incoming)
+            {
+                var t = kv.Key;
+                double all = kv.Value.Sum(v => v.n);
+                if (all <= 0) continue;
+                double absorb = t.Absorbs;
+                double hits = (HitAbsorbed * Math.Min(all, absorb) + HitOpen * Math.Max(0, all - absorb)) * Rand.Range(g, 0.8, 1.2);
+                if (!dmg.TryGetValue(t, out var d)) dmg[t] = d = new double[2];
+                foreach (var (src, n) in kv.Value)
+                {
+                    double h = hits * n / all;
+                    // armour the shells cannot pierce halves the damage; armour the defenders cannot pierce shocks them
+                    double pierce = t.D.Armor > src.D.Piercing ? 0.5 : 1;
+                    double shock = src.D.Armor > t.D.Piercing ? 1.4 : 1;
+                    d[0] += h * OrgPerHit * pierce * shock;
+                    d[1] += h * HpPerHit * pierce;
+                }
+            }
+        }
+
+        /// <summary>Expected organisation lost an hour by each side's front line (for the odds), and the front lines.</summary>
+        static (double toDef, double toAtk) Rates(List<Fighter> a, List<Fighter> d)
+        {
+            double Rate(List<Fighter> shooters, List<Fighter> targets)
+            {
+                if (shooters.Count == 0 || targets.Count == 0) return 0;
+                double total = 0;
+                foreach (var t in targets)
+                {
+                    // spread evenly over the targets
+                    double n = shooters.Sum(s => s.AttacksOn(t)) / targets.Count;
+                    double absorb = t.Absorbs;
+                    double hits = HitAbsorbed * Math.Min(n, absorb) + HitOpen * Math.Max(0, n - absorb);
+                    double pierce = shooters.Average(s => t.D.Armor > s.D.Piercing ? 0.5 : 1);
+                    double shock = shooters.Average(s => s.D.Armor > t.D.Piercing ? 1.4 : 1);
+                    total += hits * OrgPerHit * pierce * shock * t.Taken / t.D.Org * 100;
+                }
+                return total;
+            }
+            return (Rate(a, d), Rate(d, a));
+        }
+
+        /// <summary>The front lines a battle would open with (by frontage, the strongest first).</summary>
+        static List<Fighter> Opening(List<Fighter> side, double width)
+        {
+            var l = new List<Fighter>();
+            double used = 0;
+            foreach (var x in side.OrderByDescending(x => x.U.Org * x.Str))
+            {
+                if (used + x.D.Width > width && l.Count > 0) continue;
+                l.Add(x);
+                used += x.D.Width;
+            }
+            return l;
+        }
+
+        /// <summary>
+        /// Hours each side should hold: its front line's cohesion over the cohesion it loses an hour, stretched by the
+        /// reserves waiting to take its place.
+        /// </summary>
+        static (double atk, double def) Endurance(List<Fighter> A, List<Fighter> D, double width)
+        {
+            var fa = Opening(A, width);
+            var fd = Opening(D, width);
+            var (toDef, toAtk) = Rates(fa, fd);
+            double orgA = fa.Sum(x => Math.Max(0, x.U.Org)), orgD = fd.Sum(x => Math.Max(0, x.U.Org));
+            double hoursD = toDef > 0 ? orgD / toDef * D.Count / Math.Max(1, fd.Count) : 999;
+            double hoursA = toAtk > 0 ? orgA / toAtk * A.Count / Math.Max(1, fa.Count) : 999;
+            return (hoursA, hoursD);
+        }
+
+        /// <summary>
+        /// The odds of an attack: how long each side's front line would hold. <see cref="CombatPreview.Ratio"/> above 1 means
+        /// the defenders should break before the attackers do.
+        /// </summary>
         public static CombatPreview Preview(GameState g, List<Unit> attackers, int target)
         {
             var p = g.Provinces[target];
             string tag = attackers[0].Owner;
-            var defenders = Q.HostileUnitsIn(g, tag, target);
-            var defTags = defenders.Select(u => u.Owner).Distinct().ToList();
-            var atkTags = attackers.Select(u => u.Owner).Distinct().ToList();
-            bool amphibious = attackers.Any(u => u.Transit != null);
-            var e = amphibious ? null : Roads.Edge(g, attackers[0].Prov, target);
-            bool strait = e != null && e.Ferry;
-            bool river = e != null && e.River && !strait;
-            var mA = ModsCalc.Get(g, tag);
-            double breakthrough = mA.Breakthrough + (attackers.Any(u => u.Type == UnitType.Tank) ? 1 : 0);
-            int entrenchLevels = (int)(3 - breakthrough);
-            double atk = WidthSum(attackers.Select(u => UnitAttack(g, u, p, amphibious, strait, river, defTags)).ToList());
-            double def = WidthSum(defenders.Select(u => UnitDefense(g, u, p, entrenchLevels)).ToList());
-            // the air over the battlefield, close support, and the fleet's guns off the coast
-            double air = Air.Superiority(g, target, atkTags, defTags);
-            double casA = Air.Support(g, target, atkTags, air), casD = Air.Support(g, target, defTags, -air);
-            double navA = Naval.Bombardment(g, target, atkTags), navD = Naval.Bombardment(g, target, defTags);
-            atk *= (1 + 0.25 * air) * (1 + casA) * (1 + navA);
-            def *= (1 - 0.25 * air) * (1 + casD) * (1 + navD * 0.5);
-            // forces standing in the provinces next door lend the defence their fire and their reserves
-            double support = 0;
-            if (defenders.Count > 0)
+            var defenders = Q.HostileUnitsIn(g, tag, target).Where(Able).ToList();
+            var f = Ground(g, attackers, defenders, target);
+            var A = attackers.Where(u => u.Str > 0).Select(u => Make(g, u, f, true)).ToList();
+            var D = defenders.Select(u => Make(g, u, f, false)).ToList();
+            Screen(A);
+            Screen(D);
+            var (hoursA, hoursD) = Endurance(A, D, f.Width);
+            var fa = Opening(A, f.Width);
+            var fd = Opening(D, f.Width);
+            var pv = new CombatPreview
             {
-                foreach (int nb in p.Neighbors)
-                    foreach (var su in Q.UnitsIn(g, nb))
-                        if (su.Battle == 0 && su.Path.Count == 0 && su.Transit == null && su.Stance != Stance.Encamp && defTags.Any(t => t == su.Owner || Q.WarAllies(g, t).Contains(su.Owner)))
-                            support += UnitDefense(g, su, g.Provinces[nb], 0) * (su.Stance == Stance.Reserve ? 0.3 : 0.15);
-                support = Math.Min(support, def * 0.4);
-                def += support;
-            }
-            var pv = new CombatPreview { Atk = atk, Def = def, Ratio = def > 0 ? atk / def : 99, Terrain = UnitData.TerrainDef[p.Terrain], Fort = p.Fort };
-            if (support > 0.01 && def > 0) pv.Notes.Add($"Defenders supported from neighbouring provinces +{Math.Round(support / (def - support) * 100)}%");
-            if (air > 0.1) pv.Notes.Add($"Air superiority +{Math.Round(air * 25)}%");
-            if (air < -0.1) pv.Notes.Add($"Enemy air superiority −{Math.Round(-air * 25)}%");
-            if (casA > 0.01) pv.Notes.Add($"Close air support +{Math.Round(casA * 100)}%");
-            if (casD > 0.01) pv.Notes.Add($"Enemy close air support +{Math.Round(casD * 100)}%");
-            if (navA > 0.01) pv.Notes.Add($"Naval bombardment +{Math.Round(navA * 100)}%");
-            if (amphibious) pv.Notes.Add($"Amphibious assault −{Math.Round((1 - Math.Min(0.9, 0.5 * (1 + mA.Amphibious))) * 100)}%");
-            if (strait) pv.Notes.Add("Strait crossing −25%");
-            if (river) pv.Notes.Add(g.Nations[tag].HasTech("assault_engineers") ? "River crossing −12%" : "River crossing −25%");
-            if (Urban(p)) pv.Notes.Add("Street fighting: defence +25%, armour −30%");
+                Atk = fa.Sum(a => fd.Count > 0 ? fd.Average(t => a.AttacksOn(t)) : a.Soft * a.Str),
+                Def = fd.Sum(t => t.Absorbs),
+                Ratio = D.Count == 0 ? 99 : Math.Max(0.01, Math.Min(99, hoursA / Math.Max(0.01, hoursD))),
+                Terrain = UnitData.TerrainDef[p.Terrain], Fort = p.Fort,
+                Hours = D.Count == 0 ? 0 : Math.Min(hoursA, hoursD),
+            };
+            Notes(g, f, attackers, defenders, pv);
+            return pv;
+        }
+
+        static void Notes(GameState g, Field f, List<Unit> attackers, List<Unit> defenders, CombatPreview pv)
+        {
+            var p = f.P;
+            string tag = attackers[0].Owner;
+            var mA = ModsCalc.Get(g, tag);
+            if (f.Air > 0.1) pv.Notes.Add($"Air superiority +{Math.Round(f.Air * 25)}%");
+            if (f.Air < -0.1) pv.Notes.Add($"Enemy air superiority −{Math.Round(-f.Air * 25)}%");
+            if (f.CasA > 0.01) pv.Notes.Add($"Close air support +{Math.Round(f.CasA * 100)}%");
+            if (f.CasD > 0.01) pv.Notes.Add($"Enemy close air support +{Math.Round(f.CasD * 100)}%");
+            if (f.NavA > 0.01) pv.Notes.Add($"Naval bombardment +{Math.Round(f.NavA * 100)}%");
+            if (attackers.Any(u => u.Transit != null)) pv.Notes.Add($"Amphibious assault −{Math.Round((1 - Math.Min(0.9, 0.5 * (1 + mA.Amphibious))) * 100)}%");
+            var e = attackers.Select(u => u.Transit == null ? Roads.Edge(g, u.Prov, p.Id) : null).FirstOrDefault(x => x != null);
+            if (e != null && e.Ferry) pv.Notes.Add("Strait crossing −40%");
+            else if (e != null && e.River) pv.Notes.Add(g.Nations[tag].HasTech("assault_engineers") ? "River crossing −15%" : "River crossing −30%");
+            if (Urban(p)) pv.Notes.Add("Street fighting: attack −20%, armour −30%");
             var wx = (Wx)p.Wx;
             if (Weather.Attack(wx) < 1) pv.Notes.Add($"{Weather.Names[(int)wx]} −{Math.Round((1 - Weather.Attack(wx)) * 100)}%");
-            if (p.Fort > 0) pv.Notes.Add($"Fort level {p.Fort}");
+            if (p.Fort > 0) pv.Notes.Add($"Fort level {p.Fort}: attack −{Math.Round((1 - Math.Max(0.25, 1 - 0.15 * Math.Max(1, p.Fort - Math.Max(0, f.Directions - 1)))) * 100)}%");
+            if (p.Terrain != 'P') pv.Notes.Add($"{ProvinceData.TerrainNames[p.Terrain]}: attack −{Math.Round((1 - 1 / UnitData.TerrainDef[p.Terrain]) * 100)}%");
             int maxEnt = defenders.Count > 0 ? defenders.Max(u => u.Entrench) : 0;
-            pv.Entrench = Math.Min(maxEnt, Math.Max(0, entrenchLevels));
+            pv.Entrench = Math.Min(maxEnt, f.EntrenchLevels);
             if (pv.Entrench > 0) pv.Notes.Add($"Entrenched ×{pv.Entrench}");
-            if (p.Terrain != 'P') pv.Notes.Add($"{ProvinceData.TerrainNames[p.Terrain]} ×{pv.Terrain}");
+            if (f.Directions > 1) pv.Notes.Add($"Attacking from {f.Directions} directions: frontage {Math.Round(f.Width)}");
+            if (f.Encircled) pv.Notes.Add("Defenders encircled: −30%");
             double sup = attackers.Average(u => u.Supply), org = attackers.Average(u => u.Org);
             if (sup < 0.8) pv.Notes.Add($"Our supply {Math.Round(sup * 100)}%");
             if (org < 70) pv.Notes.Add($"Our organisation {Math.Round(org)}%");
-            return pv;
         }
 
         static int FindRetreat(GameState g, string tag, int from, string attacker)
@@ -174,7 +364,7 @@ namespace IronFront.Core.Sim
             {
                 var q = g.Provinces[nb];
                 if (!Q.Friendly(g, tag, q.Controller)) continue;
-                if (Q.HostileUnitsIn(g, tag, nb).Count > 0) continue;
+                if (Q.HostileUnitsIn(g, tag, nb).Any(Able)) continue;
                 double score = (q.Owner == tag ? 3 : 0) + q.Dev * 0.1 - (Q.UnitsIn(g, nb).Count > 8 ? 2 : 0);
                 if (q.Neighbors.Any(x => g.Provinces[x].Controller == attacker)) score -= 1;
                 if (score > bestScore) { bestScore = score; best = nb; }
@@ -199,132 +389,18 @@ namespace IronFront.Core.Sim
             }
         }
 
-        static double _lossRng = 0.5;
-        static double Jitter()
-        {
-            _lossRng = (_lossRng * 9301 + 49297) % 233280;
-            return 0.8 + _lossRng / 233280 * 0.4;
-        }
-
-        static void ApplyLosses(List<Unit> units, double each)
-        {
-            var sorted = units.OrderByDescending(u => u.Str).ToList();
-            for (int i = 0; i < sorted.Count; i++) sorted[i].Str -= each * Jitter() * (i < CombatWidth ? 1 : 0.5);
-        }
-
         static double Men(IEnumerable<Unit> units) => units.Sum(u => UnitData.Land[u.Type].Men * Math.Max(0, u.Str) / 100);
 
-        public static BattleReport ResolveBattle(GameState g, List<Unit> attackers, int target)
-        {
-            var p = g.Provinces[target];
-            string tag = attackers[0].Owner;
-            var defenders = Q.HostileUnitsIn(g, tag, target);
-            var prev = Preview(g, attackers, target);
-            double roll = Rand.Range(g, 0.85, 1.15);
-            double R = Math.Max(0.05, Math.Min(20, prev.Ratio * roll));
-            double defLossEach = 10 * Math.Pow(Math.Max(0.3, Math.Min(3.5, R)), 0.9) * Rand.Range(g, 0.85, 1.15);
-            double atkLossEach = 10 * Math.Pow(Math.Max(0.3, Math.Min(3.5, 1 / R)), 0.9) * Rand.Range(g, 0.85, 1.15);
-            _lossRng = Rand.Next(g) * 233280;
+        // ---- battles fought hour by hour -----------------------------------------------------------------------------------
 
-            double atkMenBefore = Men(attackers), defMenBefore = Men(defenders);
-            ApplyLosses(attackers, atkLossEach);
-            ApplyLosses(defenders, defLossEach);
-            var defLeft = defenders.Where(u => u.Str > 0).ToList();
-            double avgDef = defLeft.Count > 0 ? defLeft.Average(u => u.Str) : 0;
-            bool won = R > 1 && (R > 1.4 || avgDef < 50 || defLeft.Count == 0);
-            var atkTags = attackers.Select(u => u.Owner).Distinct().ToList();
-            var defTags = defenders.Select(u => u.Owner).Distinct().ToList();
-            int retreatedTo = -1;
-            if (won)
-            {
-                foreach (var t in defTags)
-                {
-                    int r = FindRetreat(g, t, target, tag);
-                    foreach (var u in defenders.Where(u => u.Owner == t && u.Str > 0))
-                    {
-                        if (r < 0) u.Str = 0;
-                        else
-                        {
-                            u.Str = Math.Max(1, u.Str - 8);
-                            u.Prov = r;
-                            u.Entrench = 0;
-                            u.Days = 0;
-                            u.Path.Clear();
-                            u.EdgeKm = 0;
-                            u.InCity = false;
-                            u.RetreatDays = 2;
-                            retreatedTo = r;
-                        }
-                    }
-                }
-            }
-            double atkMenAfter = Men(attackers.Where(u => u.Str > 0)), defMenAfter = Men(defenders.Where(u => u.Str > 0));
-            int destroyed = defenders.Count(u => u.Str <= 0);
-            foreach (var u in attackers.Concat(defenders)) if (u.Str <= 0) g.Units.Remove(u.Id);
-            var survivors = attackers.Where(u => u.Str > 0).ToList();
-            foreach (var u in survivors)
-            {
-                u.Days = 0;
-                u.Entrench = 0;
-                u.Path.Clear();
-                u.EdgeKm = 0;
-                u.Exp = Math.Min(1, u.Exp + 0.05);
-                u.Transit = null;
-            }
-            if (won)
-            {
-                foreach (var u in survivors) u.Prov = target;
-                SetControl(g, target, tag);
-            }
-            foreach (var u in defenders) if (u.Str > 0) u.Exp = Math.Min(1, u.Exp + 0.03);
-            Roads.Damage(g, target, 0.08);
-            p.Devastation = Math.Min(0.7, p.Devastation + 0.04);
-            Cache.TouchUnits(g);
-
-            double atkLoss = atkMenBefore - atkMenAfter, defLoss = defMenBefore - defMenAfter;
-            foreach (var w in g.Wars)
-            {
-                char sa = Q.SideOf(w, tag);
-                if (sa == '\0') continue;
-                var opp = sa == 'A' ? w.Defenders : w.Attackers;
-                if (!defTags.Any(opp.Contains)) continue;
-                double swing = Math.Max(-3, Math.Min(3, (defLoss - atkLoss) / 6000.0)) + (won ? 1 : -0.5);
-                w.BattleScore = Math.Max(-30, Math.Min(30, w.BattleScore + (sa == 'A' ? swing : -swing)));
-                foreach (var t in atkTags) { w.Casualties.TryGetValue(t, out var c); w.Casualties[t] = c + atkLoss / atkTags.Count; }
-                foreach (var t in defTags) { w.Casualties.TryGetValue(t, out var c); w.Casualties[t] = c + defLoss / Math.Max(1, defTags.Count); }
-            }
-            foreach (var t in atkTags) g.Nations[t].WarExhaustion += atkLoss / 15000.0 * 0.6 / atkTags.Count;
-            foreach (var t in defTags) g.Nations[t].WarExhaustion += defLoss / 15000.0 * 0.6 / Math.Max(1, defTags.Count);
-            // the dead are also lost to the population
-            foreach (var t in atkTags.Concat(defTags))
-            {
-                var cap = g.Nations[t].Capital;
-                if (cap > 0) g.Provinces[cap].Pop = Math.Max(1000, g.Provinces[cap].Pop - (t == tag ? atkLoss : defLoss) * 0.3);
-            }
-            var report = new BattleReport
-            {
-                Prov = target, Attackers = atkTags, Defenders = defTags, AtkPower = prev.Atk, DefPower = prev.Def,
-                AtkLoss = atkLoss, DefLoss = defLoss, Won = won, Destroyed = destroyed, RetreatedTo = retreatedTo,
-            };
-            bool involvesPlayer = atkTags.Contains(g.Player) || defTags.Contains(g.Player);
-            GameLog.Add(g, $"Battle of {p.Name}: {g.Nations[tag].Adj} {(won ? "victory" : "attack repulsed")} (casualties {Util.Fmt.People(atkLoss)} vs {Util.Fmt.People(defLoss)}).",
-                involvesPlayer ? (won == atkTags.Contains(g.Player) ? LogKind.Good : LogKind.Bad) : LogKind.Battle, target, atkTags.Concat(defTags).ToArray());
-            g.LastBattles.Add(report);
-            return report;
-        }
-
-        // ---- battles fought day by day -----------------------------------------------------------------
-
-        /// <summary>How far along a link attackers stand when they make contact with the defenders.</summary>
-        public static double ContactKm(RoadEdge e) => Math.Max(0, Math.Min(e.Km * 0.42, e.Km - 0.5));
-
-        /// <summary>Divisions of <paramref name="tag"/> committed to a battle.</summary>
+        /// <summary>Divisions committed to an attack in a battle.</summary>
         public static List<Unit> Attackers(GameState g, Battle b) =>
             g.Units.Values.Where(u => u.Battle == b.Id && (u.Transit != null ? u.Transit.To == b.Prov : u.Path.Count > 0 && u.Path[0] == b.Prov)).ToList();
 
-        public static List<Unit> Defenders(GameState g, Battle b) => Q.HostileUnitsIn(g, b.Attacker, b.Prov);
+        /// <summary>Divisions defending the province fought over (those still able to fight).</summary>
+        public static List<Unit> Defenders(GameState g, Battle b) => Q.HostileUnitsIn(g, b.Attacker, b.Prov).Where(Able).ToList();
 
-        /// <summary>Commit a group that has reached the enemy line to the battle for that province (joining one under way).</summary>
+        /// <summary>Commit a group to the battle for a province next to it (joining one under way). It fights from where it stands.</summary>
         public static Battle Engage(GameState g, List<Unit> group, int prov)
         {
             string tag = group[0].Owner;
@@ -334,6 +410,7 @@ namespace IronFront.Core.Sim
                 b = new Battle { Id = g.NextBattleId++, Prov = prov, Started = g.Day, Attacker = tag };
                 var edge = group[0].Transit == null ? Roads.Edge(g, group[0].Prov, prov) : null;
                 b.River = edge != null && edge.River && !edge.Ferry;
+                b.Amphibious = group.Any(u => u.Transit != null);
                 g.Battles.Add(b);
                 var p = g.Provinces[prov];
                 bool involvesPlayer = g.Player != null && (tag == g.Player || Q.HostileUnitsIn(g, tag, prov).Any(u => u.Owner == g.Player));
@@ -341,8 +418,10 @@ namespace IronFront.Core.Sim
             }
             foreach (var u in group)
             {
+                if (u.Battle != b.Id) u.HoldKm = u.Back ? u.EdgeKm : u.EdgeKm;
                 u.Battle = b.Id;
-                u.Stance = Stance.March;
+                u.Back = false;
+                if (!Moving(u.Stance)) u.Stance = Stance.March;
                 u.Entrench = 0;
                 if (!b.AttackerTags.Contains(u.Owner)) b.AttackerTags.Add(u.Owner);
             }
@@ -375,53 +454,138 @@ namespace IronFront.Core.Sim
             }
         }
 
-        /// <summary>One day of fighting in every battle: losses by the odds, the attack gaining or losing ground, and the outcome.</summary>
+        /// <summary>A day of every battle, fought hour by hour.</summary>
         public static void FightBattles(GameState g)
         {
+            foreach (var u in g.Units.Values) u.Defending = 0;
             foreach (var b in g.Battles.ToList())
             {
                 var p = g.Provinces[b.Prov];
                 var attackers = Attackers(g, b);
                 var defenders = Defenders(g, b);
                 foreach (var d in defenders) if (!b.DefenderTags.Contains(d.Owner)) b.DefenderTags.Add(d.Owner);
+                // divisions that have lost their cohesion cannot go on attacking
+                foreach (var a in attackers.Where(a => a.Org < 1).ToList()) { Withdraw(g, a, $"the attack on {p.Name} ran out of steam"); attackers.Remove(a); }
                 if (attackers.Count == 0) { EndBattle(g, b, false, "called off"); continue; }
                 if (defenders.Count == 0) { EndBattle(g, b, true, "the defenders withdrew"); continue; }
                 // a ceasefire or armistice stops the guns
                 if (b.AttackerTags.Any(a => b.DefenderTags.Any(d => Negotiation.Truce(g, a, d)))) { EndBattle(g, b, false, "halted by the ceasefire"); continue; }
-                var pv = Preview(g, attackers, b.Prov);
+                var f = Ground(g, attackers, defenders, b.Prov);
+                var A = attackers.Select(u => Make(g, u, f, true)).ToList();
+                var D = defenders.Select(u => Make(g, u, f, false)).ToList();
+                Screen(A);
+                Screen(D);
+                var pv = new CombatPreview();
+                Notes(g, f, attackers, defenders, pv);
                 b.Notes = pv.Notes;
-                double R = Math.Max(0.05, Math.Min(20, pv.Ratio * Rand.Range(g, 0.9, 1.1)));
-                b.Ratio = R;
+                {
+                    var (hoursA, hoursD) = Endurance(A, D, f.Width);
+                    b.Ratio = Math.Max(0.01, Math.Min(99, hoursA / Math.Max(0.01, hoursD)));
+                }
+                bool opening = b.Days == 0;
                 b.Days++;
-                // cohesion drains in battle: the losing side's faster
-                foreach (var a in attackers) a.Org = Math.Max(0, a.Org - (2.5 + 4 / Math.Max(0.4, R)) * (b.Amphibious ? 1.3 : 1));
-                foreach (var d in defenders) d.Org = Math.Max(0, d.Org - (2.5 + 4 * Math.Min(2.5, R)) * (d.Entrench > 0 ? 0.7 : 1));
                 double atkBefore = Men(attackers), defBefore = Men(defenders);
-                _lossRng = Rand.Next(g) * 233280;
-                ApplyLosses(defenders, 1.7 * Math.Pow(Math.Max(0.3, Math.Min(3.5, R)), 0.9));
-                ApplyLosses(attackers, 1.7 * Math.Pow(Math.Max(0.3, Math.Min(3.5, 1 / R)), 0.9));
-                double atkLoss = atkBefore - Men(attackers.Where(u => u.Str > 0)), defLoss = defBefore - Men(defenders.Where(u => u.Str > 0));
-                b.AtkLoss += atkLoss;
-                b.DefLoss += defLoss;
-                Bookkeep(g, b.AttackerTags, b.DefenderTags, atkLoss, defLoss, 0);
-                foreach (var u in attackers.Concat(defenders)) if (u.Str <= 0) g.Units.Remove(u.Id);
-                attackers = attackers.Where(u => u.Str > 0).ToList();
-                defenders = defenders.Where(u => u.Str > 0).ToList();
-                // trenches crumble under a sustained attack
-                if (R > 1.2) foreach (var d in defenders) if (Rand.Next(g) < 0.08 * R) d.Entrench = Math.Max(0, d.Entrench - 1);
-                b.Progress = Math.Max(0, Math.Min(100, b.Progress + (R - 1) * 9 + 2.5));
+                bool? outcome = null;
+                string how = null;
+                for (int hour = 0; hour < 24 && outcome == null; hour++)
+                {
+                    Front(g, A, b.FrontA, f.Width, opening && hour == 0);
+                    Front(g, D, b.FrontD, f.Width, opening && hour == 0);
+                    var fa = A.Where(x => b.FrontA.Contains(x.U.Id)).ToList();
+                    var fd = D.Where(x => b.FrontD.Contains(x.U.Id)).ToList();
+                    var dmg = new Dictionary<Fighter, double[]>();
+                    Exchange(g, fa, fd, dmg);
+                    Exchange(g, fd, fa, dmg);
+                    foreach (var kv in dmg)
+                    {
+                        var x = kv.Key;
+                        x.U.Org = Math.Max(0, x.U.Org - kv.Value[0] * x.Taken / x.D.Org * 100);
+                        x.U.Str = Math.Max(0, x.U.Str - kv.Value[1] * x.Taken / x.D.Hp * 100);
+                    }
+                    // the broken: defenders fall back (or are destroyed, if there is nowhere to go), attackers give up
+                    foreach (var x in D.Where(x => x.U.Org < 1 || x.U.Str <= 0).ToList())
+                    {
+                        D.Remove(x);
+                        b.FrontD.Remove(x.U.Id);
+                        Break(g, b, x.U, p);
+                    }
+                    foreach (var x in A.Where(x => x.U.Org < 1 || x.U.Str <= 0).ToList())
+                    {
+                        A.Remove(x);
+                        b.FrontA.Remove(x.U.Id);
+                        if (x.U.Str <= 0) Destroy(g, x.U);
+                        else Withdraw(g, x.U, $"the attack on {p.Name} ran out of steam");
+                    }
+                    if (D.Count == 0) { outcome = true; how = "the defenders broke"; }
+                    else if (A.Count == 0) { outcome = false; how = "ran out of steam"; }
+                }
+                foreach (var x in D) x.U.Defending = b.Id;
+                double atkLoss = atkBefore - Men(attackers.Where(u => g.Units.ContainsKey(u.Id))), defLoss = defBefore - Men(defenders.Where(u => g.Units.ContainsKey(u.Id)));
+                b.AtkLoss += Math.Max(0, atkLoss);
+                b.DefLoss += Math.Max(0, defLoss);
+                Bookkeep(g, b.AttackerTags, b.DefenderTags, Math.Max(0, atkLoss), Math.Max(0, defLoss), 0);
+                // the defence's remaining cohesion is the measure of how far the attack has broken in
+                double orgLeft = D.Sum(x => x.U.Org), orgMax = Math.Max(1, D.Count * 100.0);
+                b.Progress = Math.Max(0, Math.Min(100, 100 - orgLeft / orgMax * 100));
                 if (Rand.Next(g) < 0.01) Roads.Damage(g, b.Prov, 0.08);
                 p.Devastation = Math.Min(0.7, p.Devastation + 0.003);
                 Cache.TouchUnits(g);
-                double avgDef = defenders.Count > 0 ? defenders.Average(u => u.Str) : 0;
-                double avgAtk = attackers.Count > 0 ? attackers.Average(u => u.Str) : 0;
-                double orgDef = defenders.Count > 0 ? defenders.Average(u => u.Org) : 0;
-                double orgAtk = attackers.Count > 0 ? attackers.Average(u => u.Org) : 0;
-                if (defenders.Count == 0 || b.Progress >= 100 || avgDef < 30) EndBattle(g, b, true, "the line broke");
-                else if (orgDef < 8) EndBattle(g, b, true, "the defenders' cohesion collapsed");
-                else if (attackers.Count == 0 || avgAtk < 30 || (R < 0.6 && b.Days > 4)) EndBattle(g, b, false, "repulsed");
-                else if (orgAtk < 8) EndBattle(g, b, false, "ran out of steam");
+                if (outcome != null) EndBattle(g, b, outcome.Value, how);
             }
+        }
+
+        /// <summary>A defender whose line has broken: it falls back to a friendly province next door, or is destroyed.</summary>
+        static void Break(GameState g, Battle b, Unit u, Province p)
+        {
+            if (u.Str <= 0) { Destroy(g, u); return; }
+            int r = FindRetreat(g, u.Owner, b.Prov, b.Attacker);
+            if (r < 0)
+            {
+                Destroy(g, u);
+                if (u.Owner == g.Player || b.AttackerTags.Contains(g.Player))
+                    GameLog.Add(g, $"{u.Name} is destroyed at {p.Name}: encircled, with nowhere to fall back.", u.Owner == g.Player ? LogKind.Bad : LogKind.Good, p.Id, u.Owner);
+                return;
+            }
+            Orders.Halt(g, new[] { u }, OrderStatus.Failed, $"forced to fall back from {p.Name}");
+            u.Prov = r;
+            u.Org = 0;
+            u.Entrench = 0;
+            u.Stance = Stance.Idle;
+            u.Prep = 1;
+            u.Path.Clear();
+            u.EdgeKm = 0;
+            u.Back = false;
+            u.Battle = 0;
+            u.InCity = false;
+            u.SpotProv = 0;
+            u.GoalProv = 0;
+            u.RetreatDays = 2;
+            u.Defending = 0;
+            Cache.TouchUnits(g);
+        }
+
+        static void Destroy(GameState g, Unit u)
+        {
+            int f = u.Formation;
+            g.Units.Remove(u.Id);
+            Formations.Prune(g, f);
+            Cache.TouchUnits(g);
+        }
+
+        /// <summary>An attacker gives up the attack: it stays in (or walks back to) the province it attacked from.</summary>
+        static void Withdraw(GameState g, Unit u, string why)
+        {
+            u.Battle = 0;
+            u.Stance = Stance.Idle;
+            if (u.Transit == null)
+            {
+                Orders.Halt(g, new[] { u }, OrderStatus.Failed, why);
+                // back from where it was seen standing (the attack's progress is lost, as in HOI4)
+                if (u.HoldKm > 0.01 && u.Path.Count > 0) { u.EdgeKm = u.HoldKm; u.Back = true; }
+                else { u.Path.Clear(); u.EdgeKm = 0; }
+            }
+            u.HoldKm = 0;
+            Cache.TouchUnits(g);
         }
 
         static void EndBattle(GameState g, Battle b, bool won, string how)
@@ -433,9 +597,9 @@ namespace IronFront.Core.Sim
             {
                 u.Battle = 0;
                 u.Exp = Math.Min(1, u.Exp + 0.05);
-                if (!won) { u.Path.Clear(); u.EdgeKm = 0; u.Stance = Stance.Idle; u.Prep = 1; }
+                if (won) u.HoldKm = 0;
             }
-            if (!won) Orders.Halt(g, attackers.Where(u => u.Transit == null), OrderStatus.Failed, $"the attack on {p.Name} was {how}");
+            if (!won) foreach (var u in attackers.Where(u => u.Transit == null)) Withdraw(g, u, $"the attack on {p.Name} was {how}");
             // assaults from the sea: ashore, or back to the ships
             var landed = attackers.Where(u => u.Transit != null).ToList();
             if (landed.Count > 0)
@@ -444,36 +608,13 @@ namespace IronFront.Core.Sim
                 else Naval.Repulsed(g, landed);
             }
             int retreatedTo = -1, destroyed = 0;
-            // a breakthrough: armour and lorried infantry pour through the gap, the beaten defenders are routed, not withdrawn
+            // a breakthrough: armour and lorried infantry pour through the gap and keep their cohesion
             int mobile = attackers.Count(u => UnitData.Land[u.Type].Motor);
             bool rout = won && b.Ratio >= 1.3 && mobile > 0 && mobile * 5 >= attackers.Count;
             if (rout) foreach (var u in attackers) if (UnitData.Land[u.Type].Motor) u.Org = Math.Min(100, u.Org + 20);
             if (won)
             {
-                var defenders = Q.HostileUnitsIn(g, b.Attacker, b.Prov);
-                foreach (var t in defenders.Select(u => u.Owner).Distinct().ToList())
-                {
-                    int r = FindRetreat(g, t, b.Prov, b.Attacker);
-                    foreach (var u in defenders.Where(u => u.Owner == t))
-                    {
-                        if (r < 0) { g.Units.Remove(u.Id); destroyed++; continue; }
-                        u.Str = Math.Max(1, u.Str - (rout ? 14 : 6));
-                        if (rout) u.Org = Math.Min(u.Org, 5);
-                        Orders.Halt(g, new[] { u }, OrderStatus.Failed, $"forced to fall back from {p.Name}");
-                        u.Prov = r;
-                        u.Entrench = 0;
-                        u.Stance = Stance.Idle;
-                        u.Prep = 1;
-                        u.Path.Clear();
-                        u.EdgeKm = 0;
-                        u.Battle = 0;
-                        u.InCity = false;
-                        u.SpotProv = 0;
-                        u.GoalProv = 0;
-                        u.RetreatDays = 2;
-                        retreatedTo = r;
-                    }
-                }
+                // anyone left who could not fight (broken, retreating) is caught as the attackers march in
                 Bookkeep(g, b.AttackerTags, b.DefenderTags, 0, 0, 1);
             }
             else Bookkeep(g, b.AttackerTags, b.DefenderTags, 0, 0, -0.5);
@@ -489,6 +630,31 @@ namespace IronFront.Core.Sim
             string atkAdj = g.Nations.TryGetValue(b.Attacker, out var an) ? an.Adj : b.Attacker;
             GameLog.Add(g, $"Battle of {p.Name} ({b.Days} days): {atkAdj} {(won ? "victory — " + how + (rout ? ", a breakthrough" : "") : "attack " + how)} (casualties {Util.Fmt.People(b.AtkLoss)} vs {Util.Fmt.People(b.DefLoss)}).",
                 involvesPlayer ? (won == b.AttackerTags.Contains(g.Player) ? LogKind.Good : LogKind.Bad) : LogKind.Battle, b.Prov, b.AttackerTags.Concat(b.DefenderTags).ToArray());
+        }
+
+        /// <summary>
+        /// The attack's progress up the road while the battle is fought (at the march's pace, up to three-quarters of the
+        /// way): the troops stay where they stood, and once the province is won they have less ground to cover.
+        /// </summary>
+        static void Push(GameState g, List<Unit> group, RoadEdge e, char mode)
+        {
+            foreach (var u in group)
+            {
+                double sp = Math.Max(1, Roads.Speed(g, u, e, mode == 'r' || mode == 'f' ? 'd' : mode));
+                u.EdgeKm = Math.Min(e.Km * 0.75, Math.Max(u.EdgeKm, u.HoldKm) + 2 * sp * Math.Max(0, u.Days));
+                u.Days = 0;
+            }
+        }
+
+        /// <summary>Divisions caught in a province the enemy enters, unable to fight (broken, retreating): overrun and destroyed.</summary>
+        static void Overrun(GameState g, string tag, int prov)
+        {
+            foreach (var u in Q.HostileUnitsIn(g, tag, prov).Where(u => u.Transit == null && !Able(u)).ToList())
+            {
+                Destroy(g, u);
+                if (u.Owner == g.Player || tag == g.Player)
+                    GameLog.Add(g, $"{u.Name} is overrun at {g.Provinces[prov].Name}.", u.Owner == g.Player ? LogKind.Bad : LogKind.Good, prov, u.Owner, tag);
+            }
         }
 
         // ---- orders ---------------------------------------------------------------------------------
@@ -558,6 +724,7 @@ namespace IronFront.Core.Sim
                 if (intoCity) u.JoinMode = (byte)(joinMode | 4);
                 // keep progress if continuing along the same first link
                 if (u.Path.Count == 0 || u.Path[0] != path[0]) u.EdgeKm = 0;
+                u.Back = false;
                 if (u.Battle != 0 && (u.Path.Count == 0 || u.Path[0] != path[0] || path.Count > 1)) u.Battle = 0;
                 if (!Moving(u.Stance)) u.Prep = Math.Max(u.Prep, PrepDays(u.Stance));
                 if (u.Stance == Stance.Entrench) u.Entrench = 0;
@@ -670,9 +837,31 @@ namespace IronFront.Core.Sim
                 u.Days -= use;
             }
             if (group.Any(u => u.Prep > 1e-6)) return res;
+            // falling back along the road after a failed attack, to the province attacked from
+            if (group.Any(u => u.Back))
+            {
+                foreach (var u in group)
+                {
+                    var eb = u.Path.Count > 0 ? Roads.Edge(g, u.Prov, u.Path[0]) : null;
+                    double sp = eb != null ? Math.Max(1, Roads.Speed(g, u, eb, eb.Road > 0 ? 'd' : 'o')) : 20;
+                    u.EdgeKm = Math.Max(0, u.EdgeKm - sp * Math.Max(0, u.Days));
+                    u.Days = 0;
+                    if (u.EdgeKm <= 0.01) { u.EdgeKm = 0; u.Path.Clear(); u.Back = false; if (Moving(u.Stance)) u.Stance = Stance.Idle; }
+                }
+                Cache.TouchUnits(g);
+                res.Moved = true;
+                return res;
+            }
             while (group.Count > 0 && group[0].Path.Count > 0)
             {
-                if (group.Any(u => u.Battle != 0)) break; // engaged: the battle decides
+                var e0 = Roads.Edge(g, group[0].Prov, group[0].Path[0]);
+                char m0 = e0 == null ? 'd' : e0.Road > 0 ? 'd' : 'o';
+                if (group.Any(u => u.Battle != 0))
+                {
+                    // engaged: the battle decides; the attack's progress builds meanwhile
+                    if (e0 != null) Push(g, group.Where(u => u.Battle != 0).ToList(), e0, m0);
+                    break;
+                }
                 int cur = group[0].Prov, next = group[0].Path[0];
                 var q = g.Provinces[next];
                 var e = Roads.Edge(g, cur, next);
@@ -686,11 +875,11 @@ namespace IronFront.Core.Sim
                     break;
                 }
                 bool hostile = Q.CanEnter(g, tag, q) == 'a';
-                bool defended = Q.HostileUnitsIn(g, tag, next).Count > 0;
+                bool defended = Q.HostileUnitsIn(g, tag, next).Any(Able);
                 if (defended && group[0].Path.Count > 1)
                 {
                     var o = group[0].Order;
-                    if (o != null && o.Live && o.Type != OrderType.Attack && o.Type != OrderType.Reinforce)
+                    if (o != null && o.Live && o.Type != OrderType.Attack && o.Type != OrderType.Reinforce && o.Type != OrderType.Hunt)
                     {
                         // a march under orders does not blunder into a battle on the way: it halts and waits for a way round
                         foreach (var u in group) { u.Path.Clear(); u.EdgeKm = 0; }
@@ -701,7 +890,26 @@ namespace IronFront.Core.Sim
                     foreach (var u in group) { u.Path.RemoveRange(1, u.Path.Count - 1); }
                     res.Reason = "Enemy troops bar the way";
                 }
-                double target = defended ? ContactKm(e) : e.Km;
+                // a defended province is attacked from where the troops stand (as in HOI4: they enter only once it is won); the
+                // attack's progress up the road builds meanwhile, so the winners are soon in
+                if (defended)
+                {
+                    // (as in HOI4, a division whose organisation is spent cannot attack until it has recovered a good part
+                    // of it: the order waits)
+                    if (group.All(u => u.Org < MinAttackOrg))
+                    {
+                        foreach (var u in group) u.Days = 0;
+                        res.Reason = "Recovering organisation before attacking";
+                        break;
+                    }
+                    var fit = group.Where(u => u.Org >= MinAttackOrg).ToList();
+                    Engage(g, fit, next);
+                    Push(g, fit, e, mode);
+                    foreach (var u in group) u.Days = 0;
+                    res.Moved = true;
+                    break;
+                }
+                double target = e.Km;
                 // boarding a train or a ferry takes time: once, when the division steps onto the link
                 double load = LoadDays(mode) * (group.All(u => u.Stance == Stance.Redeploy) ? 0.5 : 1) + Roads.RiverDays(e, mode);
                 if (load > 0 && group.Any(u => u.EdgeKm <= 0))
@@ -732,13 +940,6 @@ namespace IronFront.Core.Sim
                     break;
                 }
                 foreach (var u in group) { u.Days -= need; u.Rail = mode == 'r'; u.Entrench = 0; }
-                if (defended)
-                {
-                    foreach (var u in group) u.EdgeKm = target;
-                    Engage(g, group, next);
-                    res.Moved = true;
-                    break;
-                }
                 foreach (var u in group)
                 {
                     u.Prov = next;
@@ -748,6 +949,7 @@ namespace IronFront.Core.Sim
                 res.Steps.Add(next);
                 res.Moved = true;
                 Cache.TouchUnits(g);
+                Overrun(g, tag, next);
                 if (hostile)
                 {
                     SetControl(g, next, tag);
@@ -817,7 +1019,7 @@ namespace IronFront.Core.Sim
             foreach (var grp in groups.Values) Advance(g, grp);
             foreach (var grp in groups.Values)
                 foreach (var u in grp)
-                    if (u.Stance == Stance.ForcedMarch && u.Transit == null) u.Org = Math.Max(15, u.Org - 1.5);
+                    if (u.Stance == Stance.ForcedMarch && u.Transit == null && u.Battle == 0) u.Org = Math.Max(15, u.Org - 4);
             FieldDay(g);
         }
 

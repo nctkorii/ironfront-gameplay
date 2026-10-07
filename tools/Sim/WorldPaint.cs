@@ -127,7 +127,7 @@ namespace IronFront.Tools
                         for (int dy = -1; dy <= 1; dy++)
                             for (int dx = -1; dx <= 1; dx++)
                             {
-                                int xx = (x + dx + QW) % QW, yy = y + dy;
+                                int xx = Projection.Wraps ? (x + dx + QW) % QW : Math.Max(0, Math.Min(QW - 1, x + dx)), yy = y + dy;
                                 if (yy < 0 || yy >= QH || !has[yy * QW + xx]) continue;
                                 var c = qc[yy * QW + xx]; r += c.R; g += c.G; b += c.B; n++;
                             }
@@ -140,7 +140,7 @@ namespace IronFront.Tools
 
             // 2. per texel: the blended base, then height, slope, snow and noise
             var outp = new byte[HW * HH * 3];
-            float cellM = 2 * (float)(40075000.0 / Projection.W); // metres per heightmap texel at the equator
+            float cellM = 2 * (float)(40075000.0 * (Projection.LonEast - Projection.LonWest) / 360 / Projection.W); // metres per heightmap texel at the equator
             for (int y = 0; y < HH; y++)
             {
                 int py = Math.Min(H - 1, y * sc);
@@ -161,7 +161,7 @@ namespace IronFront.Tools
                     x0 = ((x0 % QW) + QW) % QW; x1 = ((x1 % QW) + QW) % QW;
                     var c = Lerp(Lerp(qc[y0 * QW + x0], qc[y0 * QW + x1], tx), Lerp(qc[y1 * QW + x0], qc[y1 * QW + x1], tx), ty);
 
-                    float hl = map.Heights[y * HW + (x + HW - 1) % HW], hr = map.Heights[y * HW + (x + 1) % HW];
+                    float hl = map.Heights[y * HW + (Projection.Wraps ? (x + HW - 1) % HW : Math.Max(0, x - 1))], hr = map.Heights[y * HW + (Projection.Wraps ? (x + 1) % HW : Math.Min(HW - 1, x + 1))];
                     float hu = map.Heights[Math.Max(0, y - 1) * HW + x], hd = map.Heights[Math.Min(HH - 1, y + 1) * HW + x];
                     float cell = cellM * Math.Max(0.2f, cosLat);
                     float slope = (float)Math.Sqrt((hr - hl) * (hr - hl) + (hd - hu) * (hd - hu)) / (2 * cell);

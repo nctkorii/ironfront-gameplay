@@ -1,6 +1,6 @@
 // The world map baked by the tools (`npm run map` → tools/Sim webmap): province rasters, the coast field,
 // real elevation and painted land colours (map.bin.gz), and province geometry, borders and rivers (meta.json.gz).
-// The map is a Miller projection 4096 px wide that wraps east–west; world units are 0.1 per pixel.
+// The map is a Miller projection; a world map wraps east–west, a regional one (East Asia) does not (meta.wraps).
 
 export interface GeoProvince {
   id: number;
@@ -64,8 +64,14 @@ export let MAP_H = 2900;
 export let WORLD_PER_PX = 0.1;
 export let WORLD_W = MAP_W * WORLD_PER_PX;
 export let WORLD_H = MAP_H * WORLD_PER_PX;
+/** Whether the map wraps east–west (a world map) or ends at its frame (a regional map). */
+export let WRAPS = true;
+/** The map's frame: west and east longitude, top and bottom latitude (Miller cylindrical). */
+export let FRAME: [number, number, number, number] = [-180, 180, 80, -58];
 
-function setGrid(w: number, h: number, worldPerPx: number) {
+function setGrid(w: number, h: number, worldPerPx: number, wraps: boolean, frame?: number[]) {
+  WRAPS = wraps;
+  if (frame && frame.length === 4) FRAME = [frame[0], frame[1], frame[2], frame[3]];
   MAP_W = w;
   MAP_H = h;
   WORLD_PER_PX = worldPerPx;
@@ -78,22 +84,56 @@ export function pxToWorld(px: number, py: number): [number, number] {
   return [px * WORLD_PER_PX - WORLD_W / 2, py * WORLD_PER_PX - WORLD_H / 2];
 }
 
-/** World (x, z) → map pixel, with x wrapped onto the map. */
+/** World (x, z) → map pixel, with x wrapped onto the map (a regional map is clamped to its edges instead). */
 export function worldToPx(x: number, z: number): [number, number] {
   let px = (x + WORLD_W / 2) / WORLD_PER_PX;
-  px = ((px % MAP_W) + MAP_W) % MAP_W;
+  px = WRAPS ? ((px % MAP_W) + MAP_W) % MAP_W : Math.min(MAP_W - 0.001, Math.max(0, px));
   return [px, (z + WORLD_H / 2) / WORLD_PER_PX];
 }
 
-/** Wrap a world x into [-W/2, W/2). */
+/** Wrap a world x into [-W/2, W/2) (unchanged on a regional map). */
 export function wrapX(x: number) {
+  if (!WRAPS) return x;
   return ((((x + WORLD_W / 2) % WORLD_W) + WORLD_W) % WORLD_W) - WORLD_W / 2;
 }
 
 /** The copy of world x nearest to `ref` (so objects follow the camera across the date line). */
 export function nearestCopy(x: number, ref: number) {
+  if (!WRAPS) return x;
   return x + Math.round((ref - x) / WORLD_W) * WORLD_W;
 }
+
+/** A map pixel column brought onto the map: wrapped round a world map, clamped to a regional map's edges. */
+export function colPx(px: number) {
+  return WRAPS ? ((px % MAP_W) + MAP_W) % MAP_W : Math.min(MAP_W - 0.001, Math.max(0, px));
+}
+
+/** The horizontal offsets the world is drawn at: west, centre and east on a wrapping map, once on a regional one. */
+export const copies = () => (WRAPS ? [-WORLD_W, 0, WORLD_W] : [0]);
+
+// ---- geography ----------------------------------------------------------------------------------------
+
+const DEG = Math.PI / 180;
+const millerY = (lat: number) => 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * lat * DEG));
+/** Map pixels per radian of longitude. */
+const pxPerRad = () => MAP_W / ((FRAME[1] - FRAME[0]) * DEG);
+
+/** Longitude and latitude → map pixel. */
+export function lonLatToPx(lon: number, lat: number): [number, number] {
+  return [((lon - FRAME[0]) / (FRAME[1] - FRAME[0])) * MAP_W, (millerY(FRAME[2]) - millerY(Math.max(-89, Math.min(89, lat)))) * pxPerRad()];
+}
+
+/** Latitude of a map row. */
+export function latOfPx(py: number) {
+  const my = millerY(FRAME[2]) - py / pxPerRad();
+  return (Math.atan(Math.exp(my / 1.25)) - Math.PI / 4) / 0.4 / DEG;
+}
+
+/** Longitude of a map column. */
+export const lonOfPx = (px: number) => FRAME[0] + (px / MAP_W) * (FRAME[1] - FRAME[0]);
+
+/** Kilometres per map pixel along the equator (shrinking with the cosine of the latitude elsewhere). */
+export const kmPerPxEquator = () => (40075 * (FRAME[1] - FRAME[0])) / 360 / MAP_W;
 
 /** Key of an unordered pair of provinces. */
 export const pairKey = (a: number, b: number) => (a < b ? a * 65536 + b : b * 65536 + a);
@@ -146,7 +186,7 @@ export async function loadWorld(stage: (s: string) => void): Promise<MapData> {
   const paint = bin.slice(o, o + HW * HH * 3);
   const metaJson = new TextDecoder().decode(metaBytes);
   const meta = JSON.parse(metaJson);
-  setGrid(W, H, meta.worldPerPx);
+  setGrid(W, H, meta.worldPerPx, meta.wraps !== false, meta.frame);
   return {
     width: W,
     height: H,

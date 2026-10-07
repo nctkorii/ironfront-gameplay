@@ -144,6 +144,8 @@ namespace IronFront.Tools
             var meta = new Dictionary<string, object>
             {
                 ["width"] = map.Width, ["height"] = map.Height, ["worldPerPx"] = (double)Projection.WorldPerPx, ["oceanBody"] = map.OceanBody,
+                ["wraps"] = Projection.Wraps,
+                ["frame"] = new List<object> { Projection.LonWest, Projection.LonEast, Projection.LatTop, Projection.LatBottom },
                 ["provinces"] = provs, ["borders"] = borders, ["rivers"] = Rivers ?? new List<object>(),
                 ["routes"] = (Routes ?? new List<(int, int, float[])>()).Select(r => (object)new List<object> { r.a, r.b }.Concat(Nums(r.pts)).ToList()).ToList(),
                 ["sea"] = Sea?.Encode(),

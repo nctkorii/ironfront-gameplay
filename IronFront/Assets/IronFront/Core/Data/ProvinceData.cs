@@ -9,6 +9,8 @@ namespace IronFront.Core.Data
     public sealed class ProvinceDef
     {
         public string Name;
+        /// <summary>The region the province belongs to: its Qing province, or the country or colony beyond China.</summary>
+        public string Region = "";
         public double Lat, Lon;
         public string Owner;
         public char Terrain;
@@ -37,9 +39,12 @@ namespace IronFront.Core.Data
         {
             var inv = CultureInfo.InvariantCulture;
             var list = new List<ProvinceDef>();
+            string region = "";
             foreach (var rawLine in Raw.Split('\n'))
             {
                 var line = rawLine.Trim();
+                // a section header ("# ---- Sichuan ----") names the region of the provinces below it
+                if (line.StartsWith("# ----")) { region = line.Trim('#', '-', ' '); continue; }
                 if (line.Length == 0 || line.StartsWith("#")) continue;
                 var f = line.Split('|');
                 if (f.Length < 10) throw new FormatException("bad province line: " + line);
@@ -47,6 +52,7 @@ namespace IronFront.Core.Data
                 var d = new ProvinceDef
                 {
                     Name = f[0],
+                    Region = region,
                     Lat = double.Parse(f[1], inv),
                     Lon = double.Parse(f[2], inv),
                     Owner = f[3],

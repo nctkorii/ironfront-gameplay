@@ -3,12 +3,7 @@
    Motion is short and purposeful: panels slide and settle, rounds press and glow, tokens drop in, nothing loops except
    what is alive (a running clock, factory smoke, a decision waiting). */
 
-@import '@fontsource/oswald/500.css';
-@import '@fontsource/oswald/600.css';
-@import '@fontsource/barlow-condensed/400.css';
-@import '@fontsource/barlow-condensed/500.css';
-@import '@fontsource/barlow-condensed/600.css';
-@import '@fontsource/barlow-condensed/700.css';
+/* (system fonts only: Oswald and Barlow Condensed are used when installed on the machine) */
 
 :root {
   --stencil: 'Oswald', 'DIN Condensed', 'Bahnschrift SemiBold Condensed', 'Arial Narrow', sans-serif;

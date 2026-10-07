@@ -6,13 +6,13 @@ using System.Text;
 namespace IronFront.Core.Map
 {
     /// <summary>
-    /// Real elevation of the whole Earth (NOAA ETOPO 2022 surface, thinned to 5 arc-minutes), in whole metres:
-    /// positive on land (ice surface in Greenland and Antarctica), negative on the sea floor. Longitude wraps.
+    /// Real elevation (NOAA ETOPO 2022 surface) in whole metres: positive on land (ice surface in Greenland and
+    /// Antarctica), negative on the sea floor. A grid round the whole Earth wraps in longitude; a regional one clamps.
     /// </summary>
     public sealed class WorldElevation
     {
         const string Magic = "IFELEV1";
-        public int W, H;           // 4320 × 2160
+        public int W, H;           // 4320 × 2160 for the world at 5′
         public double Lon0, Lat0;  // centre of cell (0, 0): westernmost column, southernmost row
         public double Step;        // degrees per cell
         public short[] Z;          // row 0 = south
@@ -23,9 +23,10 @@ namespace IronFront.Core.Map
             double fx = (lon - Lon0) / Step, fy = (lat - Lat0) / Step;
             int x0 = (int)Math.Floor(fx), y0 = (int)Math.Floor(fy);
             float tx = (float)(fx - x0), ty = (float)(fy - y0);
+            bool global = W * Step >= 359.99;
             float At(int x, int y)
             {
-                x = ((x % W) + W) % W;
+                x = global ? ((x % W) + W) % W : Math.Max(0, Math.Min(W - 1, x));
                 y = Math.Max(0, Math.Min(H - 1, y));
                 return Z[y * W + x];
             }

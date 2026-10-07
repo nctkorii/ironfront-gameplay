@@ -137,6 +137,7 @@ namespace IronFront.Core.Data
             ["BOL"] = 40, ["ECU"] = 45, ["KOR"] = 51, ["SIA"] = 49, ["PER"] = 54, ["AFG"] = 35, ["NEP"] = 30, ["ETH"] = 24,
             ["MOR"] = 40, ["LBR"] = 30, ["TRA"] = 96, ["ORA"] = 90, ["CUB"] = 90, ["HAI"] = 45, ["DOM"] = 50, ["GUA"] = 55,
             ["SAL"] = 50, ["HON"] = 45, ["NIC"] = 45, ["COS"] = 60, ["OMA"] = 35, ["ARA"] = 30,
+            ["BHU"] = 25, ["PHI"] = 50,
         };
 
         /// <summary>Per-head output of colonies and self-governing dominions, by region.</summary>
@@ -160,8 +161,14 @@ namespace IronFront.Core.Data
         /// <summary>Central-government revenue in 1900 as a share of GDP (customs included).</summary>
         public static readonly Dictionary<string, double> RevenueShare1900 = new Dictionary<string, double>
         {
-            ["GBR"] = 0.062, ["GER"] = 0.075, ["FRA"] = 0.104, ["AUH"] = 0.10, ["ITA"] = 0.094, ["RUS"] = 0.094, ["USA"] = 0.035,
-            ["JAP"] = 0.04, ["CHI"] = 0.015, ["OTT"] = 0.055, ["SPA"] = 0.098,
+            ["GBR"] = 0.036, ["GER"] = 0.075, ["FRA"] = 0.03, ["AUH"] = 0.10, ["ITA"] = 0.094, ["RUS"] = 0.094, ["USA"] = 0.03,
+            ["JAP"] = 0.04, ["CHI"] = 0.009, ["OTT"] = 0.055, ["SPA"] = 0.098,
+            // the governments in Asia (colonial budgets for the powers whose homelands lie off the map)
+            ["KOR"] = 0.02, ["SIA"] = 0.04, ["HOL"] = 0.045, ["POR"] = 0.03, ["PHI"] = 0.01,
+            // the parties and cliques of the republic: the Nanking government collected some 3% of China's output, the
+            // warlords less (and much of it as likin and opium taxes), the Communists little before 1949
+            ["KMT"] = 0.015, ["CCP"] = 0.04, ["ANH"] = 0.012, ["ZHI"] = 0.012, ["FNG"] = 0.02, ["SHX"] = 0.015, ["GXI"] = 0.012,
+            ["YUN"] = 0.012, ["SZC"] = 0.012, ["GMJ"] = 0.012, ["MAC"] = 0.01, ["XNJ"] = 0.01, ["MAN"] = 0.04, ["MNG"] = 0.01, ["RNG"] = 0.015,
         };
 
         /// <summary>Governments' reach grows over the century: income taxes, social insurance, the war ratchet.</summary>

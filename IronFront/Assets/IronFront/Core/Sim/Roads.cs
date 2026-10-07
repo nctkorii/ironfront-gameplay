@@ -67,6 +67,10 @@ namespace IronFront.Core.Sim
                     double devAvg = (p.Dev + q.Dev) / 2.0;
                     double score = devAvg * (0.5 + quality) / Math.Sqrt(e.Rough);
                     e.Road = score >= 6 ? RoadLevel.Road : score >= 1.6 ? RoadLevel.Track : RoadLevel.None;
+                    // the post roads and cart tracks of the settled lands: neighbouring seats in well-peopled country are
+                    // always joined by at least a track (the imperial courier roads ran to every prefecture, over the
+                    // passes too); only the empty mountains, deserts and jungles go without
+                    if (e.Road == RoadLevel.None && p.Pop >= 250_000 && q.Pop >= 250_000 && e.Rough <= 2.4) e.Road = RoadLevel.Track;
                     double rail = Math.Min(p.Dev, q.Dev) * quality / Math.Sqrt(e.Rough);
                     bool border = p.Owner != q.Owner;
                     if (!border || (quality >= 0.6 && Math.Min(p.Dev, q.Dev) >= 5))
@@ -557,6 +561,14 @@ namespace IronFront.Core.Sim
                 if (Rand.Next(g) < chance && e.Rail > 0) e.Rail--;
                 else if (Rand.Next(g) < chance * 0.5 && e.Road > RoadLevel.Track) e.Road--;
             }
+        }
+
+        /// <summary>Every historical line opened before this date (a campaign that starts after 1900).</summary>
+        public static void LayLinesUpTo(GameState g, GameDate date)
+        {
+            foreach (var line in RailwayData.Lines)
+                if (line.Year > 0 && new GameDate(line.Year, Math.Max(1, line.Month)).Index <= date.Index) LayLine(g, line);
+            g.Flags["roadsDirty"] = 1;
         }
 
         /// <summary>Historical railway openings.</summary>

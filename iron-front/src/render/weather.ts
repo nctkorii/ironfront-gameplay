@@ -347,12 +347,13 @@ export class WeatherFx {
         out float vDark;
         void main() {
           // the cell this puff belongs to, on a grid fixed to the world (so the sky does not swim with the camera)
-          vec2 origin = floor(uCenter.xz / uCell) - uGrid * 0.5;
+          // (the grid drifts east with the wind; the puffs are laid on it, so they keep moving past the camera)
+          vec2 drift = vec2(uTime * 0.12, uTime * 0.025);
+          vec2 origin = floor((uCenter.xz - drift) / uCell) - uGrid * 0.5;
           vec2 c = origin + aCell.xy;
           float h = hash1(dot(c, vec2(12.9898, 78.233)));
           float h2 = hash1(dot(c, vec2(39.346, 11.135)));
-          // clouds drift slowly east
-          vec2 xz = (c + vec2(h, h2)) * uCell + vec2(uTime * 0.02, 0.0);
+          vec2 xz = (c + vec2(h, h2)) * uCell + drift;
           vec4 w = wxAt(xz);
           float cover = w.b;
           float on = step(h * 0.85, cover);

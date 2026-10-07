@@ -278,7 +278,7 @@ namespace IronFront.Core.Sim
         {
             ["GER"] = "Burgfrieden", ["FRA"] = "Union sacrée", ["GBR"] = "The party truce", ["RUS"] = "Tsar and people united",
             ["AUH"] = "Loyalty to the Emperor", ["ITA"] = "Radiant May", ["USA"] = "Over there", ["JAP"] = "Nation in arms",
-            ["OTT"] = "Holy war", ["SOV"] = "The Great Patriotic War",
+            ["OTT"] = "Holy war", ["SOV"] = "The Great Patriotic War", ["KMT"] = "The War of Resistance", ["CHI"] = "Loyalty to the Throne",
         };
 
         /// <summary>

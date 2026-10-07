@@ -7,7 +7,7 @@ import { store } from './store';
 import { applyUpdate, getRenderer, newGame, setSpeed } from './controller';
 import { call, engineMs } from '../engine';
 import type { Update } from '../types';
-import { pxToWorld } from '../map/world';
+import { lonLatToPx, pxToWorld } from '../map/world';
 
 export interface BenchResult {
   scenario: string;
@@ -30,10 +30,7 @@ export const benchState: { running: string | null; results: BenchResult[]; note:
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function lonLatToWorld(lon: number, lat: number): [number, number] {
-  const map = store.map!;
-  const px = ((lon + 180) / 360) * map.width;
-  const yTop = 1.25 * Math.log(Math.tan(Math.PI / 4 + (0.4 * 80 * Math.PI) / 180));
-  const py = (yTop - 1.25 * Math.log(Math.tan(Math.PI / 4 + (0.4 * lat * Math.PI) / 180))) * (map.width / (2 * Math.PI));
+  const [px, py] = lonLatToPx(lon, lat);
   return pxToWorld(px, py);
 }
 

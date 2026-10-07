@@ -44,6 +44,17 @@ export interface UnitDef {
   men: number;
   /** Days to assemble from the reserves. */
   days: number;
+  /** The battle model's fighting values (HOI4's): organisation, HP, soft and hard attack, defense, breakthrough, hardness, armour, piercing, frontage. */
+  org?: number;
+  hp?: number;
+  soft?: number;
+  hard?: number;
+  defense?: number;
+  breakthrough?: number;
+  hardness?: number;
+  armor?: number;
+  piercing?: number;
+  width?: number;
   atk: number;
   def: number;
   speed: number;
@@ -160,6 +171,10 @@ export interface UnitView {
   /** The province the division is heading into (−1 = standing still), and how far along the link it is (0–1). */
   next: number;
   prog: number;
+  /** In an attack: how far the attack's progress up the road has come (0..1); the division is drawn at prog. */
+  aprog?: number;
+  /** The battle it is defending in today (0 = none). */
+  defending?: number;
   /** How it travels the current link: 'r' rail, 'd' road, 'o' open country, 'f' ferry. */
   mode: string;
   stance: Stance;
@@ -195,7 +210,7 @@ export type ArmyState = 'Idle' | 'Moving' | 'Embarking' | 'Embarked' | 'Disembar
 
 export interface OrderView {
   id: number;
-  type: 'Move' | 'Attack' | 'Garrison' | 'Embark' | 'Follow' | 'Support' | 'Reinforce' | 'Redeploy';
+  type: 'Move' | 'Attack' | 'Garrison' | 'Embark' | 'Follow' | 'Support' | 'Reinforce' | 'Redeploy' | 'Hunt';
   status: 'Queued' | 'Active' | 'Paused' | 'Blocked' | 'Completed' | 'Cancelled' | 'Failed';
   reason: string | null;
   desc: string | null;

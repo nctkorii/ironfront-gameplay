@@ -34,8 +34,11 @@ namespace IronFront.Tools
             if (cmd == "sim") return SimRun(args);
             if (cmd == "art") return ArtPreview(args);
             if (cmd == "geo") return GeoBuild();
+            if (cmd == "geoasia") return GeoAsia();
             if (cmd == "webtest") return WebTest.Run(Root);
             if (cmd == "armytest") return ArmyTest.Run(Root);
+            if (cmd == "combattest") { var cm = LoadMap(); PrepareGeo(cm); return CombatTest.Run(() => Setup.NewGame(cm, "CHI", 1900)); }
+            if (cmd == "i18n") return I18nDump.Run(Root);
             if (cmd == "webmodels") return WebModels.Build(Root);
             if (cmd == "seadebug")
             {
@@ -128,7 +131,68 @@ namespace IronFront.Tools
             return 1;
         }
 
-        static string ElevationFile => Path.Combine(Root, "IronFront/Assets/IronFront/Resources/Geo/world_elevation.bytes");
+        static string WorldElevationFile => Path.Combine(Root, "IronFront/Assets/IronFront/Resources/Geo/world_elevation.bytes");
+        static string AsiaElevationFile => Path.Combine(Root, "IronFront/Assets/IronFront/Resources/Geo/eastasia_elevation.bytes");
+        /// <summary>The elevation the map is raised from: the regional grid when it has been built (tools/Sim geoasia).</summary>
+        static string ElevationFile => File.Exists(AsiaElevationFile) ? AsiaElevationFile : WorldElevationFile;
+
+        /// <summary>
+        /// The regional elevation for the East Asia map at 2 arc-minutes (≈ 3.7 km, a little finer than a map pixel):
+        /// ETOPO 2022 at 1′ for 70°E–150°E, 5°N–58°N (tools/data/raw/etopo_eastasia_60s.dods, averaged 2×2), the 5′ world
+        /// grid elsewhere in the frame.
+        /// </summary>
+        static int GeoAsia()
+        {
+            var world = WorldElevation.Load(File.ReadAllBytes(WorldElevationFile));
+            var bytes = File.ReadAllBytes(Path.Combine(Root, "tools/data/raw/etopo_eastasia_60s.dods"));
+            var marker = System.Text.Encoding.ASCII.GetBytes("\nData:\n");
+            int start = -1;
+            for (int i = 0; i < Math.Min(bytes.Length, 4096) - marker.Length && start < 0; i++)
+            {
+                bool ok = true;
+                for (int k = 0; k < marker.Length && ok; k++) ok = bytes[i + k] == marker[k];
+                if (ok) start = i + marker.Length;
+            }
+            if (start < 0) throw new InvalidDataException("No DAP data marker");
+            int BE32(int o) => (bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3];
+            double BE64(int o) { long v = 0; for (int k = 0; k < 8; k++) v = (v << 8) | bytes[o + k]; return BitConverter.Int64BitsToDouble(v); }
+            const int SW = 4800, SH = 3180;
+            if (BE32(start) != SW * SH) throw new InvalidDataException($"Unexpected cell count {BE32(start)}");
+            int zOff = start + 8;
+            int latOff = zOff + SW * SH * 4 + 8, lonOff = latOff + SH * 8 + 8;
+            double lat0 = BE64(latOff), latN = BE64(latOff + (SH - 1) * 8), lon0 = BE64(lonOff), lonN = BE64(lonOff + (SW - 1) * 8);
+            Console.WriteLine($"source grid {SW}×{SH}: lat {lat0:0.000}..{latN:0.000}, lon {lon0:0.000}..{lonN:0.000}");
+            double sstep = (lonN - lon0) / (SW - 1);
+            float Src(int x, int y) => BitConverter.Int32BitsToSingle(BE32(zOff + (y * SW + x) * 4));
+            float FromSource(double lon, double lat)
+            {
+                // 2×2 average of the 1′ cells around the point (rows may run north to south or south to north)
+                double fx = (lon - lon0) / sstep, fy = (lat - lat0) / ((latN - lat0) / (SH - 1));
+                int x = (int)Math.Floor(fx), y = (int)Math.Floor(fy);
+                if (x < 0 || y < 0 || x + 1 >= SW || y + 1 >= SH) return float.NaN;
+                return (Src(x, y) + Src(x + 1, y) + Src(x, y + 1) + Src(x + 1, y + 1)) / 4;
+            }
+            const double Step = 2 / 60.0;
+            double LonA = Projection.LonWest - 1, LatA = Projection.LatBottom - 1;
+            int W = (int)Math.Round((Projection.LonEast - Projection.LonWest + 2) / Step) + 1;
+            int H = (int)Math.Round((Projection.LatTop - Projection.LatBottom + 2) / Step) + 1;
+            var z = new short[W * H];
+            int fine = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    double lon = LonA + x * Step, lat = LatA + y * Step;
+                    float v = FromSource(lon, lat);
+                    if (float.IsNaN(v)) v = world.Sample(lon, lat); else fine++;
+                    z[y * W + x] = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, Math.Round(v)));
+                }
+            var e = new WorldElevation { W = W, H = H, Step = Step, Lon0 = LonA, Lat0 = LatA, Z = z };
+            var outBytes = e.Save();
+            File.WriteAllBytes(AsiaElevationFile, outBytes);
+            Console.WriteLine($"elevation {W}×{H} at 2′ ({fine * 100 / z.Length}% from the 1′ grid) -> {AsiaElevationFile} ({outBytes.Length / 1024} KB)");
+            Console.WriteLine($"check: Everest {e.Sample(86.925, 27.988):0} m, Fuji {e.Sample(138.727, 35.361):0} m, Taishan {e.Sample(117.10, 36.25):0} m, Turfan Depression {e.Sample(89.3, 42.6):0} m, Mariana Trench {e.Sample(142.2, 11.35):0} m");
+            return 0;
+        }
 
         /// <summary>Converts the raw ETOPO download (tools/data/raw/etopo_world_5m.dods) into the game's compact elevation file.</summary>
         static int GeoBuild()
@@ -159,9 +223,9 @@ namespace IronFront.Tools
             // the extract took every 5th cell from index 2 of the 1-arc-minute grid, whose cell centres lie on half minutes
             var e = new WorldElevation { W = W, H = H, Step = 5 / 60.0, Lon0 = -180 + 2.5 / 60.0, Lat0 = -90 + 2.5 / 60.0, Z = z };
             var outBytes = e.Save();
-            Directory.CreateDirectory(Path.GetDirectoryName(ElevationFile));
-            File.WriteAllBytes(ElevationFile, outBytes);
-            Console.WriteLine($"elevation {W}×{H}, {mn:0} m to {mx:0} m -> {ElevationFile} ({outBytes.Length / 1024} KB)");
+            Directory.CreateDirectory(Path.GetDirectoryName(WorldElevationFile));
+            File.WriteAllBytes(WorldElevationFile, outBytes);
+            Console.WriteLine($"elevation {W}×{H}, {mn:0} m to {mx:0} m -> {WorldElevationFile} ({outBytes.Length / 1024} KB)");
             Console.WriteLine($"check: Everest {e.Sample(86.925, 27.988):0} m, Mont Blanc {e.Sample(6.865, 45.833):0} m, Dead Sea {e.Sample(35.5, 31.5):0} m, Challenger Deep {e.Sample(142.2, 11.35):0} m");
             return 0;
         }
@@ -184,7 +248,28 @@ namespace IronFront.Tools
             for (int i = 1; i < map.Provinces.Length; i++) g.Provinces[i] = new Province { Id = i, Name = defs[i - 1].Name, Owner = defs[i - 1].Owner, Controller = defs[i - 1].Owner };
             Setup.AttachGeometry(g, map);
             int P(string n) => Array.FindIndex(g.Provinces, p => p != null && p.Name == n);
-            foreach (var (a, b) in new[] { ("London", "Bombay"), ("Hamburg", "Dar es Salaam"), ("New York", "San Francisco"), ("Kiel", "Königsberg"), ("Constantinople", "Odessa"), ("Marseille", "Algiers"), ("Tokyo", "Port Arthur"), ("London", "Sydney"), ("St. Petersburg", "Vladivostok"), ("Hamburg", "Königsberg"), ("Marseille", "Bombay"), ("Odessa", "Marseille"), ("Liverpool", "New York") })
+            // harbours cut off from the open sea (a bay whose mouth is narrower than a sea cell)
+            {
+                var seen = new bool[grid.N];
+                int start = Enumerable.Range(0, grid.N).Where(c => grid.Water[c] != 0).OrderBy(c => Math.Abs(grid.X(c) - grid.W * 3 / 4) + Math.Abs(grid.Y(c) - grid.H * 3 / 4)).First();
+                var q = new System.Collections.Generic.Queue<int>();
+                q.Enqueue(start); seen[start] = true;
+                while (q.Count > 0)
+                {
+                    int c = q.Dequeue(), cx = grid.X(c), cy = grid.Y(c);
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int nx = cx + dx, ny = cy + dy;
+                            if (nx < 0 || ny < 0 || nx >= grid.W || ny >= grid.H) continue;
+                            int n = ny * grid.W + nx;
+                            if (!seen[n] && (grid.Water[n] != 0 || grid.Pass[n] != 0)) { seen[n] = true; q.Enqueue(n); }
+                        }
+                }
+                var cut = Enumerable.Range(1, map.Provinces.Length - 1).Where(pid => grid.ProvCell[pid] >= 0 && !seen[grid.ProvCell[pid]]).Select(pid => defs[pid - 1].Name).ToList();
+                Console.WriteLine($"  {cut.Count} harbours cut off from the open sea: {string.Join(", ", cut.Take(40))}");
+            }
+            foreach (var (a, b) in new[] { ("Tokyo", "Port Arthur"), ("Nagasaki", "Shanghai"), ("Osaka", "Fusan"), ("Hiroshima", "Tientsin"), ("Vladivostok", "Port Arthur"), ("Hong Kong", "Singapore"), ("Manila", "Hong Kong"), ("Calcutta", "Singapore"), ("Bombay", "Colombo"), ("Batavia", "Surabaya"), ("Canton", "Haiphong"), ("Saigon", "Bangkok"), ("Tsingtao", "Shanghai"), ("Takao", "Manila") })
             {
                 int pa = P(a), pb = P(b);
                 if (pa <= 0 || pb <= 0) { Console.WriteLine($"  sea check: {a} or {b} not found"); continue; }
@@ -206,7 +291,7 @@ namespace IronFront.Tools
             return map;
         }
 
-        static readonly string[] Majors = { "GBR", "FRA", "GER", "AUH", "RUS", "ITA", "OTT", "USA", "JAP", "CHI" };
+        static readonly string[] Majors = { "CHI", "KMT", "CCP", "JAP", "RUS", "GBR", "FRA", "USA", "FNG", "MAN" };
 
         static void Report(GameState g)
         {
@@ -235,8 +320,10 @@ namespace IronFront.Tools
             sw.Restart();
             int lastYear = 1900, turns = 0;
             bool verbose = Environment.GetEnvironmentVariable("SIM_VERBOSE") == "1";
+            bool logAll = Environment.GetEnvironmentVariable("SIM_LOGALL") == "1";  // every log line (for the translations)
             GameLog.Added += (gs, e) =>
             {
+                if (logAll) { Console.WriteLine($"   {Fmt.Date(e.Date.Y, e.Date.M)}  {e.Text}"); return; }
                 if (verbose && (e.Kind == LogKind.Battle || e.Kind == LogKind.War || e.Kind == LogKind.Good || e.Kind == LogKind.Bad)) { Console.WriteLine($"   {Fmt.Date(e.Date.Y, e.Date.M)}  {e.Text}"); return; }
                 if (e.Kind == LogKind.Event || e.Kind == LogKind.Diplo || e.Text.Contains("declares war") || e.Text.Contains("capitulat") || e.Text.Contains("peace") || e.Text.Contains("annexed") || e.Text.Contains("independence"))
                     Console.WriteLine($"   {Fmt.Date(e.Date.Y, e.Date.M)}  {e.Text}");
@@ -251,6 +338,20 @@ namespace IronFront.Tools
                 worst = Math.Max(worst, sw.ElapsedMilliseconds - t0);
                 turns++;
                 g.Pending.RemoveAll(p => p.Kind == PendingKind.Notice);
+                // SIM_EVENTS=long_march,yanan: whether each event has fired, and its trigger for each candidate nation
+                foreach (var ev in (Environment.GetEnvironmentVariable("SIM_EVENTS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    if (Events.ById.TryGetValue(ev, out var ed))
+                    {
+                        var who = ed.WhoFn != null ? ed.WhoFn(g) : ed.Who ?? new string[0];
+                        string state = string.Join(" ", who.Select(w => $"{w}:{(g.Nations.TryGetValue(w, out var wn) && wn.Alive ? (ed.Trigger == null ? "yes" : ed.Trigger(g, w) ? "TRUE" : "false") : "dead")}"));
+                        Console.WriteLine($"   {Fmt.Date(g.Date.Y, g.Date.M)}  [{ev}] fired={g.FiredEvents.ContainsKey(ev)} {state}");
+                    }
+                // SIM_PROV=Peking,Nanking: who owns and holds each province, month by month
+                foreach (var pn in (Environment.GetEnvironmentVariable("SIM_PROV") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var pp = g.Provinces.FirstOrDefault(x => x != null && x.Name == pn);
+                    if (pp != null) Console.WriteLine($"   {Fmt.Date(g.Date.Y, g.Date.M)}  [{pn}] owner {pp.Owner} · controller {pp.Controller}");
+                }
                 // SIM_TRACE=TRA,ORA: a line a month on each nation's morale, losses and occupation
                 foreach (var tt in (Environment.GetEnvironmentVariable("SIM_TRACE") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
                     if (g.Nations.TryGetValue(tt, out var tn) && tn.Alive)

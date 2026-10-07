@@ -90,6 +90,9 @@ namespace IronFront.Core.Sim
 
     public static class Names
     {
+        /// <summary>"a" or "an" before a word ("an autonomous dominion", "a client state").</summary>
+        public static string A(string word) => !string.IsNullOrEmpty(word) && "aeiouAEIOU".IndexOf(word[0]) >= 0 ? "an" : "a";
+
         public static readonly Dictionary<Gov, string> GovNames = new Dictionary<Gov, string>
         {
             [Gov.AbsoluteMonarchy] = "Absolute Monarchy",
@@ -399,7 +402,7 @@ namespace IronFront.Core.Sim
         public static double WrapDist(Province a, Province b)
         {
             double dx = Math.Abs(a.X - b.X);
-            if (dx > Map.Projection.W / 2.0) dx = Map.Projection.W - dx;
+            if (Map.Projection.Wraps && dx > Map.Projection.W / 2.0) dx = Map.Projection.W - dx;
             return Math.Sqrt(dx * dx + (a.Y - b.Y) * (a.Y - b.Y));
         }
     }

@@ -1,8 +1,8 @@
 // Borders, rivers and road/rail networks as ribbons laid over the relief. Each vertex carries its centre-line point,
 // a mitred side direction and the side (−1/+1); the shaders widen the ribbon for the camera distance, so lines keep
-// the same weight on screen. Everything is built three times side by side for the wrapping world.
+// the same weight on screen. On a wrapping world map everything is built three times side by side.
 import * as THREE from 'three';
-import { MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, type MapData } from '../map/world';
+import { MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, WRAPS, colPx, copies, type MapData } from '../map/world';
 import { groundY } from './ground';
 import { PROV_TEX_W } from './terrain';
 
@@ -18,6 +18,7 @@ export interface LineSpec {
 /** Build ribbon geometry from polylines in map pixels, lifted onto the ground. */
 /** Split polylines where they jump across the date line (the map wraps; the jump is not a line). */
 function splitAtWrap(lines: LineSpec[]): LineSpec[] {
+  if (!WRAPS) return lines;
   const out: LineSpec[] = [];
   for (const l of lines) {
     let cur: number[] = [];
@@ -72,7 +73,7 @@ export function ribbons(input: LineSpec[], maxSeg = 3): THREE.BufferGeometry {
       nx *= sc; nz *= sc;
       if (i > 0) along += Math.hypot(pts[i * 2] - pts[pi * 2], pts[i * 2 + 1] - pts[pi * 2 + 1]) * WORLD_PER_PX;
       const x = pts[i * 2] * WORLD_PER_PX - WORLD_W / 2, z = pts[i * 2 + 1] * WORLD_PER_PX - WORLD_H / 2;
-      const y = groundY(((pts[i * 2] % MAP_W) + MAP_W) % MAP_W, pts[i * 2 + 1]);
+      const y = groundY(colPx(pts[i * 2]), pts[i * 2 + 1]);
       for (const s of [-1, 1]) {
         pos.push(x, y, z);
         dir.push(nx, nz, s, along);
@@ -96,10 +97,10 @@ export function ribbons(input: LineSpec[], maxSeg = 3): THREE.BufferGeometry {
   return g;
 }
 
-/** Three meshes (west, centre, east) sharing a geometry and material. */
+/** Meshes (west, centre, east when the map wraps) sharing a geometry and material. */
 export function tripled(geo: THREE.BufferGeometry, mat: THREE.Material, order: number): THREE.Group {
   const grp = new THREE.Group();
-  for (const off of [-WORLD_W, 0, WORLD_W]) {
+  for (const off of copies()) {
     const m = new THREE.Mesh(geo, mat);
     m.position.x = off;
     m.renderOrder = order;
@@ -127,7 +128,10 @@ void main() {
   vAlong = aDir.w;
   vExtra = aExtra;
   vColor = aColor;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  // (pulled towards the camera along the line of sight, so the line never sinks under a coarser patch of terrain)
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  mv.xyz *= 0.995;
+  gl_Position = projectionMatrix * mv;
 }
 `;
 
@@ -239,7 +243,8 @@ export function riverLayer(map: MapData) {
         float a = 1.0 - smoothstep(1.0 - aa, 1.0, d);
         float keep = vExtra.x > 1.8 ? 1.0 : 1.0 - smoothstep(0.35, 0.75, uFar);
         float flow = sin(vAlong * 8.0 - uTime * 2.0 + vSide) * 0.5 + 0.5;
-        vec3 c = mix(vec3(0.05, 0.13, 0.19), vec3(0.12, 0.25, 0.33), 1.0 - d) + flow * 0.02;
+        // a clear blue line with darker banks and a lighter current down the middle
+        vec3 c = mix(vec3(0.07, 0.17, 0.25), vec3(0.24, 0.43, 0.56), smoothstep(0.0, 0.85, 1.0 - d)) + flow * 0.03 * (1.0 - d);
         a *= 0.9 * keep;
         if (a < 0.01) discard;
         fragColor = vec4(c, a);

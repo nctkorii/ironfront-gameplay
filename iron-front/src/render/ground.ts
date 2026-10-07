@@ -1,7 +1,7 @@
 // The ground: world heights from the real elevation, shared by the terrain mesh, the borders and rivers laid on it,
 // the armies, cities and trees standing on it, and picking.
 import * as THREE from 'three';
-import { MAP_H, MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, worldToPx, type MapData } from '../map/world';
+import { MAP_H, MAP_W, WORLD_H, WORLD_PER_PX, WORLD_W, WRAPS, worldToPx, type MapData } from '../map/world';
 
 /** World units per metre of elevation: about ×7 exaggeration, so ranges read at map scale. */
 export const V_SCALE = 0.00007;
@@ -22,7 +22,7 @@ export function coastDistance(px: number, py: number) {
 }
 
 function heightTexel(x: number, y: number) {
-  x = ((x % map.heightW) + map.heightW) % map.heightW;
+  x = WRAPS ? ((x % map.heightW) + map.heightW) % map.heightW : Math.max(0, Math.min(map.heightW - 1, x));
   y = Math.max(0, Math.min(map.heightH - 1, y));
   return map.heights[y * map.heightW + x];
 }
@@ -58,13 +58,13 @@ export function initGround(m: MapData) {
   return { gw, gh, grid };
 }
 
-/** World height of the ground at map pixel coordinates (wraps east–west). */
+/** World height of the ground at map pixel coordinates (wraps east–west on a world map). */
 export function groundY(px: number, py: number) {
   const gx = px / STEP, gy = Math.max(0, Math.min(gh - 1.001, py / STEP));
   let x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const fx = gx - x0, fy = gy - y0;
-  const col = (x: number) => ((x % (gw - 1)) + (gw - 1)) % (gw - 1);
+  const col = (x: number) => (WRAPS ? ((x % (gw - 1)) + (gw - 1)) % (gw - 1) : Math.max(0, Math.min(gw - 1, x)));
   const x1 = col(x0 + 1);
   x0 = col(x0);
   const a = grid[y0 * gw + x0], b = grid[y0 * gw + x1], c = grid[(y0 + 1) * gw + x0], d = grid[(y0 + 1) * gw + x1];
@@ -106,3 +106,6 @@ export function raycastGround(ray: THREE.Ray): THREE.Vector3 | null {
 }
 
 export const worldSize = () => ({ w: WORLD_W, h: WORLD_H, perPx: WORLD_PER_PX });
+
+/** The vertex grid of the terrain (world y per vertex, one every STEP map pixels), for layers that stand on it. */
+export const groundGrid = () => ({ gw, gh, grid });

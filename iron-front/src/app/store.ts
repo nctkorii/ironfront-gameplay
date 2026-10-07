@@ -123,7 +123,7 @@ class Store {
     mapMode: 'political',
     panel: null,
     diploTarget: null,
-    pickNation: 'GER',
+    pickNation: 'CHI',
     toasts: [],
     processing: false,
     peaceWar: null,

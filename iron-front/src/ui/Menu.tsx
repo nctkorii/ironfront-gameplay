@@ -8,13 +8,25 @@ import { flagURL } from './flags';
 import { fmtDay, men, money } from './fmt';
 import { Icon } from './icons';
 import { useCall } from './common';
+import { lang, setLang, zh, type Lang } from '../i18n';
+
+/** English or Chinese (the page reloads in the other language). The names stand in their own languages. */
+export function LangSwitch() {
+  return (
+    <div class="seg lang-switch" data-notr>
+      {([['en', 'English'], ['zh', '简体中文']] as [Lang, string][]).map(([l, name]) => (
+        <button class={`segb ${lang === l ? 'on' : ''}`} onClick={() => setLang(l)}>{name}</button>
+      ))}
+    </div>
+  );
+}
 
 function Title() {
   return (
     <div class="poster-title">
-      <div class="pt-kicker">A Grand Strategy of the Twentieth Century</div>
+      <div class="pt-kicker">A Grand Strategy of the Chinese Republic</div>
       <h1 class="pt-name">IRON FRONT</h1>
-      <div class="pt-rule"><span>1900 — and beyond</span></div>
+      <div class="pt-rule"><span>1912 — 1950</span></div>
     </div>
   );
 }
@@ -37,12 +49,13 @@ export function MainMenu() {
       <div class="poster">
         <Title />
         <p class="poster-blurb">
-          January 1900. Empires span the globe, railways cross the continents, and the great powers arm for a war nobody believes will come.
-          Build your industry, lay your railways, choose your ministers and your allies — and steer your nation through two world wars and whatever follows.
+          13 February 1912. Yesterday the last emperor of the Qing gave up the throne; two thousand years of empire are over.
+          Yuan Shikai rules the Republic from Peking, the revolutionaries hold the south, the generals keep their own armies, and Japan and Russia
+          wait in Manchuria. Build an army, lay the railways, choose your allies — and decide who will rule China.
         </p>
         <div class="poster-buttons">
           <button class="btn primary big" onClick={() => toSelect()}>
-            <Icon name="flag" /> New Campaign — 1900
+            <Icon name="flag" /> New Campaign — 1912
           </button>
           {meta && (
             <button class="btn big" onClick={async () => { if (!(await continueGame())) store.toast('The saved game could not be read.', 'bad'); }}>
@@ -53,6 +66,7 @@ export function MainMenu() {
             <Icon name="help" /> Field Manual
           </button>
         </div>
+        <LangSwitch />
         <div class="poster-foot">The rules engine runs in WebAssembly, in its own thread</div>
       </div>
       {help && <HelpModal onClose={() => setHelp(false)} />}
@@ -61,24 +75,27 @@ export function MainMenu() {
 }
 
 const DIFFICULTY: Record<string, [string, string]> = {
-  USA: ['Easy', 'easy'], GBR: ['Normal', 'normal'], GER: ['Normal', 'normal'], FRA: ['Normal', 'normal'], JAP: ['Normal', 'normal'],
-  ITA: ['Normal', 'normal'], AUH: ['Hard', 'hard'], RUS: ['Hard', 'hard'], OTT: ['Very hard', 'vhard'], CHI: ['Very hard', 'vhard'],
+  CHI: ['Hard', 'hard'], KMT: ['Very hard', 'vhard'], JAP: ['Normal', 'normal'], RUS: ['Hard', 'hard'], GBR: ['Normal', 'normal'],
+  FRA: ['Normal', 'normal'], GER: ['Very hard', 'vhard'], USA: ['Easy', 'easy'],
 };
+/** The order of the great powers on the selection list: China's two governments first. */
+const ORDER = ['CHI', 'KMT', 'JAP', 'RUS', 'GBR', 'FRA', 'GER', 'USA'];
 
 export function NationSelect() {
   const s = useStore();
   const [historical, setHistorical] = useState(true);
-  const tag = s.ui.pickNation ?? 'GER';
+  const tag = s.ui.pickNation ?? 'CHI';
   const v = s.v!;
   const n = v.nations[tag];
-  const majors = s.cat!.nations.filter((x) => x.major && !x.dormant);
+  // the great powers as they stand at the start (their names and flags of 1912, not of the static data)
+  const majors = Object.values(v.nations).filter((x) => x.alive && x.major).sort((a, b) => (ORDER.indexOf(a.tag) + 99) % 99 - (ORDER.indexOf(b.tag) + 99) % 99);
   const d = useCall<NationDetail>(n ? 'nation' : null, { tag }, [tag]);
   const diff = DIFFICULTY[tag] ?? ['Minor power', 'hard'];
   return (
     <div class="select-screen">
       <div class="select-list">
         <div class="sl-title">Choose your nation</div>
-        <div class="sl-sub">The great powers — or click any country on the map</div>
+        <div class="sl-sub">China and the powers in Asia — or click any country on the map</div>
         {majors.map((m) => (
           <button class={`nation-row ${m.tag === tag ? 'on' : ''}`} onClick={() => previewNation(m.tag)}>
             <img class="flag" src={flagURL(m.flag)} alt="" />
@@ -138,7 +155,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
     <div class="modal-back" onClick={onClose}>
       <div class="modal document help-modal" onClick={(e) => e.stopPropagation()}>
         <div class="doc-head">Field Manual</div>
-        <div class="help-body">
+        {zh ? <HelpBodyZh /> : <div class="help-body">
           <h3><Icon name="play" size={16} /> Time</h3>
           <p>
             The world moves a day at a time. Press <b>Space</b> or the play button to let the days run and choose one of five speeds (<b>+</b>/<b>−</b>);
@@ -146,7 +163,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
             first of each month; armies march, fight and assemble day by day. The game goes on after 1945.
           </p>
           <h3><Icon name="globe" size={16} /> The map</h3>
-          <p>Drag the map (or use WASD, or push the cursor to the screen edge) to pan; scroll to zoom — the camera tilts down to the land as it comes close, and the world wraps around. Keys 1–6 switch map modes; O opens the roads and railways, H returns to the capital.</p>
+          <p>Drag the map (or use WASD, or push the cursor to the screen edge) to pan; scroll to zoom — the camera tilts down to the land as it comes close and stops at the edges of the map. Keys 1–5 set the speed and Shift+1–6 switch map modes; O opens the roads and railways, H returns to the capital.</p>
           <h3><Icon name="politics" size={16} /> The command bar</h3>
           <p>
             The flag (or <b>Tab</b>) opens the nation's full report. The six round seals beneath it are the departments: Council <b>C</b>, Research <b>R</b>,
@@ -170,8 +187,11 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
           <h3><Icon name="battle" size={16} /> Battles</h3>
           <p>
-            Reaching a defended province starts a battle fought day by day. Throw in more divisions, pull some out, or call off the attack whenever you
-            like; the bar shows how far the attack has broken in. Hover over an enemy province with divisions selected to see the odds.
+            Attacking a defended province starts a battle fought hour by hour, as in Hearts of Iron IV, from where your troops stand: each side spends
+            its attacks against the other's defense (breakthrough for the attacker), and a division whose organisation is gone falls back — or is
+            destroyed, if it is surrounded. Win, and your troops march in; lose, and they stay where they were. Organisation only comes back out of
+            battle. Throw in more divisions, pull some out, or call off the attack whenever you like; the bar shows how far the attack has broken in.
+            Hover over an enemy province with divisions selected to see the odds; right-click an enemy force to attack it wherever it goes.
           </p>
           <h3><Icon name="rail" size={16} /> Roads & railways</h3>
           <p>
@@ -194,11 +214,62 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
           </p>
           <h3><Icon name="locate" size={16} /> Intelligence</h3>
           <p>You see foreign troops only on your own soil and, at war, where they face your armies. Allies may agree to share their troop positions (Diplomacy).</p>
-        </div>
+        </div>}
         <button class="btn primary" onClick={onClose}>
           Understood
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The field manual in Chinese (its English runs around the keys and cannot be translated piece by piece). */
+function HelpBodyZh() {
+  return (
+    <div class="help-body">
+      <h3><Icon name="play" size={16} /> 时间</h3>
+      <p>
+        世界一天一天地向前推进。按<b>空格键</b>或播放按钮让时间流动，并在五档速度中选择一档（<b>+</b>/<b>−</b>）；随时可以暂停下达命令，或按<b>回车键</b>
+        （地球仪旁的箭头）跳过整整一个月。有决定等待你作出时，时钟会自动停止。经济、政治和外交在每月1日结算；军队则逐日行军、作战和集结。1945年之后游戏仍将继续。
+      </p>
+      <h3><Icon name="globe" size={16} /> 地图</h3>
+      <p>拖动地图（或使用WASD，或把光标推到屏幕边缘）进行平移；滚动鼠标滚轮缩放——镜头靠近时会向地面倾斜，并在地图边缘停止。数字键1—5设置速度，Shift+1—6切换地图模式；O打开道路和铁路，H返回首都。</p>
+      <h3><Icon name="politics" size={16} /> 指挥栏</h3>
+      <p>
+        国旗（或<b>Tab</b>）打开国家的完整报告。其下方的六枚圆形印章是各个部门：议会<b>C</b>、科研<b>R</b>、法律<b>L</b>、情报<b>I</b>、国库与施政<b>T</b>和外交<b>P</b>
+        （或F1—F6）。地球仪周围：阵营<b>F</b>、陆军<b>G</b>、海军<b>N</b>和空军<b>V</b>、战争<b>X</b>以及地图模式<b>M</b>。电报以印章的形式排在左侧：左键阅读，右键收起。
+      </p>
+      <h3><Icon name="army" size={16} /> 军队</h3>
+      <p>
+        点击部队标牌或士兵本身即可选中一个编队；<b>Ctrl+点击</b>添加或移除，<b>Shift+拖动</b>框选多个。选中部队后，光标会告诉你<b>右键</b>将做什么——行军、进攻、进入或强攻城镇、登船、登陆——
+        并有卡片显示路线、天数和需要注意的事项，或者说明为何无法执行。命令会一直执行到完成：攻势会穿过敌方省份一路打下去，行军会日复一日地继续。<b>Shift+右键</b>添加路径点；<b>Z</b>立即停止。
+        右键点击我方另一个编队，可以跟随它、支援它、与之合并或交换师。除非你要求，否则什么都不会合并。
+      </p>
+      <p>
+        姿态会改变部队的行军和作战方式：<b>强行军</b>（更快，但疲劳）、<b>构筑工事</b>（据壕坚守）、<b>扎营</b>（休整补充）、<b>侦察</b>（可看到两个省之外）、<b>预备队</b>（增援附近的战斗）
+        和<b>战略调动</b>（经友方领土乘火车快速转移，抵达时尚未准备就绪）。敌军会监视其周围的省份：你无法从他们身边溜过去，在他们之间行进也很缓慢。
+      </p>
+      <h3><Icon name="battle" size={16} /> 战斗</h3>
+      <p>
+        进攻有守军的省份会开始一场逐小时进行的战斗（与《钢铁雄心4》相同），部队在原地作战：双方都把攻击投向对方的防御（进攻方则面对突破），组织度耗尽的师会后撤——如果被包围就会被歼灭。获胜后部队开入该省；失败则留在原地。组织度只有在战斗之外才会恢复。
+        你可以随时投入更多的师、撤出一部分，或取消进攻；进度条显示进攻突入防线的程度。选中师后把鼠标悬停在敌方省份上即可看到胜算；右键点击敌方部队，可以无论其去向都对其发起进攻。
+      </p>
+      <h3><Icon name="rail" size={16} /> 道路与铁路</h3>
+      <p>打开道路（O）可以看到彩色显示的交通网。要修建时，先选择类型，然后点击两个城镇（工程师会勘测路线），或者自己绘制线路——开启曲线时，每一段都会从上一段朝鼠标方向平滑弯曲。</p>
+      <h3><Icon name="money" size={16} /> 经济与贸易</h3>
+      <p>
+        所有金额都以当时的实际美元计算。物价随着年代和战争上涨；印钞就会带来通货膨胀。石油为坦克、舰船和飞机提供燃料；煤炭和钢铁供养工业。在贸易部门签订合同，购买你缺少的东西或出售你富余的东西。
+        每个省份能容纳的工厂等级有限——提高其发展度可以提升上限。
+      </p>
+      <h3><Icon name="cabinet" size={16} /> 政府</h3>
+      <p>用政治点数任命部长、聘用将领。在民主国家，选民按照本国的选举日程选出政府。</p>
+      <h3><Icon name="construct" size={16} /> 建设模式</h3>
+      <p>
+        按<b>B</b>（或锤子印章）收起界面进行建设。点击你的一个省份，从托盘中选择建筑，然后把它放在该省内的任何地方——不能在水上或山地。<b>R</b>旋转，右键取消；右键点击已有的建筑可将其拆除。
+        城镇工程（城区、港口）通过点击城镇来修建，城镇会随着工程完工而扩大。
+      </p>
+      <h3><Icon name="locate" size={16} /> 情报</h3>
+      <p>你只能在本国领土上看到外国部队，战时还能看到与你的军队对阵的敌军。盟友可以同意共享其部队位置（外交）。</p>
     </div>
   );
 }

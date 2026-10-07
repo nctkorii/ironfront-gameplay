@@ -1,12 +1,13 @@
-// The command interface, laid out like a Total War campaign screen in the materials of a 1940s war room:
-// top left the nation (its flag opens the state-of-the-nation report), the six departments and build mode; top right
-// the clock; bottom right the globe with its ring of registers (factions, armies, fleets, air wings, wars, map modes)
-// and the month-skip; down the left edge the notification tokens. (Designed in Figma: "Iron Front — HUD redesign".)
+// The command interface, laid out after Hearts of Iron IV: across the top the nation's flag (it opens the
+// government) beside the national figures, the clock at the right end; under the flag the row of department buttons;
+// under the bar the alerts and the decisions waiting; down the right the outliner (wars, armies, fleets, air wings,
+// nations); bottom right the map modes over the overview map. All the artwork is our own: steel-grey plates, square
+// bevelled buttons, condensed capitals.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { store, useStore, atWar, sameFaction, provName, type MapMode, type Note, type Panel } from '../app/store';
 import {
   SPEEDS, blockingDecisions, attachGlobe, enterBuildMode, focusProvince, focusPx, globeClick, globeView, resolvePending, saveGame, selectFleet, selectUnits, selectWing,
-  setMapMode, setSpeed, skipMonth, toMenu, togglePause,
+  setMapMode, setSpeed, skipMonth, toMenu, togglePause, toggleRoads,
 } from '../app/controller';
 import { flagURL } from './flags';
 import { Icon } from './icons';
@@ -16,34 +17,40 @@ import { MISSION_LABEL } from '../render/air';
 
 // ---- shared pieces ---------------------------------------------------------------------------------------
 
-/** A round brass-rimmed button: the one control shape of the command interface. */
-export function Round({ icon, size = 46, on, badge, tip, onClick, onContext, cls, tone }: {
+/** A square bevelled button: the one control shape of the command interface (named Round for its older callers). */
+export function Round({ icon, size = 40, on, badge, tip, onClick, onContext, cls, tone }: {
   icon: string; size?: number; on?: boolean; badge?: string | number | null; tip?: string; onClick?: (e: MouseEvent) => void;
   onContext?: (e: MouseEvent) => void; cls?: string; tone?: string;
 }) {
   return (
     <button
-      class={`round ${on ? 'on' : ''} ${cls ?? ''}`}
+      class={`sq ${on ? 'on' : ''} ${cls ?? ''}`}
       style={{ width: size, height: size, ...(tone ? { '--tone': tone } : {}) } as any}
       data-tip={tip}
       onClick={onClick}
       onContextMenu={(e) => { if (onContext) { e.preventDefault(); onContext(e); } }}
     >
-      <span class="round-face"><Icon name={icon} size={Math.round(size * 0.46)} /></span>
-      {badge != null && badge !== '' && badge !== 0 && <span class="round-badge">{badge}</span>}
+      <span class="sq-face"><Icon name={icon} size={Math.round(size * 0.5)} /></span>
+      {badge != null && badge !== '' && badge !== 0 && <span class="sq-badge">{badge}</span>}
     </button>
   );
 }
 
-// ---- top left: the nation -----------------------------------------------------------------------------------
+// ---- top left: the flag, the national figures and the departments ----------------------------------------------
 
-export const DEPARTMENTS: { id: Exclude<Panel, null>; icon: string; label: string; key: string; tip: string }[] = [
-  { id: 'council', icon: 'council', label: 'Council', key: 'C · F1', tip: 'The councillors and institutions of government; the annual session' },
-  { id: 'research', icon: 'research', label: 'Research', key: 'R · F2', tip: 'The research tree' },
-  { id: 'laws', icon: 'laws', label: 'Laws', key: 'L · F3', tip: 'Laws, stability and war support' },
-  { id: 'spies', icon: 'intel', label: 'Intelligence', key: 'I · F4', tip: 'Agents abroad, their networks and missions; counter-intelligence' },
-  { id: 'economy', icon: 'treasury', label: 'Treasury & Governance', key: 'T · F5', tip: 'Budget, taxation, debt, oil and construction' },
-  { id: 'diplomacy', icon: 'diplomacy', label: 'Diplomacy', key: 'P · F6', tip: 'Negotiate treaties, alliances, peace and surrender' },
+export const DEPARTMENTS: { id: Exclude<Panel, null> | 'build' | 'roads'; icon: string; label: string; key: string; tip: string }[] = [
+  { id: 'government', icon: 'politics', label: 'Government', key: 'F1', tip: 'The head of state, the parties and the national spirits' },
+  { id: 'council', icon: 'council', label: 'Council', key: 'C', tip: 'The councillors and institutions of government; the annual session' },
+  { id: 'laws', icon: 'laws', label: 'Laws & Decisions', key: 'L', tip: 'Conscription, the economy, trade and society; stability and war support' },
+  { id: 'research', icon: 'research', label: 'Research', key: 'R', tip: 'The research tree' },
+  { id: 'diplomacy', icon: 'diplomacy', label: 'Diplomacy', key: 'P', tip: 'Negotiate treaties, alliances, peace and surrender' },
+  { id: 'trade', icon: 'trade', label: 'Trade', key: 'F7', tip: 'Contracts, oil and the world market' },
+  { id: 'build', icon: 'construct', label: 'Construction', key: 'B', tip: 'Build mode: factories, camps, bases, works, roads and railways' },
+  { id: 'economy', icon: 'treasury', label: 'Production & Treasury', key: 'T', tip: 'Budget, taxation, debt, industry and military production' },
+  { id: 'military', icon: 'army', label: 'Recruit & Deploy', key: 'F8', tip: 'Raise and organise divisions; the generals' },
+  { id: 'forces', icon: 'navy', label: 'Navy & Air', key: 'F9', tip: 'Fleets, convoys and air wings' },
+  { id: 'roads', icon: 'rail', label: 'Logistics', key: 'O', tip: 'Roads, railways and supply: the network and its traffic' },
+  { id: 'spies', icon: 'intel', label: 'Intelligence', key: 'I', tip: 'Agents abroad, their networks and missions; counter-intelligence' },
 ];
 
 export function CommandTopLeft() {
@@ -68,40 +75,52 @@ export function CommandTopLeft() {
     a.construction ? `Construction: −${money(a.construction)}` : '', a.production ? `Military production: −${money(a.production)}` : '',
     a.interest ? `Interest on the debt: −${money(a.interest)}` : '', `Net per month: ${moneySigned(a.net)}`,
   ].filter(Boolean).join('\n');
+  let factories = 0;
+  for (const row of v.prov) if (row && row[0] === player) factories += Math.max(0, row[4]);
+  const divisions = v.units.filter((u) => u.owner === player).length;
+  const tech = me.research ? me.techs.find((t) => t.id === me.research) : null;
   const res: { icon: string; value: string; delta?: string; neg?: boolean; bad?: boolean; tip: string; panel: Panel }[] = [
+    { icon: 'pp', value: me.pp.toFixed(0), delta: signed(a.pp, 2), tip: `Political power ${me.pp.toFixed(0)} (+${a.pp.toFixed(2)} a month)\nSpent on laws, appointments and diplomacy`, panel: 'government' },
+    { icon: 'stability', value: `${me.stability.toFixed(0)}%`, bad: me.stability < 25, tip: [`Stability ${me.stability.toFixed(0)}% → ${a.stabilityTarget.toFixed(0)}%`, ...me.stabRows.map(([k, x]) => `${k}: ${signed(x, 0)}`)].join('\n'), panel: 'laws' },
+    { icon: 'warSupport', value: `${me.warSupport.toFixed(0)}%`, tip: [`War support ${me.warSupport.toFixed(0)}% → ${a.warSupportTarget.toFixed(0)}%`, ...me.wsRows.map(([k, x]) => `${k}: ${signed(x, 0)}`)].join('\n'), panel: 'laws' },
+    { icon: 'manpower', value: men(me.manpower), tip: `Trained men available: ${men(me.manpower)}\nOf at most ${men(a.manpowerMax)} under the conscription law · regrows ${men(a.manpowerRegen)} a month`, panel: 'military' },
+    { icon: 'factory', value: String(factories), tip: `Factories: ${factories}\nIndustrial capacity ${money(a.capacity)} a month · GDP ${money(a.gdp)} a year`, panel: 'economy' },
     { icon: 'money', value: money(me.treasury), delta: moneySigned(a.net), neg: a.net < 0, bad: me.treasury < 0, tip: moneyTip, panel: 'economy' },
     { icon: 'oil', value: barrels(a.oilProd - a.oilUse), neg: a.oilProd < a.oilUse, bad: a.oilShortage, tip: `Oil produced ${barrels(a.oilProd)} · used ${barrels(a.oilUse)} a month\nWorld price $${v.oilPrice.toFixed(2)} a barrel${a.oilShortage ? '\nSHORTAGE — motorised units, ships and aircraft weakened' : ''}`, panel: 'trade' },
-    { icon: 'manpower', value: men(me.manpower), tip: `Trained men available: ${men(me.manpower)}\nOf at most ${men(a.manpowerMax)} under the conscription law · regrows ${men(a.manpowerRegen)} a month`, panel: 'laws' },
-    { icon: 'warSupport', value: `${me.warSupport.toFixed(0)}%`, tip: [`War support ${me.warSupport.toFixed(0)}% → ${a.warSupportTarget.toFixed(0)}%`, ...me.wsRows.map(([k, x]) => `${k}: ${signed(x, 0)}`)].join('\n'), panel: 'laws' },
-    { icon: 'pp', value: me.pp.toFixed(0), delta: signed(a.pp, 1), tip: `Political power ${me.pp.toFixed(0)} (+${a.pp.toFixed(2)} a month)\nSpent on laws, appointments and diplomacy`, panel: 'government' },
-    { icon: 'stability', value: `${me.stability.toFixed(0)}%`, bad: me.stability < 25, tip: [`Stability ${me.stability.toFixed(0)}% → ${a.stabilityTarget.toFixed(0)}%`, ...me.stabRows.map(([k, x]) => `${k}: ${signed(x, 0)}`)].join('\n'), panel: 'laws' },
+    { icon: 'army', value: String(divisions), tip: `Divisions under arms: ${divisions}`, panel: 'military' },
+    { icon: 'research', value: tech ? `${Math.round((me.researchProgress / Math.max(1, me.researchCost)) * 100)}%` : 'Idle', bad: !tech, tip: tech ? `Researching ${tech.name}\n${Math.round(me.researchProgress)} / ${Math.round(me.researchCost)} (+${a.research.toFixed(1)} a month)` : 'Nothing is being researched!\nClick to choose.', panel: 'research' },
   ];
   const open = (p: Panel) => store.set({ panel: s.ui.panel === p ? null : p });
+  const go = (id: (typeof DEPARTMENTS)[number]['id']) => {
+    if (id === 'build') enterBuildMode();
+    else if (id === 'roads') toggleRoads();
+    else open(id as Panel);
+  };
+  const on = (id: (typeof DEPARTMENTS)[number]['id']) => (id === 'build' ? !!s.ui.build : id === 'roads' ? s.ui.roads.on : s.ui.panel === id);
   return (
-    <div class="cmd-tl">
-      <button class="medallion" onClick={() => store.set({ profile: !s.ui.profile })} data-tip={`${n.name}\n${gov}${head ? ` · ${head.name}` : ''}\nClick for the state of the nation`}>
-        <img src={flagURL(n.flag, 132, 88)} alt="" />
-      </button>
-      <div class="cmd-plate nameplate">
-        <div class="np-name">{n.name}</div>
-        <div class="np-gov">{gov}{head ? ` · ${head.name}` : ''}</div>
-        <div class="np-res">
+    <>
+      <div class="hoi-topbar" />
+      <div class="hoi-tl">
+        <button class="hoi-flag" onClick={() => open('government')} onContextMenu={(e) => { e.preventDefault(); store.set({ profile: !s.ui.profile }); }} data-tip={`${n.name}\n${gov}${head ? ` · ${head.name}` : ''}\nClick: the government · right-click: the state of the nation`}>
+          <img src={flagURL(n.flag, 132, 88)} alt="" />
+          <span class="hoi-flag-name">{n.name}</span>
+        </button>
+        <div class="hoi-res">
           {res.map((r) => (
-            <button class={`res ${r.bad ? 'bad' : ''}`} data-tip={r.tip} onClick={() => open(r.panel)}>
-              <Icon name={r.icon} size={15} />
+            <button class={`hr ${r.bad ? 'bad' : ''}`} data-tip={r.tip} onClick={() => open(r.panel)}>
+              <Icon name={r.icon} size={16} />
               <b>{r.value}</b>
               {r.delta && <i class={r.neg || r.delta.startsWith('−') ? 'neg' : ''}>{r.delta}</i>}
             </button>
           ))}
         </div>
+        <div class="hoi-menu">
+          {DEPARTMENTS.map((d) => (
+            <Round icon={d.icon} size={38} on={on(d.id)} badge={alerts[d.id] ?? null} tip={`${d.label} (${d.key})\n${d.tip}`} onClick={() => go(d.id)} />
+          ))}
+        </div>
       </div>
-      <div class="cmd-deps">
-        {DEPARTMENTS.map((d) => (
-          <Round icon={d.icon} on={s.ui.panel === d.id} badge={alerts[d.id] ?? null} tip={`${d.label} (${d.key})\n${d.tip}`} onClick={() => open(d.id)} />
-        ))}
-        <Round icon="construct" size={54} cls="build-btn" on={!!s.ui.build} tip={'Build mode (B)\nHide the interface and place factories, camps, bases and works in a province'} onClick={() => enterBuildMode()} />
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -117,32 +136,27 @@ export function CommandClock() {
   const war = v.wars.some((w) => w.attackers.includes(v.player!) || w.defenders.includes(v.player!));
   const blocked = blockingDecisions().length > 0;
   const [sys, setSys] = useState(false);
-  const [tips, setTips] = useState(false);
   return (
-    <div class="cmd-tr">
-      <div class={`cmd-plate clockplate ${war ? 'war' : ''}`}>
-        <div class="cl-day">{fmtDay(v.date)}</div>
-        <div class="cl-state">{blocked ? 'Decision awaits' : c.speed ? 'Time is running' : 'Paused'} · {war ? 'At war' : 'At peace'}</div>
-        <div class="cl-speeds" role="radiogroup" aria-label="Game speed">
+    <div class="hoi-tr">
+      <div class={`hoi-clock ${war ? 'war' : ''} ${c.speed ? 'running' : 'paused'}`}>
+        <button class="hc-face" onClick={() => togglePause()} data-tip={`${c.speed ? 'Pause' : 'Resume'} (Space)\n${blocked ? 'A decision awaits' : c.speed ? 'Time is running' : 'Paused'} · ${war ? 'At war' : 'At peace'}`}>
+          <span class="hc-day">{fmtDay(v.date)}</span>
+          <span class="hc-state">{blocked ? 'Decision awaits' : c.speed ? (war ? 'At war' : 'At peace') : 'Paused'}</span>
+        </button>
+        <div class="hc-speeds" role="radiogroup" aria-label="Game speed">
+          <button class="hc-step" onClick={() => setSpeed(Math.max(1, (c.speed || c.last) - 1))} data-tip="Slower (−)" aria-label="Slower">−</button>
           {SPEEDS.slice(1).map((_, i) => (
-            <button class={`pip ${c.speed >= i + 1 || (!c.speed && c.last >= i + 1) ? 'lit' : ''} ${c.speed === i + 1 ? 'cur' : ''}`} style={{ height: 8 + i * 3 }} onClick={() => setSpeed(i + 1)} data-tip={`${SPEED_NAMES[i + 1]} (${i + 1} on the numpad · + / −)`} aria-label={`Speed ${i + 1}`} />
+            <button class={`pip ${c.speed >= i + 1 || (!c.speed && c.last >= i + 1) ? 'lit' : ''} ${c.speed === i + 1 ? 'cur' : ''}`} onClick={() => setSpeed(i + 1)} data-tip={`${SPEED_NAMES[i + 1]} (${i + 1})`} aria-label={`Speed ${i + 1}`} />
           ))}
+          <button class="hc-step" onClick={() => setSpeed(Math.min(5, (c.speed || c.last) + 1))} data-tip="Faster (+)" aria-label="Faster">+</button>
         </div>
       </div>
-      <Round icon={c.speed ? 'pause' : 'play'} size={64} on cls={`play ${c.speed ? 'running' : ''}`} tip={`${c.speed ? 'Pause' : 'Resume'} (Space)`} onClick={() => togglePause()} />
-      <div class="cl-side">
-        <Round icon="info" size={32} on={tips} tip="Tips" onClick={() => { setTips(!tips); setSys(false); }} />
-        <Round icon="menu" size={32} on={sys} tip="Save, settings, help, main menu" onClick={() => { setSys(!sys); setTips(false); }} />
-      </div>
-      {tips && (
-        <div class="cmd-plate sysmenu tips" onMouseLeave={() => setTips(false)}>
-          <div class="tips-head">Tips</div>
-          <div class="tips-empty">No tips yet.</div>
-        </div>
-      )}
+      <Round icon="next" size={34} tip={'Skip to next month (Enter)\nTime runs on to the 1st, stopping for any decision'} onClick={() => skipMonth()} />
+      <Round icon="menu" size={34} on={sys} tip="Save, settings, help, main menu" onClick={() => setSys(!sys)} />
       {sys && (
         <div class="cmd-plate sysmenu" onMouseLeave={() => setSys(false)}>
           <button onClick={() => { saveGame(); setSys(false); }}><Icon name="save" size={15} /> Save the game</button>
+          <button onClick={() => { store.set({ profile: true }); setSys(false); }}><Icon name="ledger" size={15} /> State of the nation</button>
           <button onClick={() => { store.set({ panel: 'settings' }); setSys(false); }}><Icon name="settings" size={15} /> Settings</button>
           <button onClick={() => { store.set({ panel: 'help' }); setSys(false); }}><Icon name="help" size={15} /> How to play</button>
           <button onClick={() => { saveGame(true); toMenu(); }}><Icon name="menu" size={15} /> Save and quit to the menu</button>
@@ -250,50 +264,85 @@ export function NationReport() {
   );
 }
 
-// ---- bottom right: the globe, its registers and the month --------------------------------------------------
+// ---- right: the outliner; bottom right: the map modes over the overview map ------------------------------------
 
 export const RING: { id: NonNullable<typeof store.ui.dock>; icon: string; label: string; key: string }[] = [
-  { id: 'factions', icon: 'factions', label: 'Factions', key: 'F' },
-  { id: 'land', icon: 'land', label: 'Land forces', key: 'G' },
+  { id: 'wars', icon: 'wars', label: 'Wars and battles', key: 'X' },
+  { id: 'land', icon: 'land', label: 'Armies', key: 'G' },
   { id: 'sea', icon: 'sea', label: 'Fleets and convoys', key: 'N' },
   { id: 'air', icon: 'air', label: 'Air wings', key: 'V' },
-  { id: 'wars', icon: 'wars', label: 'Wars and battles', key: 'X' },
-  { id: 'modes', icon: 'mapmodes', label: 'Map modes', key: 'M' },
+  { id: 'factions', icon: 'factions', label: 'Nations', key: 'F' },
+];
+
+const MODES: { id: MapMode; label: string; icon: string }[] = [
+  { id: 'political', label: 'Political', icon: 'flag' }, { id: 'diplomatic', label: 'Diplomatic', icon: 'diplomacy' },
+  { id: 'industry', label: 'Industry', icon: 'industry' }, { id: 'terrain', label: 'Terrain', icon: 'globe' },
+  { id: 'government', label: 'Government', icon: 'politics' }, { id: 'resources', label: 'Resources', icon: 'oil' },
 ];
 
 export function CommandGlobe() {
   const s = useStore();
+  const [shut, setShut] = useState<Record<string, boolean>>({ factions: true });
+  const [hidden, setHidden] = useState(false);
+  const [mini, setMini] = useState(true);
+  // a register called up by its key (F, G, N, V, X): the outliner opens on it, and the others fold away
+  const dock = s.ui.dock;
+  useEffect(() => {
+    if (!dock) return;
+    setHidden(false);
+    setShut(Object.fromEntries(RING.map((r) => [r.id, r.id !== dock])));
+    requestAnimationFrame(() => document.querySelector(`.ol-sec[data-kind="${dock}"]`)?.scrollIntoView({ block: 'nearest' }));
+  }, [dock]);
   return (
-    <div class="cmd-br">
-      {s.ui.dock && <Dock kind={s.ui.dock} key={s.ui.dock} />}
-      <div class="ring">
-        {RING.map((r, i) => {
-          const a = Math.PI * (0.97 + i * 0.112);
-          return (
-            <div class="ring-slot" style={{ left: 175 + Math.cos(a) * 128 - 20, top: 175 + Math.sin(a) * 128 - 20 }}>
-              <Round icon={r.icon} size={40} on={s.ui.dock === r.id} tip={`${r.label} (${r.key})`} onClick={() => store.set({ dock: s.ui.dock === r.id ? null : r.id })} />
-            </div>
-          );
-        })}
+    <>
+      <div class={`hoi-outliner ${hidden ? 'hidden' : ''}`}>
+        <div class="ol-head">
+          <span>Outliner</span>
+          <button onClick={() => setHidden(!hidden)} data-tip={hidden ? 'Show the outliner' : 'Fold the outliner away'} aria-label="Toggle the outliner"><Icon name={hidden ? 'chevL' : 'chevR'} size={14} /></button>
+        </div>
+        {!hidden && (
+          <div class="ol-body">
+            {RING.map((r) => (
+              <OutlinerSection kind={r.id} icon={r.icon} open={!shut[r.id]} onToggle={() => setShut({ ...shut, [r.id]: !shut[r.id] })} />
+            ))}
+          </div>
+        )}
       </div>
-      <Globe />
-      <div class="next-slot">
-        <Round icon="next" size={64} on tip={'Skip to next month (Enter)\nTime runs on to the 1st, stopping for any decision'} onClick={() => skipMonth()} />
+      <div class="hoi-br">
+        {mini && <Globe />}
+        <div class="hoi-mapbar">
+          {MODES.map((m, i) => (
+            <Round icon={m.icon} size={34} on={s.ui.mapMode === m.id && !s.ui.roads.on} tip={`${m.label} map mode (Shift+${i + 1})`} onClick={() => { if (s.ui.roads.on) toggleRoads(false); setMapMode(m.id); }} />
+          ))}
+          <Round icon="rail" size={34} on={s.ui.roads.on} tip="Logistics map mode (O): roads, railways and supply" onClick={() => toggleRoads()} />
+          <Round icon="mapmodes" size={34} on={mini} tip={mini ? 'Hide the overview map' : 'Show the overview map'} onClick={() => setMini(!mini)} />
+        </div>
       </div>
+    </>
+  );
+}
+
+function OutlinerSection({ kind, icon, open, onToggle }: { kind: NonNullable<typeof store.ui.dock>; icon: string; open: boolean; onToggle: () => void }) {
+  const { title, body } = dockContent(kind);
+  return (
+    <div class={`ol-sec ${open ? 'open' : ''}`} data-kind={kind}>
+      <button class="ol-sec-head" onClick={onToggle}>
+        <Icon name={icon} size={14} />
+        <span>{title}</span>
+        <Icon name={open ? 'chevL' : 'chevR'} size={12} />
+      </button>
+      {open && <div class="ol-sec-body">{body}</div>}
     </div>
   );
 }
 
 /**
- * A small world in a porthole: the political map (each province a dot of its owner's colour) around where the
- * camera looks, with a sphere's shading. Click to fly there. Redrawn when borders change, panned every frame.
+ * The overview map: the map itself seen from high above around where the camera looks, drawn by the renderer into
+ * this frame; this canvas only outlines what the main view shows. Click to fly there.
  */
-/** How much of the world's width the globe's porthole shows: a region around the camera, a few countries across. */
-
 function Globe() {
   const ref = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  // the map itself is drawn into the circle by the renderer; this canvas only outlines what the main view shows
   useEffect(() => {
     attachGlobe(box.current);
     let raf = 0, last = '';
@@ -306,19 +355,16 @@ function Globe() {
       last = sig;
       const c = cv.getContext('2d')!, D = cv.width;
       c.clearRect(0, 0, D, D);
-      c.save();
-      c.beginPath(); c.arc(D / 2, D / 2, D / 2, 0, Math.PI * 2); c.clip();
       c.beginPath();
       g.frame.forEach(([u, v], i) => (i ? c.lineTo(u * D, v * D) : c.moveTo(u * D, v * D)));
       c.closePath();
-      c.fillStyle = 'rgba(255, 236, 190, 0.08)';
+      c.fillStyle = 'rgba(255, 255, 255, 0.07)';
       c.fill();
-      c.strokeStyle = 'rgba(255, 236, 190, 0.95)';
+      c.strokeStyle = 'rgba(240, 236, 220, 0.95)';
       c.lineWidth = 2;
       c.shadowColor = 'rgba(0, 0, 0, 0.8)';
       c.shadowBlur = 3;
       c.stroke();
-      c.restore();
     };
     draw();
     return () => { cancelAnimationFrame(raf); attachGlobe(null); };
@@ -328,28 +374,26 @@ function Globe() {
     globeClick((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
   };
   return (
-    <div class="globe" ref={box} data-tip="Where we are — click to fly there">
+    <div class="hoi-mini" ref={box} data-tip="The overview map — click to fly there">
       <canvas ref={ref} width={340} height={340} onClick={click} />
-      <span class="globe-shade" />
     </div>
   );
 }
 
-function Dock({ kind }: { kind: NonNullable<typeof store.ui.dock> }) {
-  const s = useStore();
+function dockContent(kind: NonNullable<typeof store.ui.dock>) {
+  const s = store;
   const v = s.v!;
   const me = v.player!;
-  const close = () => store.set({ dock: null });
   let title = '', body: any = null;
   if (kind === 'factions') {
     const list = Object.values(v.nations).filter((n) => n.alive).sort((a, b) => (a.tag === me ? -1 : b.tag === me ? 1 : 0) || (atWar(me, b.tag) ? 1 : 0) - (atWar(me, a.tag) ? 1 : 0) || Number(b.major) - Number(a.major) || a.name.localeCompare(b.name));
-    title = `Known factions (${list.length})`;
+    title = `Nations (${list.length})`;
     body = list.slice(0, 60).map((n) => {
       const rel = v.rel?.[n.tag] ?? 0;
       const status = n.tag === me ? 'You' : atWar(me, n.tag) ? 'Hostile' : sameFaction(me, n.tag) ? 'Allied' : n.overlord === me ? 'Our subject' : n.overlord ? `Subject of ${v.nations[n.overlord]?.name ?? n.overlord}` : rel >= 50 ? 'Friendly' : rel <= -50 ? 'Unfriendly' : 'Neutral';
       const tone = status === 'Hostile' || status === 'Unfriendly' ? 'bad' : status === 'Allied' || status === 'Friendly' || status === 'Our subject' ? 'good' : n.tag === me ? 'me' : '';
       return (
-        <button class={`dk-row ${n.tag === me ? 'me' : ''}`} onClick={() => focusProvince(n.capital, 22)} onContextMenu={(e) => { e.preventDefault(); store.set({ panel: 'diplomacy', diploTarget: n.tag, dock: null }); }} data-tip={`${n.name}\n${s.cat?.govNames[n.gov] ?? n.gov}${n.tag !== me ? `\nRelations ${rel > 0 ? '+' : ''}${Math.round(rel)}` : ''}\nClick: fly to the capital · right-click: diplomacy`}>
+        <button class={`dk-row ${n.tag === me ? 'me' : ''}`} onClick={() => focusProvince(n.capital, 22)} onContextMenu={(e) => { e.preventDefault(); store.set({ panel: 'diplomacy', diploTarget: n.tag }); }} data-tip={`${n.name}\n${s.cat?.govNames[n.gov] ?? n.gov}${n.tag !== me ? `\nRelations ${rel > 0 ? '+' : ''}${Math.round(rel)}` : ''}\nClick: fly to the capital · right-click: diplomacy`}>
           <img class="dk-flag" src={flagURL(n.flag, 36, 24)} alt="" />
           <span class="dk-text"><b>{n.name}</b><i class={tone}>{status}</i></span>
           <span class={`dk-dot ${tone}`} />
@@ -411,7 +455,7 @@ function Dock({ kind }: { kind: NonNullable<typeof store.ui.dock> }) {
     title = mine.length ? `Wars (${mine.length}) · battles (${battles.length})` : 'At peace';
     body = [
       ...mine.map((w) => (
-        <button class="dk-row" onClick={() => store.set({ panel: 'wars', dock: null })}>
+        <button class="dk-row" onClick={() => store.set({ panel: 'wars' })}>
           <span class="dk-ico bad"><Icon name="wars" size={16} /></span>
           <span class="dk-text"><b>{w.name}</b><i>{w.attackers.map((t) => v.nations[t]?.name).slice(0, 2).join(', ')} v {w.defenders.map((t) => v.nations[t]?.name).slice(0, 2).join(', ')}</i></span>
         </button>
@@ -439,15 +483,10 @@ function Dock({ kind }: { kind: NonNullable<typeof store.ui.dock> }) {
       </button>
     ));
   }
-  return (
-    <div class="cmd-plate dock">
-      <div class="dk-head"><span>{title}</span><button onClick={close} aria-label="Close"><Icon name="close" size={14} /></button></div>
-      <div class="dk-body">{body}</div>
-    </div>
-  );
+  return { title, body };
 }
 
-// ---- left edge: notifications -------------------------------------------------------------------------
+// ---- under the top bar: alerts and the decisions waiting ---------------------------------------------------------
 
 const PENDING_ICON: Record<string, [string, string]> = {
   war: ['wars', '#d0503a'], politics: ['politics', '#9a7ad0'], economy: ['money', '#86b04c'], diplomacy: ['diplomacy', '#5a8ad0'],
@@ -469,7 +508,7 @@ export function Notifications() {
   const shown = [...pending.map((p) => ({ t: 'p' as const, p })), ...[...notes].reverse().map((n) => ({ t: 'n' as const, n }))].slice(0, 8);
   const dismissNote = (n: Note) => store.set({ notes: store.ui.notes.filter((x) => x.id !== n.id) });
   return (
-    <div class="cmd-notes">
+    <div class="hoi-alerts">
       {shown.map((it) => {
         if (it.t === 'p') {
           const p = it.p;
@@ -481,7 +520,7 @@ export function Notifications() {
           return (
             <div class={`note-tok ${holds ? 'decide' : ''} ${shake === p.id ? 'shake' : ''}`} key={'p' + p.id}>
               <Round
-                icon={icon} size={50} tone={color}
+                icon={icon} size={36} tone={color}
                 tip={`${p.title}\n${decision ? 'A decision is required — click to decide' : `Click to read · right-click to acknowledge${holds ? '\nTime waits until it is read' : ''}`}`}
                 onClick={() => store.set({ openPending: p.id })}
                 onContext={() => {
@@ -497,7 +536,7 @@ export function Notifications() {
         return (
           <div class={`note-tok ${n.open ? 'open' : ''}`} key={'n' + n.id}>
             <Round
-              icon={icon} size={44} tone={color}
+              icon={icon} size={32} tone={color}
               tip={n.open ? undefined : `${n.text}\nClick to read · right-click to put away`}
               onClick={() => { store.set({ notes: store.ui.notes.map((x) => ({ ...x, open: x.id === n.id ? !x.open : false })) }); if (n.prov) focusProvince(n.prov); }}
               onContext={() => dismissNote(n)}
