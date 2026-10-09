@@ -21,6 +21,9 @@ import { portraitUrl } from '../ui/portrait';
 /** A division's figure height in world units: fixed, whatever the zoom (about 8 km: exaggerated so it reads close up). */
 export const FIGURE = 0.075;
 
+/** The 3D pilot's stand belongs to a Chinese army of the period (render/stands.ts): everyone else keeps the figures. */
+export const CHINESE = new Set(['CHI', 'KMT', 'CCP', 'ANH', 'ZHI', 'FNG', 'SHX', 'GXI', 'YUN', 'SZC', 'MAC', 'RNG']);
+
 /** A sea lane from the engine as a route (unwrapped map px). */
 const seaRoutes = new Map<string, Route>();
 function seaRouteOf(t: { route: number[] | null; x: number; y: number }): Route {
@@ -247,6 +250,12 @@ export class UnitLayer {
   private view: View | null = null;
   /** figure height in world units this frame */
   figure = 0.1;
+  /**
+   * The 3D pilot (?stands=1, render/stands.ts): standing Chinese infantry are drawn as the Blender-made stand instead of
+   * their figures; the stand layer reads these spots each frame.
+   */
+  useStands = false;
+  standSpots: { x: number; y: number; z: number; yaw: number }[] = [];
   /** seconds, for the marching figures' stride (shared by the gait materials) */
   private walkTime = { value: 0 };
 
@@ -660,6 +669,7 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
     const s = fig / 1.8;
     const figPx = fig / this.r.pxWorld();
     const showModels = figPx > 5;
+    this.standSpots.length = 0;
     this.pool.begin();
     let ringN = 0, shadowN = 0;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
@@ -706,6 +716,8 @@ ${est ? `Estimated from the reports of our ${src}` : `Last seen ${age} day${age 
           place(0, -1.9, 'proc:wagon', 0.32);
         } else if (st.moving && (st.dominant === 'mot' || st.dominant === 'tank')) {
           place(0, 0, st.dominant === 'tank' ? tank : lorry, 0.55);
+        } else if (this.useStands && st.dominant === 'inf' && !st.moving && CHINESE.has(st.owner)) {
+          this.standSpots.push({ x, y: gy, z, yaw });
         } else {
           const main = st.dominant === 'tank' ? tank : st.dominant === 'art' ? gun : st.dominant === 'mot' ? lorry : st.dominant === 'cav' ? rider : soldier + '#0';
           const vehicle = st.dominant === 'tank' || st.dominant === 'art' || st.dominant === 'mot';

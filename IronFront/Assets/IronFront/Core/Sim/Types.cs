@@ -67,6 +67,11 @@ namespace IronFront.Core.Sim
         public double Resistance, Compliance;
         /// <summary>Month index until which the province is demilitarised by treaty (no troops or forts of its owner).</summary>
         public int Dmz;
+        /// <summary>
+        /// The day the railways here work again for the province's controller: lines taken from an enemy are repaired and
+        /// converted before trains or supply columns can use them (0 = in service).
+        /// </summary>
+        public int RailReady;
 
         // static geometry (from the map generator, not saved)
         [NonSerialized] public double Lat, Lon;
@@ -164,6 +169,10 @@ namespace IronFront.Core.Sim
         public double Supply = 1;
         /// <summary>The corps this division belongs to (0 = independent).</summary>
         public int Formation;
+        /// <summary>The battle plan this division is assigned to (0 = none); see <see cref="BattlePlan"/>.</summary>
+        public int Plan;
+        /// <summary>Today's march was held up (an attack waiting for the division's cohesion): it rests rather than marches.</summary>
+        [NonSerialized] public bool Waiting;
         /// <summary>Brigades and regiments by arm ("inf", "art", "cav", "tank", "motinf", "hart"), from the division's template.</summary>
         public List<string> Brigades = new List<string>();
         /// <summary>Garrisoned inside the town (not in the field): shown in the city, never merged with field forces.</summary>
@@ -593,6 +602,9 @@ namespace IronFront.Core.Sim
         public int NextSpyId = 1;
         /// <summary>The player's intelligence picture, province by province (what was seen, and when).</summary>
         public Dictionary<int, ProvIntel> Intel = new Dictionary<int, ProvIntel>();
+        /// <summary>Battle plans: a front, an objective and the divisions carrying them out (see BattlePlans.cs).</summary>
+        public List<BattlePlan> Plans = new List<BattlePlan>();
+        public int NextPlanId = 1;
         /// <summary>Formations the player asked to reorganise once they meet (transfer dialogs to open).</summary>
         public List<int[]> TransferReady = new List<int[]>();
         /// <summary>The save was written by an older version and upgraded on load.</summary>

@@ -45,17 +45,19 @@ namespace IronFront.Core.Sim
         public static void Invalidate(GameState g) { if (Nets.TryGetValue(g, out var d)) d.Clear(); }
 
         /// <summary>Days for a supply column to cross a link.</summary>
-        static double HaulDays(GameState g, RoadEdge e, Province to)
+        static double HaulDays(GameState g, RoadEdge e, Province to, HashSet<int> extra = null)
         {
             double km = e.Km;
             double days;
-            if (e.Rail > 0) days = km / 650 + 0.15;
+            // (railways still being repaired or converted, or in ground not yet taken, carry nothing)
+            bool rail = e.Rail > 0 && g.Provinces[e.A].RailReady <= g.Day && g.Provinces[e.B].RailReady <= g.Day && (extra == null || !extra.Contains(e.A) && !extra.Contains(e.B));
+            if (rail) days = km / 650 + 0.15;
             else if (e.Road == RoadLevel.Highway) days = km / 260;
             else if (e.Road == RoadLevel.Road) days = km / 190;
             else if (e.Road == RoadLevel.Track) days = km / 120 * Math.Max(1, e.Rough * 0.8);
             else if (e.Ferry) days = 0.8 + km / 300;
             else days = km / 60 * Math.Max(1, e.Rough);
-            bool paved = e.Rail > 0 || e.Road >= RoadLevel.Road;
+            bool paved = rail || e.Road >= RoadLevel.Road;
             days /= Weather.Move((Wx)to.Wx, paved);
             // partisans ambush the columns in restless occupied country
             if (to.Resistance > 0) days *= 1 + to.Resistance / 80;
@@ -73,7 +75,13 @@ namespace IronFront.Core.Sim
         static int _railMonth = -1;
         static bool[] _railhead;
 
-        static float[] Compute(GameState g, string tag)
+        /// <summary>
+        /// The supply level we could expect in every province were these (enemy) provinces ours too — the supply forecast
+        /// along a battle plan's axis. Their railways are counted as not yet converted.
+        /// </summary>
+        public static float[] Forecast(GameState g, string tag, IEnumerable<int> provinces) => Compute(g, tag, new HashSet<int>(provinces));
+
+        static float[] Compute(GameState g, string tag, HashSet<int> extra = null)
         {
             int N = g.Provinces.Length;
             var level = new float[N];
@@ -90,7 +98,7 @@ namespace IronFront.Core.Sim
             // which provinces the supply columns may use (one lookup per province, not per road)
             var friendly = new bool[N];
             var allies = Q.WarAllies(g, tag);
-            for (int i = 1; i < N; i++) friendly[i] = Q.Friendly(g, tag, g.Provinces[i].Controller);
+            for (int i = 1; i < N; i++) friendly[i] = Q.Friendly(g, tag, g.Provinces[i].Controller) || extra != null && extra.Contains(i);
             var cost = new double[N];
             for (int i = 0; i < N; i++) cost[i] = double.MaxValue;
             var heap = new Heap(256);
@@ -135,7 +143,7 @@ namespace IronFront.Core.Sim
                     var e = g.Roads[ei];
                     int nb = e.Other(id);
                     if (!friendly[nb]) continue;
-                    double nc = c + HaulDays(g, e, g.Provinces[nb]);
+                    double nc = c + HaulDays(g, e, g.Provinces[nb], extra);
                     if (nc >= cost[nb]) continue;
                     cost[nb] = nc;
                     heap.Push(nb, nc);
@@ -254,7 +262,8 @@ namespace IronFront.Core.Sim
                 // organisation (as in HOI4: none comes back in battle, attacking or defending; a few days' rest restores it)
                 double org = u.Org;
                 bool fighting = u.Battle != 0 || u.Defending != 0;
-                bool moving = u.Path.Count > 0 && !fighting;
+                // (a division waiting to set off — an attack held back until its cohesion returns — rests, it does not march)
+                bool moving = u.Path.Count > 0 && !fighting && !u.Waiting && (u.EdgeKm > 0 || u.Rail);
                 if (fighting) { }
                 else if (u.Transit != null) org += u.Transit.Wait > 0 ? 6 : 0;
                 else if (moving) org += u.Rail ? 6 : u.Back ? 0 : -1;

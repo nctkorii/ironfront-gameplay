@@ -8,6 +8,7 @@ import { CommandClock, CommandGlobe, CommandTopLeft, NationReport, Notifications
 import { CityCard } from './CityCard';
 import { BuildMode } from './BuildMode';
 import { ArmyPanel } from './ArmyPanel';
+import { PlanBar, PlanPanel } from './PlanPanel';
 import { FleetPanel, WingPanel } from './NavalAirPanels';
 import { ContextMenuView, TransferDialog } from './Popups';
 import { Panels } from './Panels';
@@ -70,7 +71,10 @@ export function App() {
                 <Guard key={'wing:' + s.ui.selectedWing} name="air wing"><WingPanel /></Guard>
               </div>
               {/* (a department window opened over the selection puts the troops' panel away until it is closed) */}
-              {s.ui.selectedUnits.length > 0 && !s.ui.panel && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
+              {/* (the plan panel, when a battle plan is open, takes the army panel's place) */}
+              {s.ui.selectedUnits.length > 0 && !s.ui.panel && !s.ui.planOpen && !s.ui.planDraft && <Guard key={'army:' + s.ui.selectedUnits.join(',')} name="army"><ArmyPanel /></Guard>}
+              {s.ui.planOpen > 0 && !s.ui.panel && <Guard key={'plan:' + s.ui.planOpen} name="battle plan" onClose={() => store.set({ planOpen: 0 })}><PlanPanel /></Guard>}
+              <Guard name="plan bar" onClose={() => store.set({ planDraft: null })}><PlanBar /></Guard>
               <Guard name="report"><NationReport /></Guard>
             </>
           ) : (

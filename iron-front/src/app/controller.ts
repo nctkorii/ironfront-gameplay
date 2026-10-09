@@ -1,7 +1,7 @@
 // Glue between the C# engine (running in a worker), the 3D map and the UI: the daily clock, orders, selection, the
 // roads tool, and input.
 import * as THREE from 'three';
-import { store, atWar, sameFaction, warAllies, provName, type ContextMenu, type MapMode, type Panel, type RoadView, type UIState } from './store';
+import { store, atWar, sameFaction, warAllies, provName, type ContextMenu, type MapMode, type Panel, type PlanDraft, type RoadView, type UIState } from './store';
 import { getSave, putSave } from './saves';
 import { FleetLayer } from '../render/fleets';
 import { AirLayer, MISSION_LABEL } from '../render/air';
@@ -22,7 +22,7 @@ import { K, NET_COLORS, NET_WIDTH, networkLayer, networkMaterial } from '../rend
 import type { LineSpec } from '../render/lines';
 import { FLAG_ATTACK, FLAG_FAR, FLAG_FOG, FLAG_MOVE, FLAG_OUTDATED, FLAG_STRIPES, FLAG_UNKNOWN } from '../render/terrain';
 import { call, startEngine, tryCall } from '../engine';
-import type { BattleView, BuildOptionsView, Catalog, FleetView, ReachResult, RoadLink, RouteQuote, RoutePreview, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
+import type { BattleView, BuildOptionsView, Catalog, FleetView, PlanView, ReachResult, RoadLink, RouteQuote, RoutePreview, SeaQuote, Tag, UnitView, Update, View, WingView } from '../types';
 import { COMMAND_LABEL, cursorFor, type CommandKind } from '../ui/cursors';
 import { fmtDate, money } from '../ui/fmt';
 
@@ -32,8 +32,30 @@ let bridges: BridgeLayer | null = null;
 let forests: ForestLayer | null = null;
 let structures: StructureLayer | null = null;
 let weather: WeatherFx | null = null;
-if (import.meta.env.DEV) Object.assign(window as any, { __store: store, __focusPx: (x: number, y: number, h?: number) => focusPx(x, y, h), __act: (m: string, a: object) => act(m, a) }); // for the browser tests
+if (import.meta.env.DEV) Object.assign(window as any, {
+  __store: store, __focusPx: (x: number, y: number, h?: number) => focusPx(x, y, h), __act: (m: string, a: object) => act(m, a),
+  // a province by name, and where on the screen its interior lies (its pole of inaccessibility, clear of the town label)
+  __prov: (name: string) => store.cat?.provinces.findIndex((p) => p?.name === name) ?? -1,
+  // (a point inside the province that the map itself is under — not a counter, a town label or a panel — or null)
+  __provScreen: (id: number) => {
+    const p = store.map?.provinces[id];
+    if (!p || !renderer) return null;
+    const canvas = renderer.canvas;
+    const pts: [number, number][] = [[p.poleX, p.poleY], [p.cx, p.cy]];
+    for (let i = 0; i + 1 < p.samples.length; i += 2) pts.push([p.samples[i], p.samples[i + 1]]);
+    for (const [x, y] of pts) {
+      const [wx, wz] = pxToWorld(x, y);
+      const pr = renderer.project(new THREE.Vector3(nearestCopy(wx, renderer.rig.target.x), 0.02, wz));
+      if (!pr.visible || pr.x < 0 || pr.y < 0 || pr.x > window.innerWidth || pr.y > window.innerHeight) continue;
+      if (document.elementFromPoint(pr.x, pr.y) !== canvas) continue;
+      if (renderer.pick(pr.x, pr.y)?.prov !== id) continue;
+      return pr;
+    }
+    return null;
+  },
+}); // for the browser tests
 let units: UnitLayer | null = null;
+let stands: import('../render/stands').StandLayer | null = null;
 let fleets: FleetLayer | null = null;
 let air: AirLayer | null = null;
 let labels: LabelLayer | null = null;
@@ -42,6 +64,7 @@ const netMat = networkMaterial();
 let network: THREE.Group | null = null;
 let overlayNet: THREE.Group | null = null;
 let ordersNet: THREE.Group | null = null;
+let plansNet: THREE.Group | null = null;
 let reach: ReachResult | null = null;
 let reachKey = '';
 /** The order a right-click would give at the place under the cursor (worked out while hovering). */
@@ -113,9 +136,22 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     onBaseContext: (prov, ids, ev) => { if (ids.length) selectWing(store.ui.selectedWing && ids.includes(store.ui.selectedWing) ? store.ui.selectedWing : ids[0]); openMenu(airMenu(prov, ev)); },
   });
   renderer.keepBusy(() => !!units?.animating() || !!fleets?.animating() || !!air?.animating() || !!weather?.animating() || store.ui.clock.speed > 0 || !!store.ui.roads.build);
+  // the 3D pilot: ?stands=1 draws standing Chinese infantry as the Blender-made stand (render/stands.ts)
+  if (new URLSearchParams(location.search).get('stands') === 'view') import('../render/standview').then((m) => m.openStandView());
+  if (new URLSearchParams(location.search).get('stands') === '1') {
+    import('../render/stands').then(async ({ StandLayer }) => {
+      const sl = new StandLayer(renderer!);
+      await sl.load();
+      stands = sl;
+      units!.useStands = true;
+      if (import.meta.env.DEV) (window as any).__stands = sl;
+      console.info(`3D stands: ${sl.bytes} bytes, ${sl.tris.join(' / ')} triangles, loaded in ${sl.loadMs} ms`);
+    }).catch((e) => console.warn('3D stands unavailable', e));
+  }
   renderer.onFrame((dt, t) => {
     const h = renderer!.rig.height;
     units!.frame(dt, h, t);
+    stands?.frame(units!.standSpots);
     fleets!.frame(dt, h);
     air!.frame(t, h);
     towns!.frame(t, h, canvas.clientHeight, units!.figure);
@@ -124,6 +160,7 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     forests!.frame(renderer!.rig.target.x, renderer!.rig.target.y, h);
     weather!.frame(dt, t);
     placeWaypoints();
+    placePlanTags();
     labels!.frame();
     names!.frame(h, towns!.scale);
     clockOfDay(dt);
@@ -153,6 +190,13 @@ export async function boot(canvas: HTMLCanvasElement, overlay: HTMLDivElement) {
     await newGame(play, true);
     store.v!.pending = store.v!.pending.filter((p) => p.id >= 0);
     store.bump();
+  }
+  // (development builds only) ?fixture=planwar loads a fixed test scenario (see tools/Web/WebFixtures.cs)
+  const fixture = params.get('fixture');
+  if (fixture && import.meta.env.DEV) {
+    const fx = await tryCall<View>('fixture', { name: fixture });
+    if (fx.ok) { enterGame(fx.data); focusProvince(fx.data.prov.findIndex((p) => p && p[1] === 'JAP' && p[0] === 'CHI'), 26); }
+    else store.toast(fx.error ?? 'No such fixture', 'bad');
   }
   const bench = params.get('bench');
   if (bench) (await import('./bench')).runBench(bench);
@@ -190,8 +234,11 @@ function enterGame(v: View) {
     roads: { on: false, view: 'network', build: null, mode: 'route', curve: true, from: 0, to: 0, quote: null, draw: null },
     clock: { speed: 0, last: 2 }, battle: null, selectedCity: 0, selectedFleet: 0, selectedWing: 0, menu: null, transfer: null,
     armyFocus: { formation: 0, division: 0, brigade: -1, battalion: -1 }, negotiation: { partner: null, items: [], review: null, type: 'Treaty' },
+    planDraft: null, planOpen: 0,
   });
   renderer?.setPhysical(false);
+  renderer?.setDataFill(false);
+  supplyLevels = '';
   if (v.migrated) store.toast('This save came from an older version of Iron Front and has been brought up to date (fleets, air wings, corps and harbours were set up).', 'info');
   syncAll(true);
   const cap = v.player ? capitalOf(v.player) : 0;
@@ -315,6 +362,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
     v0.leaders = u.leaders;
     v0.transferReady = u.transferReady;
     v0.proposals = u.proposals;
+    v0.plans = u.plans;
     if (u.intel !== v0.intel || u.city !== v0.city) provChanged = true;
     v0.intel = u.intel;
     v0.city = u.city;
@@ -326,6 +374,7 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
   reachKey = '';
   if (store.ui.selectedFleet && !v.fleets?.some((f) => f.id === store.ui.selectedFleet)) store.ui.selectedFleet = 0;
   if (store.ui.selectedWing && !v.wings?.some((w) => w.id === store.ui.selectedWing)) store.ui.selectedWing = 0;
+  if (store.ui.planOpen && !v.plans?.some((p) => p.id === store.ui.planOpen)) store.ui.planOpen = 0;
   lap('merge');
   syncUnits(ms);
   fleets?.sync(v, ms);
@@ -345,7 +394,9 @@ export function applyUpdate(u: Update | null | undefined, ms = 350) {
     labels?.update(v);
     if (store.cat) names?.update(v, store.cat);
     lap('labels');
-  }
+  } else if (store.ui.planOpen && store.ui.screen === 'game') syncMap(); // (the open plan's dangers and fallback line, day by day)
+  // the supply map mode follows the engine's supply day by day
+  if (store.ui.mapMode === 'supply' && v.day !== supplyDay) refreshSupply();
   if (u.full) syncRoads(true);
   syncOrders();
   lap('orders');
@@ -1073,7 +1124,9 @@ export function openBattle(b: BattleView) {
 export function setMapMode(m: MapMode) {
   store.set({ mapMode: m });
   renderer?.setPhysical(m === 'terrain');
+  renderer?.setDataFill(m === 'supply');
   syncMap();
+  if (m === 'supply') refreshSupply();
 }
 
 /** Run an order through the engine; show its message and redraw. */
@@ -1600,6 +1653,19 @@ export function syncMap() {
       case 'resources':
         c = d.res !== 'None' && v.date.y >= d.resYear ? hex(RES_COL[d.res] ?? '#888888') : d.res !== 'None' ? [150, 150, 150] : [205, 200, 188];
         break;
+      case 'supply': {
+        // our supply: red where none reaches, through amber, to green where it is full; others' land greyed
+        const ch = supplyLevels.charCodeAt(id) - 48;
+        if (ch >= 0 && ch <= 9) {
+          const t = ch / 9;
+          c = t < 0.5 ? [196, Math.round(52 + 2 * t * 128), 40] : [Math.round(196 - (t - 0.5) * 2 * 120), Math.round(180 - (t - 0.5) * 2 * 20), Math.round(40 + (t - 0.5) * 2 * 30)];
+        } else {
+          const oc = col(owner);
+          const g = Math.round((oc[0] + oc[1] + oc[2]) / 3 * 0.45 + 70);
+          c = [g, g, g];
+        }
+        break;
+      }
       default:
         c = col(owner);
     }
@@ -1607,7 +1673,7 @@ export function syncMap() {
     A[i + 1] = c[1];
     A[i + 2] = c[2];
     let flags = 0;
-    if (controller !== owner && (mode === 'political' || mode === 'diplomatic')) flags |= FLAG_STRIPES;
+    if (controller !== owner && (mode === 'political' || mode === 'diplomatic' || mode === 'supply')) flags |= FLAG_STRIPES;
     if (move.has(id) || route_.has(id)) flags |= FLAG_MOVE;
     else if (far.has(id)) flags |= FLAG_FAR;
     if (attack.has(id)) flags |= FLAG_ATTACK;
@@ -1628,7 +1694,14 @@ export function syncMap() {
     if (oi == null) ownerIdx.set(owner, (oi = nextIdx++ % 255 || 1));
     B[i + 3] = oi;
   }
-  renderer.terrain.setOverlay(r?.zoc ?? [], r?.support ?? []);
+  // battle plans: in the drawing mode the enemy border a front can run along, the front drawn and the objective; else
+  // the front and objective of the plan open in the plan panel
+  const pd = inGame ? store.ui.planDraft : null;
+  const open = inGame && !pd && store.ui.planOpen ? v.plans?.find((x) => x.id === store.ui.planOpen) : undefined;
+  const pFront = pd ? draftFront(pd) : open?.front ?? [];
+  const pObj = pd ? pd.objectives : open?.objective ? [open.objective, ...(open.next ?? [])] : [];
+  const pBorder = !pd || pd.mode === 'fallback' || pd.enemy ? [] : pd.landing ? [...pd.coasts, ...pd.candidates] : pd.candidates;
+  renderer.terrain.setOverlay(pd ? [] : r?.zoc ?? [], pd ? [] : r?.support ?? [], pBorder, pFront, pObj, pd ? [] : open?.danger ?? [], pd ? pd.fallback : open?.fallback ?? []);
   renderer.terrain.upload();
   renderer.terrain.updateBorderField();
   renderer.setSelected(store.ui.selectedProv);
@@ -1641,6 +1714,415 @@ export function syncUnits(ms = 350) {
   units.sync(v, list, new Set(store.ui.selectedUnits), ms);
   units.setBattles(store.ui.screen === 'game' ? v.battlesNow ?? [] : []);
   syncOrders();
+  syncPlans();
+}
+
+// ---- battle plans ------------------------------------------------------------------------------------------------
+
+/** Line colours of a plan by its state (and the draft being drawn). */
+const PLAN_COL: Record<string, [number, number, number, number]> = {
+  Preparing: [1, 0.68, 0.08, 1], Executing: [0.93, 0.16, 0.1, 1], Paused: [0.4, 0.58, 0.95, 1], Completed: [0.28, 0.78, 0.28, 1],
+  FallingBack: [0.66, 0.7, 0.78, 1], Draft: [1, 0.5, 0.08, 1],
+};
+/** The fallback line (pale blue), the landing's crossing (sea blue), the later legs of a chain (the plan's colour, fainter). */
+const FALLBACK_COL: [number, number, number, number] = [0.8, 0.9, 1, 0.95];
+const SEA_COL: [number, number, number, number] = [0.5, 0.78, 1, 0.95];
+const faint = (c: [number, number, number, number]): [number, number, number, number] => [c[0], c[1], c[2], 0.62];
+/** Plan lines are drawn as our own (full strength from afar too). */
+const PLAN_KIND = K.flow + 10;
+let borderIdx: Map<string, ArrayLike<number>[]> | null = null;
+
+function bordersBetween(a: number, b: number): ArrayLike<number>[] {
+  if (!borderIdx) {
+    borderIdx = new Map();
+    for (const bd of store.map?.borders ?? []) {
+      const k = bd.a < bd.b ? `${bd.a},${bd.b}` : `${bd.b},${bd.a}`;
+      const l = borderIdx.get(k);
+      if (l) l.push(bd.pts);
+      else borderIdx.set(k, [bd.pts]);
+    }
+  }
+  return borderIdx.get(a < b ? `${a},${b}` : `${b},${a}`) ?? [];
+}
+
+/** Held by us or by those fighting beside us (where the front line runs from). */
+function ourSide(id: number) {
+  const v = store.v;
+  const c = v?.prov[id]?.[1];
+  if (!v?.player || !c) return false;
+  return c === v.player || warAllies(v.player).has(c) || sameFaction(v.player, c);
+}
+
+/** The front line: the border between each enemy province of the front and the land of ours beside it. */
+function frontLines(front: number[], col: [number, number, number, number], width: number, out: LineSpec[]) {
+  const map = store.map;
+  if (!map) return;
+  for (const f of front)
+    for (const n of map.provinces[f]?.neighbors ?? [])
+      if (ourSide(n)) for (const pts of bordersBetween(f, n)) out.push({ pts, width, kind: PLAN_KIND, color: col });
+}
+
+/** The fallback line: the borders of its provinces that face the front (the side the enemy would come from). */
+function fallbackLines(line: number[], front: number[], col: [number, number, number, number], width: number, out: LineSpec[]) {
+  const map = store.map;
+  if (!map || !line.length) return;
+  const on = new Set(line);
+  const fs = front.map(seat);
+  const toFront = (id: number) => {
+    if (!fs.length) return 0;
+    const [x, y] = seat(id);
+    return Math.min(...fs.map(([fx, fy]) => Math.hypot(fx - x, fy - y)));
+  };
+  for (const f of line) {
+    const df = toFront(f);
+    for (const n of map.provinces[f]?.neighbors ?? [])
+      if (!on.has(n) && (!fs.length || toFront(n) <= df + 1)) for (const pts of bordersBetween(f, n)) out.push({ pts, width, kind: PLAN_KIND, color: col });
+  }
+}
+
+/** An arrowhead at the end of a polyline. */
+function arrowHead(pts: number[], col: [number, number, number, number], width: number, out: LineSpec[]) {
+  const n = pts.length;
+  if (n < 4) return;
+  let dx = pts[n - 2] - pts[n - 4], dy = pts[n - 1] - pts[n - 3];
+  const l = Math.hypot(dx, dy) || 1;
+  dx /= l; dy /= l;
+  const L = Math.min(18, l * 0.6), a = 0.5;
+  const tip = [pts[n - 2], pts[n - 1]];
+  const rot = (s: number) => [tip[0] - L * (dx * Math.cos(a) - s * dy * Math.sin(a)), tip[1] - L * (dy * Math.cos(a) + s * dx * Math.sin(a))];
+  out.push({ pts: [...rot(1), tip[0], tip[1], ...rot(-1)], width, kind: PLAN_KIND, color: col });
+}
+
+/** The axis of attack: from our side of the line through the provinces to take, ending in an arrowhead at the objective. */
+function arrowLines(axis: number[], col: [number, number, number, number], width: number, out: LineSpec[]) {
+  const map = store.map;
+  if (!map || axis.length < 1) return;
+  const first = axis[0];
+  const obj = axis[axis.length - 1];
+  const [ox, oy] = seat(obj);
+  const [fx, fy] = seat(first);
+  // the province of ours most squarely behind the first enemy province, looking towards the objective
+  let start: [number, number] | null = null, best = -2;
+  const dl = Math.hypot(ox - fx, oy - fy) || 1;
+  for (const n of map.provinces[first]?.neighbors ?? []) {
+    if (!ourSide(n)) continue;
+    const [nx, ny] = seat(n);
+    const l = Math.hypot(fx - nx, fy - ny) || 1;
+    const dot = axis.length > 1 ? ((fx - nx) * (ox - fx) + (fy - ny) * (oy - fy)) / (l * dl) : 0;
+    if (dot > best) { best = dot; start = [(nx + fx) / 2, (ny + fy) / 2]; }
+  }
+  const pts: number[] = start ? [...start] : [];
+  for (const id of axis) pts.push(...seat(id));
+  if (pts.length < 4) return;
+  out.push({ pts, width, kind: PLAN_KIND, color: col });
+  arrowHead(pts, col, width, out);
+}
+
+/** A later leg of a chain of objectives: from one objective to the next. */
+function legLines(leg: number[], col: [number, number, number, number], width: number, out: LineSpec[]) {
+  const pts: number[] = [];
+  for (const id of leg) pts.push(...seat(id));
+  if (pts.length < 4) return;
+  out.push({ pts, width, kind: PLAN_KIND, color: col });
+  arrowHead(pts, col, width, out);
+}
+
+/** A landing: the crossing from the harbour of ours to the enemy shore. */
+function seaArrow(port: number, shore: number, col: [number, number, number, number], width: number, out: LineSpec[]) {
+  if (!port || !shore) return;
+  const pts = [...seat(port), ...seat(shore)];
+  out.push({ pts, width, kind: PLAN_KIND, color: col });
+  arrowHead(pts, col, width, out);
+}
+
+/** Our battle plans on the map: fronts, arrows (chained), fallback lines, landings (and the draft). */
+export function syncPlans() {
+  if (!renderer || !store.v) return;
+  const v = store.v;
+  const lines: LineSpec[] = [];
+  const inGame = store.ui.screen === 'game';
+  const pd = store.ui.planDraft;
+  if (inGame) {
+    for (const p of v.plans ?? []) {
+      if (pd && pd.edit === p.id) continue;
+      const open = store.ui.planOpen === p.id;
+      const col = PLAN_COL[p.status] ?? PLAN_COL.Preparing;
+      const w = open ? 1 : 0.72;
+      frontLines(p.front, col, 9 * w, lines);
+      if (p.status !== 'Completed' && p.status !== 'FallingBack') {
+        arrowLines(p.axis, col, 11 * w, lines);
+        for (const leg of p.legs ?? []) legLines(leg, faint(col), 8 * w, lines);
+        if (p.landing && p.port && !p.taken && p.front.length) seaArrow(p.port, p.front[0], SEA_COL, 8 * w, lines);
+      }
+      if (p.fallback?.length && (open || p.status === 'FallingBack')) fallbackLines(p.fallback, p.front, FALLBACK_COL, 7 * w, lines);
+    }
+    if (pd) {
+      const shown = draftFront(pd);
+      frontLines(shown, PLAN_COL.Draft, 9, lines);
+      if (!pd.error) {
+        arrowLines(pd.axis, PLAN_COL.Draft, 11, lines);
+        for (const leg of pd.legs) legLines(leg, faint(PLAN_COL.Draft), 8, lines);
+        if (pd.landing && pd.port && shown.length) seaArrow(pd.port, shown[0], SEA_COL, 8, lines);
+      }
+      if (pd.fallback.length) fallbackLines(pd.fallback, shown, FALLBACK_COL, 8, lines);
+    }
+  }
+  if (plansNet) {
+    renderer.scene.remove(plansNet);
+    (plansNet.children[0] as THREE.Mesh).geometry.dispose();
+    plansNet = null;
+  }
+  if (lines.length) {
+    plansNet = networkLayer(lines, netMat, 7);
+    renderer.scene.add(plansNet);
+  }
+  renderer.invalidate();
+}
+
+/** The draft's front as the engine reads it (the whole border, for a front against a nation), else as drawn. */
+function draftFront(d: PlanDraft) {
+  return d.enemy && d.shown.length ? d.shown : d.front;
+}
+
+/** Battle plan mode: draw a front for the selected divisions (or redraw plan `edit`). */
+export async function startPlan(edit = 0) {
+  const v = store.v;
+  if (!v?.player || store.ui.screen !== 'game') return;
+  let units: number[] = [], front: number[] = [], objectives: number[] = [], fallback: number[] = [], enemy: string | null = null, landing = false;
+  if (edit) {
+    const p = v.plans?.find((x) => x.id === edit);
+    if (!p) return;
+    enemy = p.enemy ?? null;
+    landing = !!p.landing;
+    front = enemy ? [] : [...p.front];
+    objectives = p.objective ? [p.objective, ...(p.next ?? [])] : [];
+    fallback = [...(p.fallback ?? [])];
+    units = p.units.map((u) => u.id);
+  } else {
+    units = selectedUnitObjs().filter((u) => u.owner === v.player && !u.transit).map((u) => u.id);
+    if (!units.length) { store.toast('Select the divisions for the plan first (click a corps or an army), then press K.', 'bad'); return; }
+  }
+  const res = await tryCall<{ provs: number[]; coasts: number[]; enemies: { tag: string; name: string; count: number }[] }>('planCandidates', {});
+  const candidates = res.ok ? res.data.provs : [];
+  const coasts = res.ok ? res.data.coasts ?? [] : [];
+  if (!candidates.length && !coasts.length) { store.toast('No enemy border to draw a front along: no enemy we are at war with holds land next to ours.', 'bad'); return; }
+  clearPreview();
+  if (store.ui.build) store.set({ build: null });
+  const draft: PlanDraft = {
+    units, front, enemy, landing, objectives, fallback, mode: 'front', edit, candidates, coasts, enemies: res.ok ? res.data.enemies ?? [] : [],
+    axis: [], legs: [], port: 0, shown: [], error: null,
+  };
+  store.set({ planDraft: draft, menu: null, panel: null });
+  syncMap();
+  syncPlans();
+  if (front.length || enemy) checkDraft();
+}
+
+/** What the draft asks of the engine: its shape. */
+function draftShape(d: PlanDraft) {
+  return { front: d.enemy ? [] : d.front, enemy: d.enemy, landing: d.landing, objectives: d.objectives, fallback: d.fallback };
+}
+
+let draftSeq = 0;
+/** Ask the engine whether the draft will do (and for the front, axis, legs and harbour to draw). */
+async function checkDraft() {
+  const d = store.ui.planDraft;
+  if (!d) return;
+  const seq = ++draftSeq;
+  if (!d.front.length && !d.enemy) { store.set({ planDraft: { ...d, error: null, axis: [], legs: [], port: 0, shown: [] } }); syncMap(); syncPlans(); return; }
+  const r = await call<{ error: string | null; axis: number[]; front: number[]; port: number; legs: number[][] }>('planCheck', draftShape(d));
+  const cur = store.ui.planDraft;
+  if (seq !== draftSeq || !cur) return;
+  store.set({ planDraft: { ...cur, error: r.error, axis: r.axis ?? [], legs: r.legs ?? [], port: r.port ?? 0, shown: r.front ?? [] } });
+  syncMap();
+  syncPlans();
+}
+
+/** A click in the drawing mode: a province joins the front (or the fallback line), or leaves it. */
+export function planToggle(id: number, add?: boolean) {
+  const d = store.ui.planDraft;
+  if (!d || !id) return;
+  if (d.mode === 'fallback') {
+    const on = d.fallback.includes(id);
+    if (!ourSide(id)) { if (add === undefined) store.toast(`${provName(id)} is not ours: a fallback line runs through our own ground.`, 'bad'); return; }
+    if (add === true && on) return;
+    store.set({ planDraft: { ...d, fallback: on ? d.fallback.filter((x) => x !== id) : [...d.fallback, id] } });
+    syncMap();
+    checkDraft();
+    return;
+  }
+  const on = d.front.includes(id);
+  const ok = d.landing ? d.coasts.includes(id) || d.candidates.includes(id) : d.candidates.includes(id);
+  if (!ok) {
+    if (add === undefined) store.toast(ourSide(id) ? `${provName(id)} is our own ground: a front runs along the enemy provinces of the border.` : d.landing ? `${provName(id)} is not enemy coast we could land on.` : `${provName(id)} is not on the border with an enemy we are at war with.`, 'bad');
+    return;
+  }
+  if (add === true && on) return;
+  // (a province drawn by hand ends a front along the whole border)
+  const base = d.enemy ? [] : d.front;
+  const front = on && !d.enemy ? base.filter((x) => x !== id) : [...base, id];
+  store.set({ planDraft: { ...d, front, enemy: null } });
+  syncMap();
+  checkDraft();
+}
+
+/** A right-click in the drawing mode: the province to take (again to clear it); with shift, the next objective after the last. */
+export function planSetObjective(id: number, chain = false) {
+  const d = store.ui.planDraft;
+  if (!d || !id) return;
+  let objectives: number[];
+  if (chain) objectives = d.objectives.includes(id) ? d.objectives.filter((x) => x !== id) : [...d.objectives, id];
+  else objectives = d.objectives.length === 1 && d.objectives[0] === id ? [] : [id];
+  store.set({ planDraft: { ...d, objectives } });
+  syncMap();
+  checkDraft();
+}
+
+/** The whole border with one nation as the front (again to go back to drawing it). */
+export function planSetEnemy(tag: string | null) {
+  const d = store.ui.planDraft;
+  if (!d) return;
+  store.set({ planDraft: { ...d, enemy: d.enemy === tag ? null : tag, landing: false, front: [], mode: 'front' } });
+  syncMap();
+  syncPlans();
+  checkDraft();
+}
+
+/** A landing: the front is enemy coast taken from the sea. */
+export function planSetLanding(on: boolean) {
+  const d = store.ui.planDraft;
+  if (!d) return;
+  store.set({ planDraft: { ...d, landing: on, enemy: null, front: [], mode: 'front' } });
+  syncMap();
+  syncPlans();
+  checkDraft();
+}
+
+/** What a click draws: the front, or the fallback line. */
+export function planSetMode(mode: PlanDraft['mode']) {
+  const d = store.ui.planDraft;
+  if (!d) return;
+  store.set({ planDraft: { ...d, mode } });
+  syncMap();
+}
+
+export async function confirmPlanDraft() {
+  const d = store.ui.planDraft;
+  if (!d) return;
+  if (!d.front.length && !d.enemy) { store.toast(d.landing ? 'Choose the enemy coast to land on.' : 'Draw the front first: click enemy provinces along the border.', 'bad'); return; }
+  const shape = draftShape(d);
+  const res = d.edit
+    ? await tryCall<{ plan: number; view: Update }>('planEdit', { id: d.edit, ...shape })
+    : await tryCall<{ plan: number; msg: string; view: Update }>('planCreate', { units: d.units, ...shape });
+  if (!res.ok) { store.toast(res.error ?? 'The plan cannot be made', 'bad'); return; }
+  applyUpdate(res.data.view);
+  store.set({ planDraft: null, planOpen: d.edit || res.data.plan });
+  store.toast((res.data as { msg?: string }).msg ?? 'The plan is redrawn.', 'good');
+  syncMap();
+  syncPlans();
+}
+
+export function cancelPlanDraft() {
+  store.set({ planDraft: null });
+  syncMap();
+  syncPlans();
+}
+
+export function openPlan(id: number) {
+  const p = store.v?.plans?.find((x) => x.id === id);
+  store.set({ planOpen: id, panel: null });
+  if (p?.front.length) focusProvince(p.front[0]);
+  syncMap();
+  syncPlans();
+}
+
+export function closePlan() {
+  store.set({ planOpen: 0 });
+  syncMap();
+  syncPlans();
+}
+
+async function planCall(method: string, args: object, ok?: string) {
+  const res = await tryCall<{ msg?: string; view: Update }>(method, args);
+  if (!res.ok) { store.toast(res.error ?? 'Not possible', 'bad'); return false; }
+  applyUpdate(res.data.view);
+  if (res.data.msg || ok) store.toast(res.data.msg ?? ok!, 'info');
+  syncMap();
+  syncPlans();
+  return true;
+}
+
+/** Execute, pause, resume, fall back, go back to the front, or cancel a plan. */
+export async function planCommand(id: number, cmd: 'execute' | 'resume' | 'pause' | 'fallback' | 'front' | 'cancel') {
+  if (await planCall('planCmd', { id, cmd }) && cmd === 'cancel') closePlan();
+}
+
+/** Hand divisions under manual orders back to their plan. */
+export const planReturn = (units: number[]) => planCall('planReturn', { units });
+/** Put divisions into a plan, or take them out of it. */
+export const planAssign = (id: number, units: number[]) => planCall('planEdit', { id, add: units }, 'Assigned to the plan.');
+export const planRemove = (id: number, units: number[]) => planCall('planEdit', { id, remove: units }, 'Taken out of the plan.');
+/** Halt one division of a plan by hand (the plan leaves it alone until it is returned). */
+export const planStopUnit = (unit: number) => planCall('orderStop', { units: [unit] });
+
+/** The odds at each plan's spearhead, as a tag on the map (the engine's estimate for the divisions facing it). */
+const planTagEls: HTMLElement[] = [];
+function placePlanTags() {
+  const v = store.v;
+  if (!v || !renderer || !overlayEl) return;
+  const tags: { prov: number; text: string; cls: string; tip: string }[] = [];
+  if (store.ui.screen === 'game' && !store.ui.planDraft)
+    for (const p of v.plans ?? []) {
+      if (!p.oddsAt || p.status === 'Completed' || p.status === 'FallingBack') continue;
+      const name = provName(p.oddsAt);
+      if (p.odds > 0) {
+        const cls = p.odds >= 1.5 ? 'good' : p.odds >= 0.8 ? 'fair' : 'bad';
+        tags.push({ prov: p.oddsAt, text: `${p.odds.toFixed(1)}×`, cls, tip: `${p.name}: the engine rates the attack on ${name} at ${p.odds.toFixed(2)}× the defence (the divisions facing it, with the planning bonus)\nBelow 0.8× the plan calls an attack risky` });
+      } else tags.push({ prov: p.oddsAt, text: 'open', cls: 'good', tip: `${p.name}: ${name} is undefended — the divisions facing it walk in` });
+    }
+  while (planTagEls.length < tags.length) {
+    const el = document.createElement('div');
+    el.className = 'plan-odds';
+    el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    overlayEl.appendChild(el);
+    planTagEls.push(el);
+  }
+  const camX = renderer.rig.target.x;
+  planTagEls.forEach((el, i) => {
+    const t = tags[i];
+    if (!t) { el.style.display = 'none'; return; }
+    const [sx, sy] = seat(t.prov);
+    let [wx, wz] = pxToWorld(sx, sy);
+    wx = nearestCopy(wx, camX);
+    const pr = renderer!.project(new THREE.Vector3(wx, 0.02, wz));
+    el.style.display = pr.visible ? '' : 'none';
+    el.style.transform = `translate(${Math.round(pr.x)}px, ${Math.round(pr.y)}px) translate(-50%, -150%)`;
+    if (el.textContent !== t.text) el.textContent = t.text;
+    const cls = `plan-odds ${t.cls}`;
+    if (el.className !== cls) el.className = cls;
+    el.dataset.tip = t.tip;
+  });
+}
+
+// ---- the supply map mode -----------------------------------------------------------------------------------------
+
+/** Our supply level per province ('0'–'9', '-' where we have none), from the engine; fetched in the supply map mode. */
+let supplyLevels = '';
+let supplyDay = -1;
+async function refreshSupply() {
+  const v = store.v;
+  if (!v || store.ui.mapMode !== 'supply') return;
+  supplyDay = v.day;
+  const r = await tryCall<{ levels: string }>('supplyMap', {});
+  if (!r.ok) return;
+  supplyLevels = r.data.levels;
+  syncMap();
+}
+
+export function planOf(unitId: number): PlanView | undefined {
+  const v = store.v;
+  const u = v?.units.find((x) => x.id === unitId);
+  return u?.plan ? v?.plans?.find((p) => p.id === u.plan) : undefined;
 }
 
 // ---- input ------------------------------------------------------------------------------------------
@@ -1648,6 +2130,8 @@ export function syncUnits(ms = 350) {
 function bindInput(canvas: HTMLCanvasElement) {
   let down: { x: number; y: number; button: number; world: THREE.Vector3 | null; moved: boolean; px: number; py: number } | null = null;
   let box: { x: number; y: number; el: HTMLDivElement | null } | null = null;
+  // battle plan mode: shift + drag paints the front along the border
+  let paint = false;
   const keys = new Set<string>();
   let mouse = { x: -1, y: -1, inside: false, t: 0 };
   window.addEventListener('resize', () => (mouse.inside = false));
@@ -1656,7 +2140,8 @@ function bindInput(canvas: HTMLCanvasElement) {
     const hit = renderer!.pick(e.clientX, e.clientY);
     down = { x: e.clientX, y: e.clientY, button: e.button, world: hit?.world ?? null, moved: false, px: hit?.px ?? 0, py: hit?.py ?? 0 };
     // shift + drag on the map: a box to select our formations in it
-    box = e.button === 0 && e.shiftKey && store.ui.screen === 'game' && !store.ui.build && !store.ui.roads.build ? { x: e.clientX, y: e.clientY, el: null } : null;
+    box = e.button === 0 && e.shiftKey && store.ui.screen === 'game' && !store.ui.build && !store.ui.roads.build && !store.ui.planDraft ? { x: e.clientX, y: e.clientY, el: null } : null;
+    paint = e.button === 0 && e.shiftKey && !!store.ui.planDraft;
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointerenter', () => (mouse.inside = true));
@@ -1676,6 +2161,11 @@ function bindInput(canvas: HTMLCanvasElement) {
       if (!box.el) { box.el = document.createElement('div'); box.el.className = 'select-box'; document.body.appendChild(box.el); }
       const x0 = Math.min(box.x, e.clientX), y0 = Math.min(box.y, e.clientY);
       Object.assign(box.el.style, { left: `${x0}px`, top: `${y0}px`, width: `${Math.abs(e.clientX - box.x)}px`, height: `${Math.abs(e.clientY - box.y)}px` });
+      return;
+    }
+    if (paint && down?.moved) {
+      const hit = renderer!.pick(e.clientX, e.clientY);
+      if (hit?.prov) planToggle(hit.prov, true);
       return;
     }
     if (down && down.moved && down.button === 0 && down.world && store.ui.roads.build && store.ui.roads.mode === 'draw') {
@@ -1706,6 +2196,23 @@ function bindInput(canvas: HTMLCanvasElement) {
     if (store.ui.build) buildHover(hit, e.clientX, e.clientY);
     if (hit && store.ui.roads.build && store.ui.roads.mode === 'draw') drawCursor(hit.px, hit.py);
     const id = hit?.prov ?? 0;
+    if (store.ui.planDraft && store.ui.screen === 'game') {
+      // the drawing mode: say what a click and a right-click here would do
+      const d = store.ui.planDraft;
+      if (id !== store.ui.hoverProv) { renderer!.setHover(id); store.ui.hoverProv = id; }
+      const fb = d.mode === 'fallback';
+      const cand = fb ? ourSide(id) : d.landing ? d.coasts.includes(id) || d.candidates.includes(id) : d.candidates.includes(id);
+      const on = fb ? d.fallback.includes(id) : d.front.includes(id);
+      canvas.style.cursor = cand ? 'pointer' : id ? 'crosshair' : '';
+      const click = fb
+        ? (cand ? (on ? 'Click: take it off the fallback line' : 'Click: add it to the fallback line') : 'Not ours: a fallback line runs through our own ground')
+        : cand ? (on ? 'Click: take it out of the front' : d.landing ? 'Click: land here' : 'Click: add it to the front') : ourSide(id) ? 'Our own ground (the front runs along the enemy side)' : d.landing ? 'Not enemy coast' : 'Not on the border with an enemy';
+      const k = d.objectives.indexOf(id);
+      const right = k >= 0 ? (d.objectives.length > 1 ? `Objective ${k + 1} of ${d.objectives.length} · shift+right-click: take it out of the chain` : 'Right-click: clear the objective') : 'Right-click: make it the objective · shift+right-click: the next objective after the last';
+      const html = !id ? '' : `<b>${provName(id)}</b><br>${click}<br>${right}`;
+      store.set({ hoverPreview: html ? { x: e.clientX, y: e.clientY, html } : null });
+      return;
+    }
     const commanding = store.ui.screen === 'game' && !store.ui.build && !store.ui.roads.build && myCommandable().length > 0;
     if (commanding) {
       // troops selected: say what a right-click here would do (cursor, card, planned route)
@@ -1726,6 +2233,7 @@ function bindInput(canvas: HTMLCanvasElement) {
   canvas.addEventListener('pointerup', (e) => {
     const d = down;
     down = null;
+    if (paint) { paint = false; if (d?.moved) return; }
     if (endStraight()) return;
     if (box) {
       const b = box;
@@ -1743,6 +2251,12 @@ function bindInput(canvas: HTMLCanvasElement) {
     const hit = renderer!.pick(e.clientX, e.clientY);
     const id = hit?.prov ?? 0;
     if (store.ui.menu) store.set({ menu: null });
+    // battle plan mode: click adds (or takes out) a province of the front, right-click sets the objective
+    if (store.ui.planDraft && store.ui.screen === 'game') {
+      if (d.button === 0) planToggle(id);
+      else if (d.button === 2) planSetObjective(id, e.shiftKey);
+      return;
+    }
     // build mode with the road tool in hand: the map is the drawing board
     if (store.ui.build && store.ui.roads.build && store.ui.screen === 'game') {
       if (d.button === 0 && hit) roadClick(id, hit.px, hit.py);
@@ -1798,9 +2312,15 @@ function bindInput(canvas: HTMLCanvasElement) {
     },
     { passive: false },
   );
+  // Space and Enter are the clock's keys in the game: they must not also press the button last clicked (which keeps
+  // the focus — "Execute" turned into "Pause", say), except in a dialog, where Enter answers it
+  const hotkeyOnButton = (e: KeyboardEvent) => (e.key === ' ' || e.key === 'Enter') && store.ui.screen === 'game'
+    && (e.target as HTMLElement)?.tagName === 'BUTTON' && !(e.target as HTMLElement).closest('.modal, .modal-back, .event-back');
+  window.addEventListener('keyup', (e) => { if (hotkeyOnButton(e)) e.preventDefault(); }, true);
   window.addEventListener('keydown', (e) => {
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (hotkeyOnButton(e)) e.preventDefault();
     keys.add(e.key.toLowerCase());
     if (store.ui.screen !== 'game') return;
     if (e.key === ' ') {
@@ -1812,6 +2332,7 @@ function bindInput(canvas: HTMLCanvasElement) {
     if (e.key === 'Escape') {
       // close the innermost thing open: a menu, the road tool, build mode, a report, a register, a window, the selection
       if (store.ui.menu) store.set({ menu: null });
+      else if (store.ui.planDraft) cancelPlanDraft();
       else if (store.ui.roads.build) {
         if (store.ui.roads.draw) clearDraw();
         else setRoadBuild(null);
@@ -1826,7 +2347,8 @@ function bindInput(canvas: HTMLCanvasElement) {
       else selectProvince(0);
     }
     if (e.key === 'Enter') {
-      if (store.ui.roads.build && store.ui.roads.quote && !store.ui.roads.quote.error) buildRoad();
+      if (store.ui.planDraft) confirmPlanDraft();
+      else if (store.ui.roads.build && store.ui.roads.quote && !store.ui.roads.quote.error) buildRoad();
       else if (!store.ui.build && !store.ui.roads.build) skipMonth();
     }
     if (e.key === 'Backspace' && store.ui.roads.draw) undoDrawPoint();
@@ -1834,8 +2356,8 @@ function bindInput(canvas: HTMLCanvasElement) {
       if (e.key.toLowerCase() === 's') { e.preventDefault(); saveGame(); }
       return;
     }
-    // 1–5 set the game speed (as in HOI4, and as the clock's tooltips say); Shift+1–6 the map modes
-    const modes: MapMode[] = ['political', 'diplomatic', 'industry', 'terrain', 'government', 'resources'];
+    // 1–5 set the game speed (as in HOI4, and as the clock's tooltips say); Shift+1–7 the map modes
+    const modes: MapMode[] = ['political', 'diplomatic', 'industry', 'terrain', 'government', 'resources', 'supply'];
     const n = e.code?.startsWith('Digit') ? parseInt(e.code.slice(5), 10) : parseInt(e.key, 10);
     if (e.shiftKey && n >= 1 && n <= modes.length) { if (store.ui.roads.on) toggleRoads(false); setMapMode(modes[n - 1]); return; }
     if (!e.shiftKey && n >= 1 && n <= 5) { setSpeed(n); return; }
@@ -1857,6 +2379,12 @@ function bindInput(canvas: HTMLCanvasElement) {
     else if (k === 'm') setMapMode(modes[(modes.indexOf(store.ui.mapMode) + 1) % modes.length]);
     else if (k === 'b') enterBuildMode();
     else if (k === 'z' && myCommandable().length) stopSelected();
+    else if (k === 'k') {
+      // battle plans: a new plan for the selected troops, or the list of plans
+      if (store.ui.planDraft) cancelPlanDraft();
+      else if (myCommandable().length) startPlan();
+      else store.set({ dock: store.ui.dock === 'plans' ? null : 'plans' });
+    }
     else if (k === 'o') toggleRoads();
     else if (k === 'h' && store.v?.player) focusProvince(capitalOf(store.v.player), 24);
     else if (k === 'Tab') { e.preventDefault(); store.set({ profile: !store.ui.profile }); }

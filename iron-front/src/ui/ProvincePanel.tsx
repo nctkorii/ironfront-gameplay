@@ -83,7 +83,8 @@ export function ProvincePanel() {
       <div class="pc-grid">
         <Cell icon="manpower" label="Population" value={d.pop < 0 ? '?' : men(d.pop)} />
         <Cell icon="money" label="Output / yr" value={money(d.gdp)} />
-        <Cell icon="rail" label="Railway" value={bestRail ? (bestRail === 2 ? 'Double track' : 'Single track') : 'None'} tip={`${d.links.filter((l) => l.rail).length} of ${d.links.length} links have a railway`} />
+        <Cell icon="rail" label="Railway" value={!bestRail ? 'None' : d.railDays > 0 ? `Out of use: ${d.railDays} d` : bestRail === 2 ? 'Double track' : 'Single track'}
+          tip={`${d.links.filter((l) => l.rail).length} of ${d.links.length} links have a railway` + (d.railDays > 0 ? `\nThe lines here changed hands: no trains for ${d.railDays} more day${d.railDays === 1 ? '' : 's'} (repaired in five days when the land is the holder's own, converted in ten days after foreign conquest). Troops march and supply goes by road meanwhile.` : '')} />
         <Cell icon="road" label="Road" value={s.cat!.roadNames[bestRoad] ?? '—'} tip={`${d.links.filter((l) => l.road).length} of ${d.links.length} links have a road`} />
         <Cell icon={d.res === 'Oil' ? 'oil' : d.res === 'Coal' ? 'coal' : d.res === 'Iron' ? 'iron' : 'goods'} label="Resource" value={d.res !== 'None' ? `${RES_NAMES[d.res] ?? d.res}${d.resActive ? '' : ' (later)'}` : '—'} />
         <Cell icon="army" label="Room for" value={`${d.stackLimit} divisions`} tip="Divisions the province can feed before over-crowding attrition" />

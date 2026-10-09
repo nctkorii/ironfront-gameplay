@@ -5,6 +5,7 @@ export default defineConfig({
   base: './',
   plugins: [preact()],
   worker: { format: 'es' },
-  server: { port: 5173 },
+  // (NO_HMR=1 for the browser tests: no hot reload, and no reload when the dev server's socket is slow to answer)
+  server: { port: 5173, hmr: process.env.NO_HMR ? false : undefined },
   build: { target: 'es2022', chunkSizeWarningLimit: 4000 },
 });

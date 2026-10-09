@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { store, useStore, atWar, sameFaction, provName, type MapMode, type Note, type Panel } from '../app/store';
 import {
   SPEEDS, blockingDecisions, attachGlobe, enterBuildMode, focusProvince, focusPx, globeClick, globeView, resolvePending, saveGame, selectFleet, selectUnits, selectWing,
-  setMapMode, setSpeed, skipMonth, toMenu, togglePause, toggleRoads,
+  setMapMode, setSpeed, skipMonth, toMenu, togglePause, toggleRoads, openPlan,
 } from '../app/controller';
 import { flagURL } from './flags';
 import { Icon } from './icons';
@@ -268,6 +268,7 @@ export function NationReport() {
 
 export const RING: { id: NonNullable<typeof store.ui.dock>; icon: string; label: string; key: string }[] = [
   { id: 'wars', icon: 'wars', label: 'Wars and battles', key: 'X' },
+  { id: 'plans', icon: 'target', label: 'Battle plans', key: 'K' },
   { id: 'land', icon: 'land', label: 'Armies', key: 'G' },
   { id: 'sea', icon: 'sea', label: 'Fleets and convoys', key: 'N' },
   { id: 'air', icon: 'air', label: 'Air wings', key: 'V' },
@@ -278,6 +279,7 @@ const MODES: { id: MapMode; label: string; icon: string }[] = [
   { id: 'political', label: 'Political', icon: 'flag' }, { id: 'diplomatic', label: 'Diplomatic', icon: 'diplomacy' },
   { id: 'industry', label: 'Industry', icon: 'industry' }, { id: 'terrain', label: 'Terrain', icon: 'globe' },
   { id: 'government', label: 'Government', icon: 'politics' }, { id: 'resources', label: 'Resources', icon: 'oil' },
+  { id: 'supply', label: 'Supply', icon: 'goods' },
 ];
 
 export function CommandGlobe() {
@@ -310,6 +312,15 @@ export function CommandGlobe() {
       </div>
       <div class="hoi-br">
         {mini && <Globe />}
+        {s.ui.mapMode === 'supply' && !s.ui.roads.on && (
+          <div class="supply-legend" data-tip={'Our supply in each province: how much of their needs the supply system delivers there, from the capital, railway junctions and ports, along our roads and railways.\nBelow 30% troops are out of supply: they attack no more, lose organisation and, in the end, strength.'}>
+            <b>Supply</b>
+            <span><i style="background:#c43428" /> cut off</span>
+            <span><i style="background:#c4a028" /> 30–60%</span>
+            <span><i style="background:#4ca046" /> full</span>
+            <span><i style="background:#7a7a7a" /> not ours</span>
+          </div>
+        )}
         <div class="hoi-mapbar">
           {MODES.map((m, i) => (
             <Round icon={m.icon} size={34} on={s.ui.mapMode === m.id && !s.ui.roads.on} tip={`${m.label} map mode (Shift+${i + 1})`} onClick={() => { if (s.ui.roads.on) toggleRoads(false); setMapMode(m.id); }} />
@@ -400,6 +411,21 @@ function dockContent(kind: NonNullable<typeof store.ui.dock>) {
         </button>
       );
     });
+  } else if (kind === 'plans') {
+    const plans = v.plans ?? [];
+    title = `Battle plans (${plans.length})`;
+    body = plans.length ? plans.map((p) => {
+      const attacking = p.units.filter((u) => u.task === 'Attacking' || u.task === 'Fighting' || u.task === 'Advancing').length;
+      const trouble = p.units.filter((u) => u.task === 'Blocked' || u.task === 'NoSupply' || u.task === 'Stalled').length;
+      return (
+        <button class={`dk-row ${s.ui.planOpen === p.id ? 'me' : ''}`} onClick={() => openPlan(p.id)}
+          data-tip={`${p.name}\n${p.status} · readiness ${Math.round(p.readiness * 100)}% · ${p.units.length} divisions\nFront: ${p.front.map(provName).join(', ') || 'none'}${p.objective ? `\nObjective: ${provName(p.objective)}` : ''}${trouble ? `\n${trouble} held up (blocked, out of supply or stalled)` : ''}\nClick to open`}>
+          <span class="dk-flag plan-ico"><Icon name="target" size={16} /></span>
+          <span class="dk-text"><b>{p.name}</b><i class={p.status === 'Executing' ? 'bad' : p.status === 'Completed' ? 'good' : ''}>{p.status}{attacking ? ` · ${attacking} attacking` : ''}{trouble ? ` · ${trouble} held up` : ''}</i></span>
+          <span class={`dk-dot ${trouble ? 'bad' : p.status === 'Executing' ? 'me' : 'good'}`} />
+        </button>
+      );
+    }) : <div class="dk-empty muted">No battle plans. Select a corps or an army and press K (or the target button in its panel) to draw a front.</div>;
   } else if (kind === 'land') {
     const stacks = new Map<string, typeof v.units>();
     for (const u of v.units) if (u.owner === me && !u.transit) { const k = `${u.f || 'p' + u.prov}`; stacks.set(k, [...(stacks.get(k) ?? []), u]); }
@@ -474,6 +500,7 @@ function dockContent(kind: NonNullable<typeof store.ui.dock>) {
       { id: 'political', label: 'Political', icon: 'flag' }, { id: 'diplomatic', label: 'Diplomatic', icon: 'diplomacy' },
       { id: 'industry', label: 'Industry', icon: 'industry' }, { id: 'terrain', label: 'Terrain', icon: 'globe' },
       { id: 'government', label: 'Government', icon: 'politics' }, { id: 'resources', label: 'Resources', icon: 'oil' },
+      { id: 'supply', label: 'Supply', icon: 'goods' },
     ];
     title = 'Map modes';
     body = MODES.map((m, i) => (

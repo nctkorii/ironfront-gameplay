@@ -62,6 +62,8 @@ namespace IronFront.Core.Sim
         public const double HitAbsorbed = 0.1, HitOpen = 0.4;
         /// <summary>Organisation (%) a division needs before it can open an attack.</summary>
         public const double MinAttackOrg = 30;
+        /// <summary>Days before captured railways carry trains and supply for their new holder (taken back by the owner: repaired sooner).</summary>
+        public const int RailConvertDays = 10, RailRepairDays = 5;
         /// <summary>Chance an hour that a division waiting in reserve joins the front line where there is room.</summary>
         public const double ReserveJoin = 0.2;
 
@@ -150,6 +152,8 @@ namespace IronFront.Core.Sim
             if (attacking)
             {
                 atk *= StanceAttack(u.Stance);
+                // a prepared battle plan (its readiness, worn away as the offensive advances)
+                atk *= 1 + BattlePlans.AttackBonus(g, u);
                 // the ground fights for the defender: rough terrain, the forts (a level fewer for each extra direction of
                 // attack, but never the last), street fighting
                 atk /= UnitData.TerrainDef[p.Terrain];
@@ -178,6 +182,8 @@ namespace IronFront.Core.Sim
                 else def *= StanceDefence(u.Stance);
                 if (u.InCity) def *= 1.1 + p.Fort * 0.05;
                 if (f.Encircled) { atk *= 0.7; def *= 0.7; }
+                // a prepared battle plan holds its line better too (half its planning bonus; all of it under a defensive general)
+                def *= 1 + BattlePlans.DefenceBonus(g, u);
                 // entrenchment spares the defenders (what the attackers' breakthrough has not undone)
                 int ent = Math.Max(0, Math.Min(u.Entrench, f.EntrenchLevels));
                 x.Taken = Math.Max(0.5, 1 - ent * (0.1 + m.Entrench * 0.3));
@@ -350,6 +356,8 @@ namespace IronFront.Core.Sim
             if (pv.Entrench > 0) pv.Notes.Add($"Entrenched ×{pv.Entrench}");
             if (f.Directions > 1) pv.Notes.Add($"Attacking from {f.Directions} directions: frontage {Math.Round(f.Width)}");
             if (f.Encircled) pv.Notes.Add("Defenders encircled: −30%");
+            double plan = attackers.Average(u => BattlePlans.AttackBonus(g, u));
+            if (plan >= 0.005) pv.Notes.Add($"Planning bonus +{Math.Round(plan * 100)}%");
             double sup = attackers.Average(u => u.Supply), org = attackers.Average(u => u.Org);
             if (sup < 0.8) pv.Notes.Add($"Our supply {Math.Round(sup * 100)}%");
             if (org < 70) pv.Notes.Add($"Our organisation {Math.Round(org)}%");
@@ -380,6 +388,10 @@ namespace IronFront.Core.Sim
             else p.Controller = conqueror;
             if (before == p.Controller) return;
             g.Flags["mapDirty"] = 1;
+            // the railways change hands damaged: repaired where the land is the taker's own (taken back, or a civil war on
+            // one country's lines), converted to the taker's stock and timetable where it is foreign conquest
+            if (g.RoadsOf != null && g.RoadsOf[prov].Any(ei => g.Roads[ei].Rail > 0))
+                p.RailReady = g.Day + (p.Controller == p.Owner || p.Cores.Contains(p.Controller) ? RailRepairDays : RailConvertDays);
             p.Devastation = Math.Min(0.6, p.Devastation + 0.08);
             if (g.Nations.TryGetValue(p.Owner, out var n) && p.Id == n.Capital && p.Controller != p.Owner)
             {
@@ -599,7 +611,9 @@ namespace IronFront.Core.Sim
                 u.Exp = Math.Min(1, u.Exp + 0.05);
                 if (won) u.HoldKm = 0;
             }
-            if (!won) foreach (var u in attackers.Where(u => u.Transit == null)) Withdraw(g, u, $"the attack on {p.Name} was {how}");
+            // ("the attack on X ran out of steam", "… was called off")
+            string why = how.StartsWith("ran ") ? $"the attack on {p.Name} {how}" : $"the attack on {p.Name} was {how}";
+            if (!won) foreach (var u in attackers.Where(u => u.Transit == null)) Withdraw(g, u, why);
             // assaults from the sea: ashore, or back to the ships
             var landed = attackers.Where(u => u.Transit != null).ToList();
             if (landed.Count > 0)
@@ -898,7 +912,7 @@ namespace IronFront.Core.Sim
                     // of it: the order waits)
                     if (group.All(u => u.Org < MinAttackOrg))
                     {
-                        foreach (var u in group) u.Days = 0;
+                        foreach (var u in group) { u.Days = 0; u.Waiting = true; }
                         res.Reason = "Recovering organisation before attacking";
                         break;
                     }
@@ -1010,9 +1024,11 @@ namespace IronFront.Core.Sim
             foreach (var u in g.Units.Values)
             {
                 u.Days = 1;
+                u.Waiting = false;
                 if (u.Transit != null || (u.Path.Count == 0 && u.Prep <= 0)) continue;
                 if (u.Path.Count == 0) { u.Prep = Math.Max(0, u.Prep - 1); continue; }
-                string key = u.Owner + ":" + u.Prov + ":" + string.Join(",", u.Path);
+                // (divisions walking back from a failed attack march apart from fresh ones starting up the same road)
+                string key = u.Owner + ":" + u.Prov + ":" + string.Join(",", u.Path) + (u.Back ? ":back" : "");
                 if (!groups.TryGetValue(key, out var l)) groups[key] = l = new List<Unit>();
                 l.Add(u);
             }

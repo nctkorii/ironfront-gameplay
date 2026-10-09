@@ -248,7 +248,7 @@ export const CATALOG: Record<string, string> = {
   'Liberation regime': '解放政权', 'Treat the population as friends to be freed. Little extracted, little resisted.': '把民众当作有待解放的朋友。获取很少，抵抗也很少。',
 
   // ---- modifiers from events
-  'Bumper Harvest': '大丰收', 'Defence of the Interior': '内地防御', 'No Surrender': '绝不投降', 'The Decisive Battle': '本土决战', 'Land to the Tiller': '耕者有其田', Devaluation: '货币贬值', 'Economic Boom': '经济繁荣', 'Federal Reserve': '联邦储备系统',
+  'Bumper Harvest': '大丰收', 'Defence of the Interior': '内地防御', 'No Surrender': '绝不投降', 'The Decisive Battle': '本土决战', 'National Spiritual Mobilisation': '国民精神总动员', 'Land to the Tiller': '耕者有其田', Devaluation: '货币贬值', 'Economic Boom': '经济繁荣', 'Federal Reserve': '联邦储备系统',
   'Financial Panic': '金融恐慌', 'Five-Year Plans': '五年计划', 'General Strike': '总罢工', 'Gold Bloc': '金本位集团', 'Ill-Equipped Divisions': '装备低劣的师',
   'Imperial Japanese Army': '大日本帝国陆军', 'Inflation and Corruption': '通货膨胀与腐败', 'Kantō Reconstruction': '关东震灾复兴', 'Modern Schools': '新式学堂',
   'New Economic Policy': '新经济政策', 'Non-Resistance': '不抵抗', 'Panic of 1907': '1907年恐慌', 'Pit Closures': '矿井关闭',

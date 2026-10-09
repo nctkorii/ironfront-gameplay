@@ -199,6 +199,7 @@ const MODES: { id: MapMode; label: string; icon: string }[] = [
   { id: 'terrain', label: 'Terrain', icon: 'globe' },
   { id: 'government', label: 'Government', icon: 'politics' },
   { id: 'resources', label: 'Resources', icon: 'oil' },
+  { id: 'supply', label: 'Supply', icon: 'goods' },
 ];
 
 export function MapModes() {

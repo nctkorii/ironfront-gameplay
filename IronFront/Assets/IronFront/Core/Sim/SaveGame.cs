@@ -21,6 +21,7 @@ namespace IronFront.Core.Sim
             Formations.Validate(g);
             Naval.Validate(g);
             Orders.Validate(g);
+            BattlePlans.Validate(g);
             Weather.Update(g);
             foreach (var n in g.Nations.Values) if (n.Alive) n.Last = Economy.Compute(g, n.Tag);
             return g;

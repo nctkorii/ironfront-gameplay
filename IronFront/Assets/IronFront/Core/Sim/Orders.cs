@@ -41,6 +41,8 @@ namespace IronFront.Core.Sim
         /// <summary>Day issued, and day of the last route planned for it.</summary>
         public int Issued, Planned = -1;
         public string Reason;
+        /// <summary>The battle plan that gave this order (0 = given by hand, or by the computer).</summary>
+        public int Plan;
         public Waypoint Next => Route.Count > 0 ? Route[0] : null;
         public int Dest => Route.Count > 0 ? Route[Route.Count - 1].Prov : 0;
         public bool Live => Status == OrderStatus.Active || Status == OrderStatus.Blocked || Status == OrderStatus.Queued;
@@ -83,16 +85,19 @@ namespace IronFront.Core.Sim
         // ---- giving orders --------------------------------------------------------------------------------------------
 
         /// <summary>Give a group the same new order (replacing whatever they were doing).</summary>
-        public static void Issue(GameState g, IEnumerable<Unit> units, OrderType type, IEnumerable<Waypoint> route, int target = 0)
+        public static void Issue(GameState g, IEnumerable<Unit> units, OrderType type, IEnumerable<Waypoint> route, int target = 0, int plan = 0)
         {
             int id = g.NextOrderId++;
             var r = route?.ToList() ?? new List<Waypoint>();
-            foreach (var u in units)
+            var list = units.ToList();
+            // an order given outside a battle plan takes the division out of the plan's hands (a manual override)
+            if (plan == 0) BattlePlans.TakeOver(g, list, "given another order");
+            foreach (var u in list)
             {
                 var prev = u.Order;
                 u.Order = new Order
                 {
-                    Id = id, Type = type, Target = target, Issued = g.Day, Planned = g.Day,
+                    Id = id, Type = type, Target = target, Issued = g.Day, Planned = g.Day, Plan = plan,
                     Route = r.Select(w => new Waypoint { Prov = w.Prov, X = w.X, Y = w.Y, City = w.City }).ToList(),
                 };
                 if (prev != null && prev.Live && ArmyLog.Enabled) ArmyLog.Note(g, u, $"order {prev.Id} {prev.Type} replaced by {id} {type}");
@@ -136,9 +141,13 @@ namespace IronFront.Core.Sim
             return any ? null : "No such waypoint";
         }
 
-        /// <summary>Stop at once: the march ends where the division stands (it falls back to the last province reached).</summary>
-        public static void Stop(GameState g, List<Unit> units)
+        /// <summary>
+        /// Stop at once: the march ends where the division stands (it falls back to the last province reached). A stop
+        /// given by hand takes the division out of its battle plan's hands; a plan halting its own divisions does not.
+        /// </summary>
+        public static void Stop(GameState g, List<Unit> units, bool manual = true)
         {
+            if (manual) BattlePlans.TakeOver(g, units, "stopped");
             foreach (var u in units)
             {
                 if (u.Transit != null) continue;
@@ -195,7 +204,9 @@ namespace IronFront.Core.Sim
         public static void Day(GameState g)
         {
             foreach (var u in g.Units.Values) if (u.RetreatDays > 0) { u.RetreatDays--; }
-            var groups = g.Units.Values.Where(u => u.Order != null && u.Order.Live && u.Transit == null && u.Battle == 0 && u.RetreatDays <= 0)
+            // (a battle plan's blocked orders are retried by the plan itself, every few days)
+            var groups = g.Units.Values.Where(u => u.Order != null && u.Order.Live && u.Transit == null && u.Battle == 0 && u.RetreatDays <= 0
+                    && !(u.Order.Plan != 0 && u.Order.Status == OrderStatus.Blocked))
                 .GroupBy(u => (u.Order.Id, u.Prov)).Select(x => x.ToList()).ToList();
             foreach (var grp in groups)
             {
@@ -286,13 +297,14 @@ namespace IronFront.Core.Sim
             }
             if (o.Planned == g.Day && o.Status == OrderStatus.Active) return;
             // plan the next leg (through enemy ground if that is the way; the march stops after each province taken)
-            var res = Military.MoveUnits(g, grp, wp.Prov, intoCity: wp.City, through: true, keepOrder: true);
+            // (a battle plan moves its divisions up through our own ground only; its attacks go into the enemy's)
+            var res = Military.MoveUnits(g, grp, wp.Prov, intoCity: wp.City, through: o.Plan == 0 || o.Type != OrderType.Move, keepOrder: true);
             if (!res.Moved)
             {
                 // the road is closed: overseas by sea if both ends lie on a coast and the ships are there
                 var from = g.Provinces[lead.Prov];
                 var to = g.Provinces[wp.Prov];
-                if (from.SeaCell >= 0 && to.SeaCell >= 0 && Naval.Sail(g, grp, wp.Prov, -1) == null)
+                if (o.Plan == 0 && from.SeaCell >= 0 && to.SeaCell >= 0 && Naval.Sail(g, grp, wp.Prov, -1) == null)
                 {
                     foreach (var u in grp) { u.Order.Planned = g.Day; u.Order.Status = OrderStatus.Active; }
                     return;

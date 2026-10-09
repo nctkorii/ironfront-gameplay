@@ -25,6 +25,20 @@
         "--strictPort"
       ],
       "port": 4173
+    },
+    {
+      "name": "iron-front-test",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "NO_HMR=1",
+        "npx",
+        "vite",
+        "iron-front",
+        "--port",
+        "5174",
+        "--strictPort"
+      ],
+      "port": 5174
     }
   ]
 }

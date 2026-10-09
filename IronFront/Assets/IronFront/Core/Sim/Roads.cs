@@ -213,7 +213,8 @@ namespace IronFront.Core.Sim
             if (enter == '\0') return '\0';
             if (e.Ferry) return enter == 'm' && !Q.IsBlockaded(g, tag) ? 'f' : '\0'; // assaults across water need a naval landing
             var src = g.Provinces[from];
-            if (preferRail && e.Rail > 0 && enter == 'm' && Q.Friendly(g, tag, src.Controller) && !Frontline(g, tag, from) && !Frontline(g, tag, to)) return 'r';
+            if (preferRail && e.Rail > 0 && enter == 'm' && Q.Friendly(g, tag, src.Controller) && !Frontline(g, tag, from) && !Frontline(g, tag, to)
+                && src.RailReady <= g.Day && dest.RailReady <= g.Day) return 'r';
             if (e.Road > 0) return 'd';
             // off the roads only in combat: an assault straight into hostile ground (marching, even in a war zone, keeps to
             // roads, railways and ferries)

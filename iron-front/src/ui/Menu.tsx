@@ -193,6 +193,28 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
             battle. Throw in more divisions, pull some out, or call off the attack whenever you like; the bar shows how far the attack has broken in.
             Hover over an enemy province with divisions selected to see the odds; right-click an enemy force to attack it wherever it goes.
           </p>
+          <h3><Icon name="target" size={16} /> Battle plans</h3>
+          <p>
+            Select a corps or an army and press <b>K</b> (or the target button in its panel) to draw a plan. <b>Click</b> enemy provinces along the
+            border — they are lit amber — to make the front (<b>shift-drag</b> paints), <b>right-click</b> the province to take as the objective, and
+            press <b>Enter</b>. The divisions take up their places along the line; while they wait there, supplied, <b>readiness</b> builds up to an attack
+            bonus of +10% — more with the right doctrine and a good general, faster with telephones and radio — which wears off as the offensive goes
+            forward (half of it counts on defence). <b>Execute</b> and the plan gives every division its orders day by day: the divisions
+            facing a province attack it together once they are fit (supplied, organisation 50% or more), walk into ground left open, and move on as the
+            front moves. The plan warns you when it judges an attack risky, but makes it; it never attacks out of supply, with exhausted divisions, or into
+            a neutral's land. The plan panel says what every division is doing and why. <b>Stop</b> takes one division under your own orders (as does any
+            order you give it); <b>Return</b> gives it back. Pause, edit, assign more divisions or cancel at any time; plans are saved with the game.
+          </p>
+          <p>
+            A plan can do more. <b>Shift+right-click</b> adds objectives in turn: when one falls, the offensive goes on to the next. <b>Whole border</b>
+            makes the front the entire border with one nation, following it as it moves (each division keeps to its own theatre). <b>Landing</b> takes
+            a stretch of enemy coast from the sea: the divisions embark at a harbour of ours (troopships needed) and go on overland from the beachhead.
+            Draw a <b>fallback line</b> through provinces of ours; <b>Fall back</b> calls off the attacks and the divisions dig in on it, <b>Back to the
+            front</b> prepares the plan again. The panel shows the dangers to the line (divisions cut off, salients), the supply to expect along the
+            axis, the engine's odds at the spearhead (also on the map) and how every division's last battle ended, and why. <b>Shift+7</b> shows the
+            supply map. Railways taken change hands damaged: no trains for 5 days on your own land, 10 after a conquest. The enemy plans its offensives
+            against you the same way.
+          </p>
           <h3><Icon name="rail" size={16} /> Roads & railways</h3>
           <p>
             Open Roads (O) to see the network in colour. To build, pick a type, then either click two towns (the engineers survey the way) or draw the line
@@ -253,6 +275,17 @@ function HelpBodyZh() {
       <p>
         进攻有守军的省份会开始一场逐小时进行的战斗（与《钢铁雄心4》相同），部队在原地作战：双方都把攻击投向对方的防御（进攻方则面对突破），组织度耗尽的师会后撤——如果被包围就会被歼灭。获胜后部队开入该省；失败则留在原地。组织度只有在战斗之外才会恢复。
         你可以随时投入更多的师、撤出一部分，或取消进攻；进度条显示进攻突入防线的程度。选中师后把鼠标悬停在敌方省份上即可看到胜算；右键点击敌方部队，可以无论其去向都对其发起进攻。
+      </p>
+      <h3><Icon name="target" size={16} /> 作战计划</h3>
+      <p>
+        选中一个军或集团军，按<b>K</b>（或其面板中的目标按钮）绘制计划。<b>点击</b>边界沿线以琥珀色高亮的敌方省份组成战线（按住<b>Shift拖动</b>可连续涂选），<b>右键</b>点击要夺取的省份作为目标，然后按<b>Enter</b>。
+        各师在战线上就位；在补给充足的情况下就位等待期间，<b>准备度</b>逐渐提高，提供+10%的攻击加成——合适的学说和优秀的将领可使其更高，野战电话和电台可使其更快——并随攻势推进而消退（防御时计入一半）。<b>执行</b>后，计划每天向每个师下达命令：面对同一省份的各师在状态允许时（有补给、组织度不低于50%）一同进攻，开入无人防守的地区，并随战线推进。
+        计划判断进攻风险过高时会发出警告，但仍会执行；它绝不会在补给中断时、以精疲力竭的师或向中立国领土发起进攻。计划面板会说明每个师正在做什么以及原因。<b>停止</b>可由你亲自指挥某个师（你给它下达任何命令也是如此）；<b>归还计划</b>则将其交还。可随时暂停、编辑、编入更多的师或取消；计划随存档保存。
+      </p>
+      <p>
+        计划还能做得更多。<b>Shift+右键</b>可依次追加目标：一个目标陷落后，攻势继续向下一个推进。<b>整条边界</b>以与某国的整条边界为战线，并随边界变化（每个师留在其所在的战区）。<b>登陆</b>从海上夺取一段敌方海岸：各师在我方港口登船（需要运输船），夺取滩头后经陆路继续推进。
+        在我方省份上绘制<b>后撤线</b>；<b>后撤</b>取消进攻，各师撤到后撤线上构筑工事，<b>返回前线</b>则重新准备计划。计划面板显示战线面临的危险（被切断的师、突出部）、进攻轴线上预计的补给、引擎对主攻方向的胜算评估（地图上也有显示），以及每个师上一场战斗的结果和原因。<b>Shift+7</b>显示补给地图。
+        夺取的铁路易手时会受损：在本国领土上5天内不能通车，征服之地则需10天。敌人也会以同样的方式针对你筹划攻势。
       </p>
       <h3><Icon name="rail" size={16} /> 道路与铁路</h3>
       <p>打开道路（O）可以看到彩色显示的交通网。要修建时，先选择类型，然后点击两个城镇（工程师会勘测路线），或者自己绘制线路——开启曲线时，每一段都会从上一段朝鼠标方向平滑弯曲。</p>

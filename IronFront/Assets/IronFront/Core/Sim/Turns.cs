@@ -53,7 +53,10 @@ namespace IronFront.Core.Sim
             Time("air", () => Air.Day(g));
             Time("battle", () => Military.FightBattles(g));
             Time("upkeep", () => Military.UpkeepDay(g));
-            Time("validate", () => { Orders.Validate(g); Orders.Track(g); });
+            // battle plans in the evening, on the day's outcome (supply and cohesion as they now stand): the orders they
+            // give are marched tomorrow, and the reasons the player reads describe the state they see
+            Time("plans", () => BattlePlans.Day(g));
+            Time("validate", () => { Orders.Validate(g); BattlePlans.Validate(g); Orders.Track(g); });
             Time("production", () => Economy.ProductionDay(g));
             Time("spies", () => Espionage.Day(g));
             Time("intel", () => Intel.Day(g));

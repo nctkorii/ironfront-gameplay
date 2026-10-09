@@ -58,6 +58,8 @@ namespace IronFront.Web
                     {
                         var st = (Stance)Enum.Parse(typeof(Stance), S(a, "stance"));
                         var sel = Ints(a, "units").Where(_g.Units.ContainsKey).Select(i => _g.Units[i]).Where(u => u.Owner == _g.Player).ToList();
+                        // a change of posture by hand takes divisions out of their battle plan's hands
+                        BattlePlans.TakeOver(_g, sel, "posture changed");
                         string err = Military.SetStance(_g, sel, st);
                         return Ok(new D { ["msg"] = err, ["view"] = Lite(false) });
                     }
@@ -425,7 +427,7 @@ namespace IronFront.Web
                 ["ent"] = u.Entrench, ["exp"] = own ? R(u.Exp, 2) : (object)null, ["oos"] = own && u.Oos, ["rail"] = u.Rail,
                 ["path"] = own ? u.Path.Cast<object>().ToList() : null,
                 ["general"] = own ? Formations.CommanderOf(g, u) : null,
-                ["f"] = u.Formation, ["org"] = own ? R(u.Org, 0) : (object)null, ["sup"] = own ? R(u.Supply, 2) : (object)null, ["city"] = u.InCity,
+                ["f"] = u.Formation, ["plan"] = own ? u.Plan : 0, ["org"] = own ? R(u.Org, 0) : (object)null, ["sup"] = own ? R(u.Supply, 2) : (object)null, ["city"] = u.InCity,
                 ["state"] = own ? Orders.StateOf(u).ToString() : null,
                 ["order"] = own ? OrderRow(u) : null,
                 ["sx"] = u.SpotProv == u.Prov && u.Path.Count == 0 ? R(u.SpotX, 2) : -1, ["sy"] = u.SpotProv == u.Prov && u.Path.Count == 0 ? R(u.SpotY, 2) : -1,
@@ -687,6 +689,8 @@ namespace IronFront.Web
                 ["extract"] = Occupation.Occupied(p) ? R(Occupation.Extraction(g, p) * 100, 0) : 0,
                 ["supply"] = me != null && (Q.Friendly(g, me, p.Controller)) ? R(Supply.At(g, me, id), 2) : -1,
                 ["weather"] = Weather.Names[p.Wx], ["urban"] = Military.Urban(p), ["dmz"] = p.Dmz > g.Now,
+                // captured railways: days until they carry trains and supply for the province's holder
+                ["railDays"] = Math.Max(0, p.RailReady - g.Day),
                 ["rivers"] = g.RoadsOf[id].Select(ei => g.Roads[ei]).Where(e => e.River).Select(e => (object)e.Other(id)).ToList(),
                 ["seen"] = rec == null || rec.Seen < 0 ? -1 : g.Day - rec.Seen, ["source"] = rec?.Source, ["surveyed"] = rec == null || rec.Surveyed < 0 ? -1 : g.Day - rec.Surveyed,
                 ["garrison"] = me == null ? 0 : Q.UnitsIn(g, id).Count(u => u.InCity && (u.Owner == me || Intel.CanSee(g, me, u))),

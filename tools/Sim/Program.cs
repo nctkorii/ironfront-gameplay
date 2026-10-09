@@ -37,6 +37,7 @@ namespace IronFront.Tools
             if (cmd == "geoasia") return GeoAsia();
             if (cmd == "webtest") return WebTest.Run(Root);
             if (cmd == "armytest") return ArmyTest.Run(Root);
+            if (cmd == "plantest") return PlanTest.Run(Root);
             if (cmd == "combattest") { var cm = LoadMap(); PrepareGeo(cm); return CombatTest.Run(() => Setup.NewGame(cm, "CHI", 1900)); }
             if (cmd == "i18n") return I18nDump.Run(Root);
             if (cmd == "webmodels") return WebModels.Build(Root);

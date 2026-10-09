@@ -204,6 +204,74 @@ export interface UnitView {
    *  org, sup and exp are null: unknown; str is an estimate.) */
   state?: ArmyState | null;
   order?: OrderView | null;
+  /** The battle plan it serves (0 = none; our own divisions only). */
+  plan?: number;
+}
+
+export type PlanStatus = 'Preparing' | 'Executing' | 'Paused' | 'Completed' | 'FallingBack';
+export type PlanTask =
+  | 'Unassigned' | 'ToPosition' | 'InPosition' | 'Advancing' | 'Attacking' | 'Fighting' | 'Defending' | 'Recovering' | 'NoSupply'
+  | 'Blocked' | 'NoTarget' | 'Manual' | 'Retreating' | 'AtSea' | 'Holding' | 'Stalled' | 'Waiting' | 'Embarking' | 'Landing' | 'DugIn';
+
+/** One division's part in a plan, as the engine decided it today (task and reason come from the same code). */
+export interface PlanUnitView {
+  id: number;
+  /** The enemy province of the front it faces, and the province of ours it attacks from (0 = none). */
+  target: number;
+  stage: number;
+  task: PlanTask;
+  reason: string | null;
+  manual: boolean;
+  risky: boolean;
+  /** The engine's estimate (attack ÷ defence) when it last decided an attack; 0 = none. */
+  odds: number;
+  fails: number;
+  /** How its last battle ended, and why (the engine's reason, its estimate, the casualties, what told against us); the day it ended (−1 = none). */
+  last: string | null;
+  lastDay: number;
+}
+
+/** A battle plan: a front along the border with an enemy, an objective, and the divisions carrying it out. */
+export interface PlanView {
+  id: number;
+  name: string;
+  status: PlanStatus;
+  /** Enemy-held provinces along the border (updated each day as the front moves). */
+  front: number[];
+  objective: number;
+  /** The objectives after this one, in turn, and the way from each to the next (chained arrows). */
+  next: number[];
+  legs: number[][];
+  /** Provinces from the front to the objective (the arrow). */
+  axis: number[];
+  /** The whole border with this nation is the front (null = drawn). */
+  enemy: string | null;
+  /** A landing: enemy coast taken from the sea, embarking at this port of ours. */
+  landing: boolean;
+  port: number;
+  /** Provinces of ours to fall back to and dig in on. */
+  fallback: number[];
+  /** 0–1 preparation, and the attack bonus it gives now. */
+  readiness: number;
+  bonus: number;
+  /** The bonus at full readiness, planning speed (1 = 14 days), the bonus in full on defence, and what makes them so. */
+  cap: number;
+  speed: number;
+  fullDefence: boolean;
+  planning: string[];
+  /** Divisions cut off or in a salient (text) and the provinces (map). */
+  warnings: string[];
+  danger: number[];
+  /** Supply to expect in each province of the axis (0–1), were it ours. */
+  forecast: number[];
+  /** The engine's estimate for the spearhead's next attack (0 = open or none) and that province. */
+  odds: number;
+  oddsAt: number;
+  taken: number;
+  note: string | null;
+  created: number;
+  started: number;
+  units: PlanUnitView[];
 }
 
 export type ArmyState = 'Idle' | 'Moving' | 'Embarking' | 'Embarked' | 'Disembarking' | 'Garrisoned' | 'Entrenched' | 'Encamped' | 'InCombat' | 'Retreating' | 'Reorganizing';
@@ -629,6 +697,7 @@ export interface View {
   /** [our corps, the other corps, province]: transfers asked for, ready now the two stand together. */
   transferReady: number[][];
   proposals: ProposalView[];
+  plans?: PlanView[];
   migrated?: boolean;
   occupied?: number;
 }
@@ -660,6 +729,7 @@ export interface LiteView {
   leaders: Record<string, LeaderMini | null>;
   transferReady: number[][];
   proposals: ProposalView[];
+  plans?: PlanView[];
 }
 
 export type Update = View | LiteView;
@@ -727,6 +797,8 @@ export interface ProvinceDetail {
   occPolicy: string | null;
   extract: number;
   supply: number;
+  /** Days until its railways run for the side holding it (repaired after a change of hands, or converted after conquest); 0 = running. */
+  railDays: number;
   weather: string;
   urban: boolean;
   dmz: boolean;

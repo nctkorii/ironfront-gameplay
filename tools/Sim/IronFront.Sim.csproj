@@ -11,5 +11,6 @@
     <ProjectReference Include="../Core/IronFront.Core.csproj" />
     <Compile Include="../Web/WebGame.cs" Link="WebGame.cs" />
     <Compile Include="../Web/WebGameMore.cs" Link="Web/WebGameMore.cs" />
+    <Compile Include="../Web/WebFixtures.cs" Link="Web/WebFixtures.cs" />
   </ItemGroup>
 </Project>

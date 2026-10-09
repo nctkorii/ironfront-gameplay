@@ -526,7 +526,10 @@ namespace IronFront.Core.Sim
         {
             string tag = n.Tag;
             var enemies = Q.EnemiesOf(g, tag);
-            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null).ToList();
+            // at war with the player: the front against the player is run as a battle plan (the same plans the player
+            // uses); its divisions are left to the plan by everything below
+            BattlePlans.AiReview(g, n);
+            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Plan == 0).ToList();
             if (units.Count == 0) return;
 
             if (enemies.Count > 0)
@@ -554,7 +557,7 @@ namespace IronFront.Core.Sim
             double threshold = 1.05 + (1 - n.Aggression) * 0.35;
             // the Phoney War: behind the Maginot Line the Allies wait, retaking only their own or their friends' ground
             bool sitzkrieg = n.GetFlag("sitzkrieg") > g.Now;
-            var stacks = StacksByProvince(Q.UnitsOf(g, tag));
+            var stacks = StacksByProvince(Q.UnitsOf(g, tag).Where(u => u.Plan == 0));
             var targets = new Dictionary<int, List<int>>();
             foreach (var kv in stacks)
                 foreach (int nb in Links(g, kv.Key))
@@ -603,7 +606,7 @@ namespace IronFront.Core.Sim
         static void Reinforce(GameState g, Nation n, HashSet<string> enemies)
         {
             string tag = n.Tag;
-            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Battle == 0 && u.Path.Count == 0).ToList();
+            var units = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Battle == 0 && u.Path.Count == 0 && u.Plan == 0).ToList();
             var desired = new Dictionary<int, int>();
             for (int i = 1; i < g.Provinces.Length; i++)
             {
@@ -739,7 +742,7 @@ namespace IronFront.Core.Sim
         {
             string tag = n.Tag;
             if (n.GetFlag("sitzkrieg") > g.Now || Rand.Next(g) > 0.2 || Q.NavalPower(g, tag) < Q.SideNavalPower(g, enemies) * 1.2) return;
-            var coastal = StacksByProvince(Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Path.Count == 0)).Where(kv => g.Provinces[kv.Key].Coastal).ToList();
+            var coastal = StacksByProvince(Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Path.Count == 0 && u.Plan == 0)).Where(kv => g.Provinces[kv.Key].Coastal).ToList();
             if (coastal.Count == 0) return;
             var (from, stack) = coastal.OrderByDescending(kv => kv.Value.Count).Select(kv => (kv.Key, kv.Value)).First();
             var cands = g.Provinces.Where(p => p != null && p.Id > 0 && p.Coastal && enemies.Contains(p.Controller) && Q.HostileUnitsIn(g, tag, p.Id).Count == 0 && Sim.Military.CanTransport(g, tag, from, p.Id) == null)
@@ -771,7 +774,7 @@ namespace IronFront.Core.Sim
             }
             if (weights.Count == 0) return;
             double total = weights.Values.Sum();
-            var all = Q.UnitsOf(g, tag).Where(u => u.Transit == null).ToList();
+            var all = Q.UnitsOf(g, tag).Where(u => u.Transit == null && u.Plan == 0).ToList();
             var want = weights.ToDictionary(kv => kv.Key, kv => (int)Math.Floor(kv.Value / total * all.Count));
             var have = StacksByProvince(all);
             var surplus = new List<Unit>();

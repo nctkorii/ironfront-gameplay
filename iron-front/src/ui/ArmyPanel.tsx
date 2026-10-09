@@ -4,7 +4,7 @@
 // divisions, a division its brigades and regiments, a brigade its battalions, a battalion its companies; an army its
 // corps. Clicking a general selects everything under his command.
 import { store, useStore, provName, unitDef, leader as leaderOf } from '../app/store';
-import { act, applyUpdate, deselectUnits, focusProvince, leaveTown, openBattle, removeWaypoint, selectUnits, selectedUnitObjs, setStance, stopSelected } from '../app/controller';
+import { act, applyUpdate, deselectUnits, focusProvince, leaveTown, openBattle, openPlan, removeWaypoint, selectUnits, selectedUnitObjs, setStance, startPlan, stopSelected } from '../app/controller';
 import { call, tryCall } from '../engine';
 import type { DivisionCard, FormationDetail, LeaderMini, Update } from '../types';
 import { flagURL } from './flags';
@@ -111,6 +111,7 @@ export function ArmyPanel() {
         </div>
       </div>
       <OrderLine />
+      <PlanLine />
       {battle && (
         <button class="pc-battle" onClick={() => openBattle(battle)}>
           <Icon name="battle" size={16} /> Battle of {provName(battle.prov)} — day {battle.days}, odds {battle.ratio.toFixed(2)}×
@@ -140,6 +141,9 @@ export function ArmyPanel() {
               </button>
             ))}
             <span class="ap-sep" />
+            <button class="round small plan-btn" disabled={!sel.length || sel.some((u) => u.transit)} onClick={() => startPlan()} data-tip={"Battle plan (K): draw a front along the enemy border for these divisions, and an objective to attack towards.\nThey take up their places along the line, preparation builds an attack bonus, and on execution the plan gives every division its orders."}>
+              <Icon name="target" size={15} />
+            </button>
             <button class="round small" disabled={!sel.some((u) => u.next > 0 || u.gp > 0 || (u.order && (u.order.status === 'Active' || u.order.status === 'Blocked')))} onClick={() => stopSelected()} data-tip="Stop (Z): halt at once — the march ends where they stand">
               <Icon name="stop" size={15} />
             </button>
@@ -228,7 +232,7 @@ export function ArmyPanel() {
           )}
         </div>
       </div>
-      <div class="ac-hint">Right-click: march, attack, enter a town or embark · shift+right-click: add a waypoint · right-click our own troops: formation orders · ctrl-click or shift-drag: select several · Z: stop</div>
+      <div class="ac-hint">Right-click: march, attack, enter a town or embark · shift+right-click: add a waypoint · right-click our own troops: formation orders · ctrl-click or shift-drag: select several · Z: stop · K: battle plan</div>
     </div>
   );
 }
@@ -264,6 +268,30 @@ function OrderLine() {
         </span>
       )}
       {o && live && <button class="ao-clear" onClick={() => stopSelected()} data-tip="Clear the route and stop">Clear route</button>}
+    </div>
+  );
+}
+
+/** The battle plans the selection serves: name, state and a button to open the plan. */
+function PlanLine() {
+  const s = useStore();
+  const v = s.v!;
+  const sel = selectedUnitObjs().filter((u) => u.owner === v.player && u.plan);
+  const ids = [...new Set(sel.map((u) => u.plan!))];
+  if (!ids.length) return null;
+  return (
+    <div class="ap-plan">
+      {ids.map((id) => {
+        const p = v.plans?.find((x) => x.id === id);
+        if (!p) return null;
+        const n = sel.filter((u) => u.plan === id).length;
+        const manual = p.units.filter((x) => x.manual && sel.some((u) => u.id === x.id)).length;
+        return (
+          <button class="ap-plan-chip" onClick={() => openPlan(id)} data-tip={`${p.name}: ${p.status.toLowerCase()}, readiness ${Math.round(p.readiness * 100)}%\n${plural(n, 'selected division')} in it${manual ? `, ${manual} under manual orders` : ''}\nClick to open the plan`}>
+            <Icon name="target" size={13} /> {p.name} <i>{p.status}</i>
+          </button>
+        );
+      })}
     </div>
   );
 }

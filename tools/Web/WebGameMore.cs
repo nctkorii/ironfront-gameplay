@@ -192,6 +192,7 @@ namespace IronFront.Web
             d["transferReady"] = L(g.TransferReady, t => t.Cast<object>().ToList());
             g.TransferReady.Clear();
             d["proposals"] = me == null ? new List<object>() : L(g.Proposals.Where(p => p.Status == ProposalStatus.Pending && (p.To == me || p.From == me)), ProposalRow);
+            d["plans"] = me == null ? new List<object>() : L(g.Plans.Where(p => p.Owner == me), PlanRow);
             if (full)
             {
                 d["migrated"] = g.Migrated;
@@ -319,6 +320,90 @@ namespace IronFront.Web
                     return Ok(new D { ["msg"] = $"Attacking {t.Name} at {g.Provinces[t.Prov].Name}: our troops go after it wherever it goes.", ["view"] = Lite(false) });
                 }
                 case "moveGroup": return Ok(MoveGroup(a));
+                // ---- battle plans ---------------------------------------------------------------------------------
+                // development only: a fixed scenario for the tests (see WebFixtures.cs)
+                case "fixture": { var v = Fixture(a); return v == null ? Fail("No such fixture") : Ok(v); }
+                case "planCandidates":
+                {
+                    // the enemy border (a front), the enemy coast beyond it (a landing), and the nations along the border (whole fronts)
+                    var border = BattlePlans.Candidates(g, me);
+                    var enemies = border.Select(x => g.Provinces[x].Controller).Distinct().Where(t => t != null).ToList();
+                    return Ok(new D
+                    {
+                        ["provs"] = border.Cast<object>().ToList(), ["coasts"] = BattlePlans.Coasts(g, me).Cast<object>().ToList(),
+                        ["enemies"] = L(enemies, t => new D { ["tag"] = t, ["name"] = Names.Nation(g, t), ["count"] = border.Count(x => g.Provinces[x].Controller == t) }),
+                    });
+                }
+                case "planCheck":
+                {
+                    var shape = PlanShape(a);
+                    string err = BattlePlans.Check(g, me, shape, out var front, out var axis, out int port);
+                    // (the chained arrows: the way from each objective to the next)
+                    var legs = err == null && shape.Objectives.Count > 1
+                        ? BattlePlans.Legs(g, new BattlePlan { Owner = me, Objective = shape.Objectives[0], Next = shape.Objectives.Skip(1).ToList() }) : new List<List<int>>();
+                    return Ok(new D { ["error"] = err, ["axis"] = axis.Cast<object>().ToList(), ["front"] = front.Cast<object>().ToList(), ["port"] = port, ["legs"] = L(legs, l => l.Cast<object>().ToList()) });
+                }
+                case "planCreate":
+                {
+                    string err = BattlePlans.Create(g, me, MyUnits(a), PlanShape(a), S(a, "name"), out var plan);
+                    if (err != null) return Fail(err);
+                    string what = plan.Landing ? $"to embark at {g.Provinces[plan.Port].Name} for a landing" : $"up to a {plan.Front.Count}-province front";
+                    return Ok(new D { ["plan"] = plan.Id, ["msg"] = plan.Units.Count == 1 ? $"{plan.Name}: 1 division moves {what}." : $"{plan.Name}: {plan.Units.Count} divisions move {what}.", ["view"] = Lite(false) });
+                }
+                case "planEdit":
+                {
+                    var plan = BattlePlans.Get(g, I(a, "id"));
+                    if (plan == null || plan.Owner != me) return Fail("No such plan");
+                    string err = null;
+                    if (Arg(a, "front") != null || Arg(a, "objective") != null || Arg(a, "objectives") != null || Arg(a, "fallback") != null || Arg(a, "enemy") != null)
+                        err = BattlePlans.Edit(g, plan, PlanShape(a, edit: true));
+                    if (err != null) return Fail(err);
+                    var add = Ints(a, "add").Where(g.Units.ContainsKey).Select(i => g.Units[i]).Where(u => u.Owner == me).ToList();
+                    if (add.Count > 0) BattlePlans.Assign(g, plan, add);
+                    var remove = Ints(a, "remove").Where(g.Units.ContainsKey).Select(i => g.Units[i]).Where(u => u.Owner == me && u.Plan == plan.Id).ToList();
+                    if (remove.Count > 0) BattlePlans.Release(g, remove);
+                    if (add.Count > 0 || remove.Count > 0) BattlePlans.Step(g, plan);
+                    return Ok(new D { ["plan"] = plan.Id, ["view"] = Lite(false) });
+                }
+                case "planCmd":
+                {
+                    var plan = BattlePlans.Get(g, I(a, "id"));
+                    if (plan == null || plan.Owner != me) return Fail("No such plan");
+                    string cmd = S(a, "cmd"), err = null, msg = null;
+                    switch (cmd)
+                    {
+                        case "execute":
+                        case "resume":
+                            err = BattlePlans.Execute(g, plan);
+                            msg = $"{plan.Name}: executing — readiness {Math.Round(plan.Readiness * 100)}% (attack +{Math.Round(BattlePlans.Planning(g, plan).cap * plan.Readiness * 100)}%).";
+                            break;
+                        case "pause": err = BattlePlans.Pause(g, plan); msg = $"{plan.Name}: paused — no new attacks; battles under way are fought out."; break;
+                        case "fallback": err = BattlePlans.FallBack(g, plan); msg = $"{plan.Name}: falling back to the fallback line, to dig in there."; break;
+                        case "front": err = BattlePlans.ToFront(g, plan); msg = $"{plan.Name}: back to the front."; break;
+                        case "cancel": BattlePlans.Cancel(g, plan); msg = $"{plan.Name} cancelled: its divisions are under your orders again."; break;
+                        default: err = "Unknown command"; break;
+                    }
+                    return err != null ? Fail(err) : Ok(new D { ["msg"] = msg, ["view"] = Lite(false) });
+                }
+                case "planReturn":
+                {
+                    string err = BattlePlans.ReturnToPlan(g, MyUnits(a));
+                    return err != null ? Fail(err) : Ok(new D { ["msg"] = "Back under the plan's orders.", ["view"] = Lite(false) });
+                }
+                // the supply map mode: our supply level in every province ('0'–'9', '-' where we have none to give)
+                case "supplyMap":
+                {
+                    if (me == null) return Ok(new D { ["levels"] = "" });
+                    var lv = Supply.Levels(g, me);
+                    var sb = new StringBuilder(g.Provinces.Length);
+                    for (int i = 0; i < g.Provinces.Length; i++)
+                    {
+                        var p = g.Provinces[i];
+                        if (i == 0 || p == null || !Q.Friendly(g, me, p.Controller)) { sb.Append('-'); continue; }
+                        sb.Append((char)('0' + (int)Math.Round(Math.Max(0, Math.Min(1, lv[i])) * 9)));
+                    }
+                    return Ok(new D { ["levels"] = sb.ToString() });
+                }
                 case "leaveCity":
                 {
                     var units = MyUnits(a).Where(u => u.InCity).ToList();
@@ -500,6 +585,43 @@ namespace IronFront.Web
                 case "bench": return Ok(Bench(a));
             }
             return null;
+        }
+
+        /// <summary>The shape of a plan from a call: front (or the whole border with `enemy`, or shores with `landing`), objectives, fallback line.</summary>
+        static BattlePlans.Shape PlanShape(Dictionary<string, object> a, bool edit = false)
+        {
+            var objectives = Arg(a, "objectives") != null ? Ints(a, "objectives") : Arg(a, "objective") != null ? (I(a, "objective") > 0 ? new List<int> { I(a, "objective") } : new List<int>()) : edit ? null : new List<int>();
+            return new BattlePlans.Shape
+            {
+                Front = Ints(a, "front"), Enemy = S(a, "enemy"), Landing = B(a, "landing"), Objectives = objectives,
+                Fallback = Arg(a, "fallback") != null ? Ints(a, "fallback") : edit ? null : new List<int>(),
+            };
+        }
+
+        /// <summary>
+        /// A battle plan for the interface: its shape (front, objectives and their axes, fallback line, landing port),
+        /// readiness and the planning bonus with what makes it, the dangers and the supply forecast along the axis, the
+        /// engine's estimate for the spearhead, and each division's task, reason and the outcome of its last battle.
+        /// </summary>
+        static object PlanRow(BattlePlan p)
+        {
+            var g = _g;
+            var (cap, speed, fullDef, parts) = BattlePlans.Planning(g, p);
+            return new D
+            {
+                ["id"] = p.Id, ["name"] = p.Name, ["status"] = p.Status.ToString(), ["front"] = p.Front.Cast<object>().ToList(), ["objective"] = p.Objective,
+                ["next"] = p.Next.Cast<object>().ToList(), ["axis"] = p.Axis.Cast<object>().ToList(), ["legs"] = L(BattlePlans.Legs(g, p), l => l.Cast<object>().ToList()),
+                ["enemy"] = p.Enemy, ["landing"] = p.Landing, ["port"] = p.Port, ["fallback"] = p.Fallback.Cast<object>().ToList(),
+                ["readiness"] = R(p.Readiness, 3), ["bonus"] = R(cap * p.Readiness, 3), ["cap"] = R(cap, 3), ["speed"] = R(speed, 2), ["fullDefence"] = fullDef, ["planning"] = parts.Cast<object>().ToList(),
+                ["warnings"] = p.Warnings.Cast<object>().ToList(), ["danger"] = p.Danger.Cast<object>().ToList(), ["forecast"] = L(p.Forecast, x => (object)R(x, 2)),
+                ["odds"] = R(p.Odds, 2), ["oddsAt"] = p.OddsAt,
+                ["taken"] = p.Taken.Count, ["note"] = p.Note, ["created"] = p.Created, ["started"] = p.Started,
+                ["units"] = L(p.Units, pu => new D
+                {
+                    ["id"] = pu.Unit, ["target"] = pu.Target, ["stage"] = pu.Stage, ["task"] = pu.Task.ToString(), ["reason"] = pu.Reason,
+                    ["manual"] = pu.Manual, ["risky"] = pu.Risky, ["odds"] = R(pu.Odds, 2), ["fails"] = pu.Fails, ["last"] = pu.Last, ["lastDay"] = pu.LastDay,
+                }),
+            };
         }
 
         static List<Unit> MyUnits(Dictionary<string, object> a) =>

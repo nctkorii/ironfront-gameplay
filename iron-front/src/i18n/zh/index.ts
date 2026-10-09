@@ -10,6 +10,7 @@ import { UI2, UI2_T } from './ui2';
 import { UI3, UI3_T } from './ui3';
 import { UI4, UI4_T } from './ui4';
 import { UI5, UI5_T } from './ui5';
+import { PLANS, PLANS_T } from './plans';
 import { EVENTS1 } from './events1';
 import { EVENTS2 } from './events2';
 import { EVENTS3 } from './events3';
@@ -30,7 +31,7 @@ const put = (t: Record<string, string>) => {
 // (an adjective that is also a place, "Nanking" or "Anhui", reads as the place)
 put(ADJ);
 put(PROVINCES); put(REGIONS); put(RAILWAYS); put(PLACES); put(FLEETS); put(WARS); put(FACTIONS); put(LEADERS);
-put(CATALOG); put(COUNCIL); put(ENGINE); put(UI4); put(UI3); put(UI2); put(UI1); put(UI5);
+put(CATALOG); put(COUNCIL); put(ENGINE); put(UI4); put(UI3); put(UI2); put(UI1); put(UI5); put(PLANS);
 put(NATIONS);
 
 // the events, by id
@@ -219,7 +220,7 @@ export const RULES: Rule[] = [
   [/^([−+$\d.,%万亿]+) of ([−+$\d.,%万亿]+)$/, (m, part) => `${part(m[1])}／${part(m[2])}`],
   // "Liberal support", "{0} support"
   [/^(Liberal|Conservative|Socialist|Nationalist) support$/, (m) => `${CATALOG[m[1]]}支持`],
-  ...compile([...ENGINE_T, ...UI1_T, ...UI2_T, ...UI3_T, ...UI4_T, ...UI5_T]),
+  ...compile([...ENGINE_T, ...UI1_T, ...UI2_T, ...UI3_T, ...UI4_T, ...UI5_T, ...PLANS_T]),
   // "the Beiyang Fleet", "The Yangtze" (last: a template that knows the whole sentence comes first)
   [/^[Tt]he (.+)$/s, (m, part) => known(part, m[1])],
 ];

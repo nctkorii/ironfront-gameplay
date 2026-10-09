@@ -372,6 +372,13 @@ export class MapRenderer {
     this.invalidate();
   }
 
+  /** A data map mode (supply): the provinces' colours stay strong close up too, where they are the point of the map. */
+  private dataFill = false;
+  setDataFill(on: boolean) {
+    this.dataFill = on;
+    this.invalidate();
+  }
+
   pick(clientX: number, clientY: number): PickResult | null {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
@@ -548,7 +555,7 @@ export class MapRenderer {
       const far = this.rig.far();
       // realm colours: flat and strong from afar, only a hint close up (the border bands carry them)
       const s = far * far * (3 - 2 * far);
-      const pol = THREE.MathUtils.lerp(0.06, 0.8, s);
+      const pol = Math.max(THREE.MathUtils.lerp(0.06, 0.8, s), this.dataFill ? 0.62 : 0);
       this.terrain.frame(t, far, pxw, this.terrain.uniforms.uSelected.value, this.terrain.uniforms.uHover.value, this.physical, pol);
       // the sky: clouds drifting on the wind (and their shadows), the hour of the day, the season
       const tu = this.terrain.uniforms;

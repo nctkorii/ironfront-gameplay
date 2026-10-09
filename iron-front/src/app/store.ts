@@ -3,7 +3,7 @@ import type { BattleView, BuildOptionsView, Catalog, RouteQuote, Tag, View } fro
 import type { MapData } from '../map/world';
 
 export type Screen = 'loading' | 'menu' | 'select' | 'game';
-export type MapMode = 'political' | 'diplomatic' | 'industry' | 'terrain' | 'government' | 'resources';
+export type MapMode = 'political' | 'diplomatic' | 'industry' | 'terrain' | 'government' | 'resources' | 'supply';
 export type Panel = null | 'politics' | 'laws' | 'government' | 'economy' | 'trade' | 'military' | 'research' | 'diplomacy' | 'wars' | 'ledger' | 'log' | 'roads' | 'battle' | 'settings' | 'help'
   | 'spies' | 'council' | 'forces' | 'occupation' | 'bench';
 
@@ -34,6 +34,27 @@ export interface Toast {
   id: number;
   text: string;
   kind: 'info' | 'good' | 'bad';
+}
+
+export interface PlanDraft {
+  units: number[];
+  front: number[];
+  /** The whole border with this nation (null = the front drawn by hand). */
+  enemy: string | null;
+  landing: boolean;
+  /** The objectives in turn (the first is taken first). */
+  objectives: number[];
+  fallback: number[];
+  mode: 'front' | 'fallback';
+  edit: number;
+  candidates: number[];
+  coasts: number[];
+  enemies: { tag: string; name: string; count: number }[];
+  axis: number[];
+  legs: number[][];
+  port: number;
+  shown: number[];
+  error: string | null;
 }
 
 export interface UIState {
@@ -84,7 +105,16 @@ export interface UIState {
   /** The nation's full report (opened from the flag, top left). */
   profile: boolean;
   /** The list slid out beside the globe (bottom right). */
-  dock: null | 'factions' | 'land' | 'sea' | 'air' | 'wars' | 'modes';
+  dock: null | 'factions' | 'land' | 'sea' | 'air' | 'wars' | 'modes' | 'plans';
+  /**
+   * Battle plan mode: drawing a front along the enemy border (or taking the whole border with one nation, or choosing
+   * enemy coast for a landing), the objectives in turn, and a fallback line, for divisions. `edit` is the plan being
+   * redrawn (0 = a new plan); `candidates`, `coasts` and `enemies` are what the engine offers; `mode` is what a click
+   * draws; `error`, `axis`, `legs`, `port` and `shown` (the front as the engine reads it) its verdict on the draft so far.
+   */
+  planDraft: null | PlanDraft;
+  /** The battle plan open in the plan panel (0 = none). */
+  planOpen: number;
   /** The pending decision or report opened from its notification token (the event window shows only on demand). */
   openPending: number | null;
   /** Reports that came in since they were last read, as tokens down the left edge. */
@@ -146,6 +176,8 @@ class Store {
     build: null,
     buildOptions: null,
     groupMode: 'group',
+    planDraft: null,
+    planOpen: 0,
   };
   private subs = new Set<Listener>();
   private toastId = 1;

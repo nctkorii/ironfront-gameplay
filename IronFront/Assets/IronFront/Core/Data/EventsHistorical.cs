@@ -1525,6 +1525,9 @@ namespace IronFront.Core.Data
                         AddModifier(g, "KMT", "war_of_resistance", "The War of Resistance", 100, new Mods { WarSupport = 30, Stability = 10 });
                         // a Japanese division had the firepower, training and air support of three or four Chinese ones
                         AddModifier(g, "JAP", "imperial_army", "Imperial Japanese Army", 120, new Mods { Atk = 0.35, Def = 0.25, Org = 0.2, AirFtr = 0.2 });
+                        // the Konoe cabinet's National Spiritual Mobilisation Movement (September 1937), then the Imperial Rule
+                        // Assistance Association: the home front was held to the war until the surrender of August 1945
+                        AddModifier(g, "JAP", "spiritual_mobilisation", "National Spiritual Mobilisation", 96, new Mods { WarSupport = 15 });
                         foreach (var x in new[] { "KMT", "SHX", "GXI", "YUN", "SZC", "MAC", "XNJ", "CCP" })
                             if (Exists(g, x)) AddModifier(g, x, "ill_equipped", "Ill-Equipped Divisions", 120, new Mods { Atk = -0.25, Def = -0.1 });
                     }),
@@ -1679,7 +1682,8 @@ namespace IronFront.Core.Data
                     O("Hold what we have", "Japan's armies in China go over to the defensive until 1944; China digs in in the interior", 10, (g, t) =>
                     {
                         AddModifier(g, "JAP", "china_quagmire", "The China Quagmire", 64, new Mods { Atk = -0.45, Supply = -0.25 });
-                        if (Exists(g, "KMT")) AddModifier(g, "KMT", "interior", "Defence of the Interior", 64, new Mods { Def = 0.3 });
+                        // ("trade space for time": the government in the interior will not treat however much is lost)
+                        if (Exists(g, "KMT")) AddModifier(g, "KMT", "interior", "Defence of the Interior", 84, new Mods { Def = 0.3, WarSupport = 25 });
                         // no more great offensives into Free China until Ichi-Go (a computer-led Japan; the Pacific is another matter)
                         g.Nations["JAP"].Flags["hold:KMT"] = g.Now + 64;
                     }),

@@ -97,6 +97,37 @@ const EUROPE: [number, number, number][] = [[2, 49, 60], [8, 50, 30], [14, 50, 1
 const WORLD: [number, number, number][] = [[-40, 30, 150], [40, 30, 150], [110, 30, 150], [170, 30, 150]];
 const CLOSE: [number, number, number][] = [[6.2, 49.1, 4], [7.5, 49.6, 3], [9, 50.2, 5], [11, 50.8, 3.5]];
 const SEAS: [number, number, number][] = [[-5, 55, 40], [3, 56, 25], [10, 55, 20], [18, 56, 30]];
+/** Low over Shantung, at the closest zooms (where the 3D stands show). */
+const SHANTUNG: [number, number, number][] = [[116.9, 36.5, 3.4], [118.3, 36.7, 2.9], [119.6, 36.9, 3.6], [120.9, 37.3, 3.0]];
+
+/** The 3D pilot's cost: `n` stands spread over Shantung (a grid, a few hundred metres apart), drawn every frame. */
+async function standsBench(counts: number[]) {
+  const r = getRenderer()!;
+  const { StandLayer } = await import('../render/stands');
+  const { groundAt } = await import('../render/ground');
+  const layer = new StandLayer(r, 1024);
+  await layer.load();
+  let spots: { x: number; y: number; z: number; yaw: number }[] = [];
+  r.onFrame(() => layer.frame(spots));
+  const out: string[] = [];
+  // (a first flight to warm up — shaders, terrain, the stands' buffers — which is not counted)
+  spots = [];
+  await measure('warm-up', SHANTUNG, 5000, false);
+  for (const n of counts) {
+    spots = [];
+    const side = Math.ceil(Math.sqrt(n));
+    for (let i = 0; i < n; i++) {
+      const lon = 116.7 + (4.4 * (i % side)) / Math.max(1, side - 1 || 1);
+      const lat = 36.2 + (1.3 * Math.floor(i / side)) / Math.max(1, side - 1 || 1);
+      const [x, z] = lonLatToWorld(lon, lat);
+      spots.push({ x, y: groundAt(x, z), z, yaw: (i * 2.4) % (2 * Math.PI) });
+    }
+    const res = await measure(`3D stands ×${n}`, SHANTUNG, 8000, false);
+    out.push(`${n}: ${res.fps} fps, p95 ${res.p95} ms, ${res.tris} tris, ${res.calls} calls, lods ${layer.drawn.join('/')}`);
+  }
+  spots = [];
+  console.info('stands bench: ' + out.join(' | ') + ` (files ${layer.bytes} bytes, loaded in ${layer.loadMs} ms)`);
+}
 
 export async function runBench(which: string) {
   const all = which === 'all';
@@ -107,6 +138,7 @@ export async function runBench(which: string) {
   store.v!.pending = [];
   await sleep(1500);
   const run = async (name: string, f: () => Promise<unknown>) => { if (all || which === name) await f(); };
+  if (which === 'stands') { await standsBench([0, 60, 300]); console.table(benchState.results); (window as any).__benchResults = benchState.results; store.bump(); return; }
   await run('normal', () => measure('normal', EUROPE, 8000, false));
   await run('zoomout', () => measure('zoomout', WORLD, 8000, false));
   await run('zoomin', () => measure('zoomin', CLOSE, 8000, false));

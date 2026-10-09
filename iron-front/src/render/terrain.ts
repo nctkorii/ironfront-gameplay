@@ -242,6 +242,23 @@ const COLOUR = /* glsl */ `
       col = mix(col, vec3(0.85, 0.14, 0.08), hz * 0.45 + 0.06);
     }
     if ((ov & 2) != 0) col = mix(col, vec3(0.35, 0.62, 0.95), 0.14);
+    // battle plans: where a front can be drawn (amber wash), the front itself (hatched orange), the objective (gold)
+    if ((ov & 4) != 0) col = mix(col, vec3(1.0, 0.78, 0.3), 0.18);
+    if ((ov & 8) != 0) {
+      float hf = step(0.6, fract((wp.x - wp.y) * (1.6 + 4.0 * near)));
+      col = mix(col, vec3(1.0, 0.42, 0.12), 0.26 + hf * 0.22);
+    }
+    if ((ov & 16) != 0) col = mix(col, vec3(1.0, 0.86, 0.25), 0.42);
+    // the plan's dangers (a division cut off or in a salient: red cross-hatching) and its fallback line (pale blue)
+    if ((ov & 32) != 0) {
+      float h1 = step(0.7, fract((wp.x + wp.y) * (1.8 + 4.0 * near)));
+      float h2 = step(0.7, fract((wp.x - wp.y) * (1.8 + 4.0 * near)));
+      col = mix(col, vec3(0.92, 0.1, 0.06), 0.16 + max(h1, h2) * 0.4);
+    }
+    if ((ov & 64) != 0) {
+      float hb = step(0.66, fract((wp.x + wp.y) * (1.4 + 3.0 * near)));
+      col = mix(col, vec3(0.72, 0.86, 1.0), 0.2 + hb * 0.22);
+    }
   }
   // a paper-like grain at the strategic zoom
   col *= mix(1.0, 0.92 + 0.14 * fbm(wp * 0.45), uFar);
@@ -621,11 +638,21 @@ export class Terrain {
   }
 
   /** The selection's overlays per province (A): 1 the enemy's zone of control, 2 within reinforcement range. */
-  setOverlay(zoc: Iterable<number>, support: Iterable<number>) {
+  /**
+   * The selection's overlays (zone of control, reinforcement range) and the battle plan's: the enemy border a front can
+   * be drawn along, the front, the objectives, the dangers to the line, and the fallback line.
+   */
+  setOverlay(zoc: Iterable<number>, support: Iterable<number>, planBorder: Iterable<number> = [], planFront: Iterable<number> = [], planObjective: Iterable<number> = [],
+    planDanger: Iterable<number> = [], planFallback: Iterable<number> = []) {
     const d = this.provCData;
     for (let i = 3; i < d.length; i += 4) d[i] = 0;
     for (const id of zoc) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 1;
     for (const id of support) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 2;
+    for (const id of planBorder) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 4;
+    for (const id of planFront) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 8;
+    for (const id of planObjective) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 16;
+    for (const id of planDanger) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 32;
+    for (const id of planFallback) if (id * 4 + 3 < d.length) d[id * 4 + 3] |= 64;
     this.provC.needsUpdate = true;
   }
 
